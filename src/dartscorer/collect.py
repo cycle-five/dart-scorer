@@ -1175,11 +1175,7 @@ def collect_data(
     if config.BOARD_HOMOGRAPHY_PATH.exists():
         hom_data = np.load(str(config.BOARD_HOMOGRAPHY_PATH), allow_pickle=False)
         homography = hom_data["homography"]
-        shift = config.apply_parallax_correction(homography)
-        if shift > 0:
-            print(f"Board homography loaded — segment guess enabled (parallax: {shift:.2f}mm)")
-        else:
-            print("Board homography loaded — segment guess enabled")
+        print("Board homography loaded — segment guess enabled")
         # Compute board center in crop-pixel space (inverse homography from canonical center)
         try:
             H_inv = np.linalg.inv(homography)
@@ -1976,7 +1972,6 @@ def capture_only(
     if config.BOARD_HOMOGRAPHY_PATH.exists():
         hom_data = np.load(str(config.BOARD_HOMOGRAPHY_PATH), allow_pickle=False)
         homography = hom_data["homography"]
-        config.apply_parallax_correction(homography)
         print("Board homography loaded")
 
     # Load YOLO model for prediction overlay
@@ -2308,11 +2303,7 @@ def label_offline(outdir=None, box_size=30):
     if config.BOARD_HOMOGRAPHY_PATH.exists():
         hom_data = np.load(str(config.BOARD_HOMOGRAPHY_PATH), allow_pickle=False)
         homography = hom_data["homography"]
-        shift = config.apply_parallax_correction(homography)
-        if shift > 0:
-            print(f"Board homography loaded — segment guess enabled (parallax: {shift:.2f}mm)")
-        else:
-            print("Board homography loaded — segment guess enabled")
+        print("Board homography loaded — segment guess enabled")
 
     crop_offset = (0, 0)  # homography calibrated in cropped space
 

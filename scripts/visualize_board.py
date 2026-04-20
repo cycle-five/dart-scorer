@@ -3,14 +3,11 @@
 visualize_board.py — Diagnostic visualizer for dartboard geometry.
 
 Shows the ring boundaries the program uses for scoring, with labels
-for each radius in mm. Lets you compare standard vs parallax-corrected
-radii side-by-side, and interactively adjust the miss cutoff.
+for each radius in mm. Lets you interactively adjust the miss cutoff.
 
 Controls:
-    p          Toggle parallax correction on/off
     +/-        Adjust miss cutoff (DOUBLE_OUTER_RADIUS) by 1mm
-    Shift+/-   Adjust by 5mm
-    r          Reset to standard radii
+    r          Reset miss cutoff to standard
     s          Print current radii to console
     q/ESC      Quit
 
@@ -32,95 +29,37 @@ from dartscorer import config
 from dartscorer import board
 
 
-# Working copies of radii — start from standard
-_radii = {
-    "inner_bull": config.INNER_BULL_RADIUS_STANDARD,
-    "outer_bull": config.OUTER_BULL_RADIUS_STANDARD,
-    "triple_inner": config.TRIPLE_INNER_RADIUS_STANDARD,
-    "triple_outer": config.TRIPLE_OUTER_RADIUS_STANDARD,
-    "double_inner": config.DOUBLE_INNER_RADIUS_STANDARD,
-    "double_outer": config.DOUBLE_OUTER_RADIUS_STANDARD,
+# Standard ring radii (reference)
+_standard = {
+    "inner_bull": config.INNER_BULL_RADIUS,
+    "outer_bull": config.OUTER_BULL_RADIUS,
+    "triple_inner": config.TRIPLE_INNER_RADIUS,
+    "triple_outer": config.TRIPLE_OUTER_RADIUS,
+    "double_inner": config.DOUBLE_INNER_RADIUS,
+    "double_outer": config.DOUBLE_OUTER_RADIUS,
 }
 
-# Standard values for reference lines
-_standard = dict(_radii)
-
-_parallax_shift = 0.0
-_parallax_on = False
+# Working copies — only double_outer can be interactively adjusted
+_radii = dict(_standard)
 _miss_adjust = 0.0  # mm adjustment to double_outer
 
 
-def _load_parallax_shift():
-    """Compute the parallax shift from the saved homography."""
-    if not config.BOARD_HOMOGRAPHY_PATH.exists():
-        return 0.0
-    data = np.load(str(config.BOARD_HOMOGRAPHY_PATH), allow_pickle=False)
-    H = data["homography"]
-
-    # Replicate the tilt estimation from config.apply_parallax_correction
-    cx, cy = config.CANONICAL_CENTER
-    r = config.DOUBLE_OUTER_RADIUS_STANDARD
-    pts_can = np.array([
-        [cx, cy - r], [cx + r, cy], [cx, cy + r], [cx - r, cy],
-    ], dtype=np.float32).reshape(-1, 1, 2)
-
-    H_inv = np.linalg.inv(H)
-    pts_cam = cv2.perspectiveTransform(pts_can, H_inv)
-
-    top = pts_cam[0][0]
-    right = pts_cam[1][0]
-    bottom = pts_cam[2][0]
-    left = pts_cam[3][0]
-
-    top_edge = np.linalg.norm(right - top)
-    bottom_edge = np.linalg.norm(bottom - left)
-    left_edge = np.linalg.norm(top - left)
-    right_edge = np.linalg.norm(right - bottom)
-
-    vert_ratio = min(top_edge, bottom_edge) / max(top_edge, bottom_edge)
-    horiz_ratio = min(left_edge, right_edge) / max(left_edge, right_edge)
-    ratio = min(vert_ratio, horiz_ratio)
-    tilt_angle = math.acos(min(1.0, ratio))
-
-    return config.WIRE_HEIGHT_MM * math.tan(tilt_angle)
-
-
 def _update_radii():
-    """Recalculate working radii from toggles."""
     global _radii
-    shift = _parallax_shift if _parallax_on else 0.0
-    _radii = {
-        "inner_bull": config.INNER_BULL_RADIUS_STANDARD + shift,
-        "outer_bull": config.OUTER_BULL_RADIUS_STANDARD + shift,
-        "triple_inner": config.TRIPLE_INNER_RADIUS_STANDARD + shift,
-        "triple_outer": config.TRIPLE_OUTER_RADIUS_STANDARD + shift,
-        "double_inner": config.DOUBLE_INNER_RADIUS_STANDARD + shift,
-        "double_outer": config.DOUBLE_OUTER_RADIUS_STANDARD + shift + _miss_adjust,
-    }
+    _radii = dict(_standard)
+    _radii["double_outer"] = _standard["double_outer"] + _miss_adjust
 
 
 def _draw_diagnostic(bg_img=None):
-    """Draw the board geometry with labeled radii.
-
-    Args:
-        bg_img: Optional background image (canonical space). If None,
-                draws on a dark background.
-
-    Returns:
-        Annotated image (numpy array).
-    """
-    # Scale everything up for a larger display window.
-    # Canonical space: 340x340 at 1px=1mm, center at (170,170).
-    # We add margin for labels, then scale up for visibility.
-    display_scale = 1.5  # multiplier for window size
+    """Draw the board geometry with labeled radii."""
+    display_scale = 1.5
     margin = int(40 * display_scale)
     can_px = int(config.CANONICAL_DIAMETER * display_scale)
     size = can_px + 2 * margin
     cx, cy = size // 2, size // 2
-    scale = display_scale  # mm -> display pixels
+    scale = display_scale
 
     if bg_img is not None:
-        # Scale canonical image and place centered with margin
         img = np.zeros((size, size, 3), dtype=np.uint8)
         img[:] = (30, 30, 30)
         scaled_bg = cv2.resize(bg_img, (can_px, can_px))
@@ -129,19 +68,14 @@ def _draw_diagnostic(bg_img=None):
         img = np.zeros((size, size, 3), dtype=np.uint8)
         img[:] = (30, 30, 30)
 
-    # Draw filled ring bands (subtle) for context
+    # Filled ring bands (subtle)
     overlay = img.copy()
-    # Double ring
     cv2.circle(overlay, (cx, cy), int(_radii["double_outer"] * scale), (0, 0, 100), -1)
     cv2.circle(overlay, (cx, cy), int(_radii["double_inner"] * scale), (30, 30, 30), -1)
-    # Triple ring
     cv2.circle(overlay, (cx, cy), int(_radii["triple_outer"] * scale), (0, 0, 100), -1)
     cv2.circle(overlay, (cx, cy), int(_radii["triple_inner"] * scale), (30, 30, 30), -1)
-    # Outer bull
     cv2.circle(overlay, (cx, cy), int(_radii["outer_bull"] * scale), (0, 80, 0), -1)
-    # Inner bull
     cv2.circle(overlay, (cx, cy), int(_radii["inner_bull"] * scale), (0, 0, 140), -1)
-
     img = cv2.addWeighted(overlay, 0.4, img, 0.6, 0)
 
     # Sector lines
@@ -176,25 +110,12 @@ def _draw_diagnostic(bg_img=None):
     for key, label, color in ring_info:
         r_mm = _radii[key]
         r_px = int(r_mm * scale)
-        r_std = _standard[key]
-
-        # Draw current boundary
         cv2.circle(img, (cx, cy), r_px, color, 2)
 
-        # If parallax is on, also draw standard as dashed (dotted via small segments)
-        if _parallax_on and key != "double_outer":
-            r_std_px = int(r_std * scale)
-            _draw_dotted_circle(img, (cx, cy), r_std_px, (80, 80, 80), gap=8)
-
-        # If miss cutoff adjusted, show original
         if key == "double_outer" and _miss_adjust != 0:
-            r_orig = (config.DOUBLE_OUTER_RADIUS_STANDARD +
-                      (_parallax_shift if _parallax_on else 0.0))
-            r_orig_px = int(r_orig * scale)
+            r_orig_px = int(_standard["double_outer"] * scale)
             _draw_dotted_circle(img, (cx, cy), r_orig_px, (80, 80, 80), gap=8)
 
-        # Label at 45° (upper-right quadrant for readability)
-        # Stagger labels to avoid overlap
         label_angles = {
             "inner_bull": 30, "outer_bull": 60,
             "triple_inner": 120, "triple_outer": 150,
@@ -205,28 +126,15 @@ def _draw_diagnostic(bg_img=None):
         ly = int(cy - r_px * math.cos(angle))
 
         text = f"{label}: {r_mm:.1f}mm"
-        if _parallax_on and abs(r_mm - r_std) > 0.01:
-            text += f" (std: {r_std:.1f})"
-
-        # Background rect for readability
         (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.35, 1)
         tx, ty = lx + 4, ly - 2
         cv2.rectangle(img, (tx - 1, ty - th - 2), (tx + tw + 1, ty + 2), (0, 0, 0), -1)
         cv2.putText(img, text, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.35, color, 1)
 
-    # Status text at top
     status_lines = []
-    shift = _parallax_shift if _parallax_on else 0.0
-    if _parallax_on:
-        status_lines.append(f"Parallax: ON (shift={_parallax_shift:.2f}mm, "
-                           f"tilt~{math.degrees(math.atan2(_parallax_shift, config.WIRE_HEIGHT_MM)):.1f}deg)")
-    else:
-        status_lines.append(f"Parallax: OFF (available shift={_parallax_shift:.2f}mm)")
-
     if _miss_adjust != 0:
         status_lines.append(f"Miss cutoff adjusted: {_miss_adjust:+.1f}mm")
-
-    status_lines.append("[P] parallax  [+/-] miss cutoff  [R] reset  [S] print  [Q] quit")
+    status_lines.append("[+/-] miss cutoff  [R] reset  [S] print  [Q] quit")
 
     for i, line in enumerate(status_lines):
         cv2.putText(img, line, (10, 18 + i * 18),
@@ -236,7 +144,6 @@ def _draw_diagnostic(bg_img=None):
 
 
 def _draw_dotted_circle(img, center, radius, color, gap=6):
-    """Draw a dotted circle by drawing short arcs."""
     cx, cy = center
     circumference = 2 * math.pi * radius
     n_dots = max(int(circumference / gap), 20)
@@ -251,24 +158,16 @@ def _draw_dotted_circle(img, center, radius, color, gap=6):
 
 
 def _print_radii():
-    """Print current radii to console."""
-    shift = _parallax_shift if _parallax_on else 0.0
     print(f"\n{'='*50}")
-    print(f"Board Geometry — parallax {'ON' if _parallax_on else 'OFF'}"
-          f" (shift={shift:.2f}mm)")
+    print("Board Geometry")
     print(f"{'='*50}")
     for key in ("inner_bull", "outer_bull", "triple_inner",
                 "triple_outer", "double_inner", "double_outer"):
-        std = _standard[key]
         cur = _radii[key]
-        delta = cur - std
         extra = ""
         if key == "double_outer" and _miss_adjust != 0:
             extra = f"  (miss adjust: {_miss_adjust:+.1f}mm)"
-        if abs(delta) > 0.01:
-            print(f"  {key:>14s}: {cur:6.1f}mm  (standard: {std:.1f}, delta: {delta:+.2f}){extra}")
-        else:
-            print(f"  {key:>14s}: {cur:6.1f}mm{extra}")
+        print(f"  {key:>14s}: {cur:6.1f}mm{extra}")
     print(f"\n  Miss boundary = everything beyond {_radii['double_outer']:.1f}mm from center")
     miss_inches = _radii['double_outer'] / 25.4
     print(f"                = {miss_inches:.2f}\" radius = {miss_inches*2:.2f}\" diameter")
@@ -281,13 +180,10 @@ def main():
                        help="Overlay on live canonical camera feed")
     args = parser.parse_args()
 
-    global _parallax_shift, _parallax_on, _miss_adjust
+    global _miss_adjust
 
-    # Load parallax data if available
-    _parallax_shift = _load_parallax_shift()
     _update_radii()
 
-    # Camera mode: load homography and show canonical view
     homography = None
     cap = None
     if args.camera:
@@ -307,7 +203,6 @@ def main():
     cv2.resizeWindow(window, 630, 630)
 
     print("Board Geometry Visualizer")
-    print(f"  Parallax shift available: {_parallax_shift:.2f}mm")
     _print_radii()
 
     while True:
@@ -316,7 +211,6 @@ def main():
             ret, frame = cap.read()
             if ret:
                 frame = apply_crop(frame, crop_roi, crop_rotation)
-                # Warp to canonical
                 size = config.CANONICAL_DIAMETER
                 bg = cv2.warpPerspective(frame, homography, (size, size))
 
@@ -327,24 +221,18 @@ def main():
 
         if key == ord('q') or key == 27:
             break
-        elif key == ord('p'):
-            _parallax_on = not _parallax_on
-            _update_radii()
-            state = "ON" if _parallax_on else "OFF"
-            print(f"Parallax: {state} (shift={_parallax_shift if _parallax_on else 0:.2f}mm)")
-        elif key in (ord('+'), ord('='), 171):  # + or = or numpad+
+        elif key in (ord('+'), ord('='), 171):
             _miss_adjust += 1.0
             _update_radii()
             print(f"Miss cutoff: {_radii['double_outer']:.1f}mm ({_miss_adjust:+.1f}mm)")
-        elif key in (ord('-'), 173):  # - or numpad-
+        elif key in (ord('-'), 173):
             _miss_adjust -= 1.0
             _update_radii()
             print(f"Miss cutoff: {_radii['double_outer']:.1f}mm ({_miss_adjust:+.1f}mm)")
         elif key == ord('r'):
-            _parallax_on = False
             _miss_adjust = 0.0
             _update_radii()
-            print("Reset to standard radii.")
+            print("Reset miss cutoff.")
         elif key == ord('s'):
             _print_radii()
 
@@ -352,11 +240,10 @@ def main():
         cap.release()
     cv2.destroyAllWindows()
 
-    # If adjustments were made, offer to show the config change
     if _miss_adjust != 0:
-        new_outer = config.DOUBLE_OUTER_RADIUS_STANDARD + _miss_adjust
+        new_outer = _standard["double_outer"] + _miss_adjust
         print(f"\nTo apply your miss cutoff adjustment, update config.py:")
-        print(f"  DOUBLE_OUTER_RADIUS_STANDARD = {new_outer:.1f}  # was {config.DOUBLE_OUTER_RADIUS_STANDARD}")
+        print(f"  DOUBLE_OUTER_RADIUS = {new_outer:.1f}  # was {_standard['double_outer']}")
 
 
 if __name__ == "__main__":

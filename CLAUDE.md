@@ -10,7 +10,7 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model detec
 - **Data collection is in progress** — the user is actively collecting YOLO training data
 - **YOLO model training in progress** — need ~50+ labeled frames for *each class* (the rarer ones around still around 20.)
 - **Audio dart classifier is trained** (100% F1 on 145 samples) but video trigger is preferred
-- **Board homography works** — rotation bug fixed, calibrated in cropped space, good segment guesses, parallax(?) homography(??) used for perspective distorted metal separator pieces jutting out of the board.
+- **Board homography works** — rotation bug fixed, calibrated in cropped space, good segment guesses.
 - **Collection UI is streamlined** — throw 3, click 3 tips, pull darts, repeat
 
 ## Project layout
