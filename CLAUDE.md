@@ -19,7 +19,9 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds
 - **Segment model** (fallback): 62 classes. Measured on frames from after its training and a moved camera it scored ~73% end to end, because it learns "this spot = D16" for one camera position.
 - Weights are named in `config.py` (`TIP_WEIGHTS_PATH`, `SEGMENT_WEIGHTS_PATH`). Never select weights by file time.
 - Validation numbers only count if the split is by round: a dart appears in every later frame of its round. `tipdata.group_rounds` does this for both datasets.
-- Frames from `config.TIP_HOLDOUT_FROM` onward are the test set and are never trained on.
+- **Only clicked tips are training data.** Every `annotations.jsonl` record carries `source`: `click` (a person clicked every tip) or `model` (an accepted prediction, which stores the model's box centre, not the tip). `build_tip_dataset.py` uses `click` only. Records from before November 2026 have no `source` and are excluded: a tip model trained on them (kept in `runs/tip/darttip_mixed_labels`) predicted two spots per dart and scored ~67% end to end.
+- Click convention: where the steel point enters the board, not the end of the barrel. The collector shows a zoom inset for this.
+- `collect` is click-only by default; `--assist` re-enables model pre-labelling.
 
 ## Project layout
 
@@ -62,7 +64,7 @@ uv run calibrate --board --no-undistort                     # Board homography
 uv run collect collect --trigger video --no-undistort        # Full collection
 uv run collect capture --trigger video --no-undistort        # Capture-only
 uv run collect label                                        # Label previously captured frames
-uv run python scripts/build_tip_dataset.py                  # Build tip dataset (after labelling more)
+uv run python scripts/build_tip_dataset.py                  # Build tip dataset from clicked frames
 uv run train --tip --epochs 100                             # Train the tip model
 uv run python scripts/eval_tip.py                           # Honest accuracy on held-out frames
 uv run train --epochs 100                                   # Train the 62-class segment model

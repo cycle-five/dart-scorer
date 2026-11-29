@@ -198,10 +198,6 @@ TIP_BOX_FRAC = 0.05
 # boxes, so this is looser than YOLO_DEFAULT_IOU to keep both darts.
 TIP_NMS_IOU = 0.7
 
-# Frames from this day onward are never trained on: they are the honest test
-# set (newest camera position). Move it forward when you add newer data.
-TIP_HOLDOUT_FROM = "20260418"
-
 # ---------------------------------------------------------------------------
 # Scorer state machine
 # ---------------------------------------------------------------------------

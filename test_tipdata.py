@@ -242,3 +242,54 @@ def test_score_tip_with_identity_homography():
     assert score_tip((cx, cy - 300), H)["segment"] == "MISS"
     # crop offset shifts the point before the homography is applied
     assert score_tip((cx - 5, cy - 7), H, crop_offset=(5, 7))["segment"] == "D_BULL"
+
+
+# --- annotation sources -----------------------------------------------------
+
+def _rec(name, source=None, darts=True):
+    r = {"filename": f"{name}.png"}
+    if darts:
+        r["darts"] = [{"tip_x": 1, "tip_y": 2, "segment": "S20"}]
+    if source:
+        r["source"] = source
+    return r
+
+
+def test_only_clicked_frames_are_trusted():
+    out = tipdata.latest_annotations([_rec("a", "click"), _rec("b", "model"), _rec("c")])
+    assert set(out) == {"a"}
+    assert set(tipdata.latest_annotations(
+        [_rec("a", "click"), _rec("b", "model"), _rec("c")], trusted_only=False)) == {"a", "b", "c"}
+
+
+def test_newest_record_for_a_frame_wins():
+    # model guess later re-clicked by hand -> trusted
+    assert set(tipdata.latest_annotations([_rec("a", "model"), _rec("a", "click")])) == {"a"}
+    # clicked, then replaced by an accepted model guess -> not trusted
+    assert tipdata.latest_annotations([_rec("a", "click"), _rec("a", "model")]) == {}
+    # newest record has no tips at all -> dropped
+    assert tipdata.latest_annotations([_rec("a", "click"), _rec("a", darts=False)], trusted_only=False) == {}
+
+
+def test_collector_tags_entries_and_magnifier_centres_on_cursor():
+    import numpy as np
+    from dartscorer import collect
+    e = collect.annotation_entry("f.png", [(10, 20, "T20"), (5, 6, "MISS")], collect.SOURCE_CLICK)
+    assert e["source"] == tipdata.TRUSTED_SOURCE and e["n_darts"] == 2
+    assert e["darts"][0] == {"tip_x": 10, "tip_y": 20, "segment": "T20"}
+    assert collect.SOURCE_MODEL != tipdata.TRUSTED_SOURCE
+
+    src = np.zeros((400, 500, 3), np.uint8)
+    src[100, 120] = (0, 255, 0)  # the pixel under the cursor
+    disp = src.copy()
+    collect.render_magnifier(disp, src, (120, 100))
+    size, zoom = collect.MAGNIFIER_SOURCE_PX * collect.MAGNIFIER_ZOOM, collect.MAGNIFIER_ZOOM
+    ox, oy = 500 - size - 4, 400 - size - 4  # cursor is top-left, inset goes bottom-right
+    centre = disp[oy + size // 2 + zoom // 2, ox + size // 2 + zoom // 2]
+    assert tuple(int(v) for v in centre) == (0, 255, 0)
+    assert tuple(int(v) for v in disp[100, 120]) == (0, 255, 0)  # frame under cursor untouched
+
+    edge = src.copy()
+    collect.render_magnifier(edge, src, (0, 0))       # cursor in a corner must not crash
+    collect.render_magnifier(edge, src, (999, 999))   # outside the image: no-op
+    collect.render_magnifier(edge, src, None)

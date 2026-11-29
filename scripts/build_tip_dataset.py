@@ -2,9 +2,14 @@
 """
 build_tip_dataset.py — Build the 1-class dart-tip dataset from tip clicks.
 
-Reads the exact tip clicks stored in data/v3/annotations.jsonl and writes
+Reads the tip clicks stored in data/v3/annotations.jsonl and writes
 data/tip/{train,val,test}/ with image symlinks and fresh label files. Nothing
 in data/v3/ is modified.
+
+Only frames recorded with source="click" are used. Older records have no
+source: some of their "tips" are the centre of an auto-accepted model box
+(partway up the barrel), and a model trained on that mix predicts two spots
+per dart. --include-unverified brings them back for experiments.
 
 Why a separate dataset: the 62-class labels ask YOLO to learn "this spot on
 the board is D16", which breaks when the camera moves and starves rare
@@ -21,7 +26,8 @@ Formats:
 Usage:
     uv run python scripts/build_tip_dataset.py
     uv run python scripts/build_tip_dataset.py --format pose
-    uv run python scripts/build_tip_dataset.py --holdout-from 20260418
+    uv run python scripts/build_tip_dataset.py --holdout-from 20261201   # test = that day onward
+    uv run python scripts/build_tip_dataset.py --include-unverified
     uv run python scripts/build_tip_dataset.py --stats     # report only
 """
 
@@ -35,24 +41,11 @@ from dartscorer import config
 from dartscorer import tipdata
 
 
-def load_annotations(path):
-    """Return {stem: [dart dicts]} for annotations that store tip clicks.
-
-    Later lines win, so a re-labelled frame uses its newest annotation.
-    """
-    out = {}
+def load_annotations(path, trusted_only=True):
+    """Return {stem: [dart dicts]} for the newest usable record per frame."""
     with open(path) as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            a = json.loads(line)
-            stem = os.path.splitext(a["filename"])[0]
-            if "darts" in a:
-                out[stem] = a["darts"]
-            else:
-                out.pop(stem, None)
-    return out
+        records = [json.loads(line) for line in f if line.strip()]
+    return tipdata.latest_annotations(records, trusted_only=trusted_only)
 
 
 def load_label_boxes(label_path):
@@ -66,9 +59,9 @@ def load_label_boxes(label_path):
     return boxes
 
 
-def collect_frames(src_dir):
+def collect_frames(src_dir, trusted_only=True):
     """Select usable frames. Returns ({stem: record}, Counter of skip reasons)."""
-    ann = load_annotations(src_dir / "annotations.jsonl")
+    ann = load_annotations(src_dir / "annotations.jsonl", trusted_only=trusted_only)
     frames, skipped = {}, Counter()
     for stem, darts in sorted(ann.items()):
         parsed = tipdata.parse_stem(stem)
@@ -153,15 +146,23 @@ def main():
     parser.add_argument("--val", type=float, default=0.15,
                         help="Validation fraction, by round (default: 0.15)")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--holdout-from", type=str, default=config.TIP_HOLDOUT_FROM,
-                        metavar="YYYYMMDD",
-                        help="Frames from this day onward become the test set "
-                             f"(default: {config.TIP_HOLDOUT_FROM}; 'none' to disable)")
+    parser.add_argument("--test", type=float, default=0.15,
+                        help="Test fraction, by round (default: 0.15). Ignored "
+                             "with --holdout-from")
+    parser.add_argument("--holdout-from", type=str, default=None, metavar="YYYYMMDD",
+                        help="Use every frame from this day onward as the test set "
+                             "instead of a random share of rounds")
+    parser.add_argument("--include-unverified", action="store_true",
+                        help="Also use frames whose tips are not known to be clicks")
     parser.add_argument("--stats", action="store_true", help="Report only, write nothing")
     args = parser.parse_args()
 
-    holdout = None if args.holdout_from.lower() == "none" else args.holdout_from
-    frames, skipped = collect_frames(config.DATASET_DIR)
+    frames, skipped = collect_frames(config.DATASET_DIR,
+                                     trusted_only=not args.include_unverified)
+    if not frames:
+        print("No frames with clicked tips yet. Throw some rounds:")
+        print("  uv run collect collect --trigger video --no-undistort")
+        return
     print(f"Usable frames: {len(frames)}  "
           f"({sum(len(r['darts']) for r in frames.values())} darts, "
           f"{sum(d['segment'] == 'MISS' for r in frames.values() for d in r['darts'])} misses)")
@@ -173,14 +174,24 @@ def main():
     groups = tipdata.group_rounds(points.items())
     # Stratify by resolution (a proxy for camera position) and dart count.
     strata = {s: {(r["w"], r["h"], len(r["darts"]))} for s, r in frames.items()}
-    train, val, test = tipdata.split_by_group(
-        groups, strata, val_fraction=args.val, seed=args.seed, holdout_from=holdout)
+    if args.holdout_from:
+        train, val, test = tipdata.split_by_group(
+            groups, strata, val_fraction=args.val, seed=args.seed,
+            holdout_from=args.holdout_from)
+    else:
+        # Carve the test rounds out first, then split the rest into train/val.
+        rest, test, _ = tipdata.split_by_group(
+            groups, strata, val_fraction=args.test, seed=args.seed + 1)
+        rest_groups = {s: groups[s] for s in rest}
+        train, val, _ = tipdata.split_by_group(
+            rest_groups, strata, val_fraction=args.val / (1 - args.test), seed=args.seed)
 
     for name, (n_frames, n_rounds) in tipdata.summarize_split(train, val, test, groups).items():
         sizes = Counter(f"{frames[s]['w']}x{frames[s]['h']}"
                         for s in {"train": train, "val": val, "test": test}[name])
         print(f"  {name:5s} {n_frames:5d} frames in {n_rounds:4d} rounds  {dict(sizes)}")
-    print(f"  rounds on both sides of train/val: {tipdata.count_leaks(train, val, groups)}")
+    leaks = tipdata.count_leaks(train, val, groups) + tipdata.count_leaks(train + val, test, groups)
+    print(f"  rounds shared between splits: {leaks}")
 
     if args.stats:
         return

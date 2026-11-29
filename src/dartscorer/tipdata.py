@@ -171,6 +171,35 @@ def split_by_group(groups, stem_classes, val_fraction=0.2, seed=42, holdout_from
 
 TIP_FORMATS = ("tipbox", "pose")
 
+# annotations.jsonl "source" value meaning every tip in the frame was clicked
+# by a person. Records without a source predate the field: some of their
+# tips are the centre of an auto-accepted model box, and nothing tells which.
+TRUSTED_SOURCE = "click"
+
+
+def latest_annotations(records, trusted_only=True):
+    """Reduce annotation records to the newest usable one per frame.
+
+    Args:
+        records: iterable of dicts from annotations.jsonl, in file order.
+        trusted_only: keep a frame only if its newest record has
+            source == "click".
+
+    Returns:
+        dict stem -> list of dart dicts ({"tip_x", "tip_y", "segment"}).
+    """
+    latest = {}
+    for rec in records:
+        latest[rec["filename"].rsplit(".", 1)[0]] = rec
+    out = {}
+    for stem, rec in latest.items():
+        if "darts" not in rec:
+            continue
+        if trusted_only and rec.get("source") != TRUSTED_SOURCE:
+            continue
+        out[stem] = rec["darts"]
+    return out
+
 
 def _clip01(v):
     return min(1.0, max(0.0, v))

@@ -598,11 +598,31 @@ def _draw_waveform(canvas, x, y, w, h, history, threshold, history_max):
             cv2.line(canvas, (x1, y1), (x2, y2), color, 1)
 
 
+# Where a frame's tip coordinates came from. Only SOURCE_CLICK frames are
+# trusted as tip training data (see scripts/build_tip_dataset.py).
+SOURCE_CLICK = "click"   # every tip was clicked by a person
+SOURCE_MODEL = "model"   # tips are a model's guess that was accepted, not clicks
+
+
+def annotation_entry(filename, annotations, source):
+    """Build one annotations.jsonl record for a frame."""
+    return {
+        "filename": filename,
+        "darts": [{"tip_x": ax, "tip_y": ay, "segment": seg} for (ax, ay, seg) in annotations],
+        "n_darts": len(annotations),
+        "source": source,
+        "timestamp": time.time(),
+    }
+
+
 def _resave_batch_labels(session, batch_frames, saved_stems, label_dir,
-                         board_center, edit_dart):
+                         board_center, edit_dart, annotations_path=None,
+                         source=SOURCE_MODEL):
     """Re-save label files after an annotation edit (label or tip position).
 
-    Only rewrites label files for frames that include the edited dart.
+    Only rewrites frames that include the edited dart. The edited frames are
+    also appended to annotations.jsonl (the newest record for a frame wins),
+    so a moved tip or corrected segment is not lost.
     """
     for fi in range(len(batch_frames)):
         if fi >= len(saved_stems):
@@ -622,6 +642,9 @@ def _resave_batch_labels(session, batch_frames, saved_stems, label_dir,
                     )
                     cid = CLASS_TO_ID[sseg]
                     lf.write(f"{cid} {bcx:.6f} {bcy:.6f} {bw:.6f} {bh:.6f}\n")
+            if annotations_path is not None:
+                with open(annotations_path, "a") as af:
+                    af.write(json.dumps(annotation_entry(f"{stem}.png", frame_anns, source)) + "\n")
             print(f"  Updated: {label_name}")
     # Also update carry-forward
     return list(session.annotations)
@@ -1032,7 +1055,7 @@ def render_annotations(display, session, box_size, prediction_confidences=None):
     else:
         cv2.putText(
             display,
-            "Click=tip  ENTER=save  ESC=discard  Z=undo",
+            "Click where the POINT enters the board  ENTER=save  ESC=discard  Z=undo",
             (10, h - 15),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.5,
@@ -1047,6 +1070,42 @@ def render_annotations(display, session, box_size, prediction_confidences=None):
 
 _session_ref = [None]
 _auto_confirmed = [False]  # signal that a click auto-confirmed
+_mouse_pos = [None]  # last cursor position in image coordinates
+
+MAGNIFIER_SOURCE_PX = 44  # side of the square region that gets magnified
+MAGNIFIER_ZOOM = 6
+
+
+def render_magnifier(display, source, pos, region=MAGNIFIER_SOURCE_PX, zoom=MAGNIFIER_ZOOM):
+    """Draw a zoomed inset of `source` around the cursor onto `display`.
+
+    The steel point is only a few pixels wide, so tips cannot be clicked
+    accurately at 1:1. The inset is taken from the clean frame (no overlays)
+    and placed in the corner furthest from the cursor.
+    """
+    if pos is None or source is None:
+        return
+    h, w = source.shape[:2]
+    x, y = pos
+    if not (0 <= x < w and 0 <= y < h):
+        return
+    half = region // 2
+    padded = cv2.copyMakeBorder(source, half, half, half, half, cv2.BORDER_CONSTANT)
+    patch = padded[y:y + region, x:x + region]
+    size = region * zoom
+    if size + 8 > min(display.shape[:2]):
+        return
+    inset = cv2.resize(patch, (size, size), interpolation=cv2.INTER_NEAREST)
+    c = size // 2 + zoom // 2
+    gap = zoom * 2
+    for a, b in (((c, 0), (c, c - gap)), ((c, c + gap), (c, size)),
+                 ((0, c), (c - gap, c)), ((c + gap, c), (size, c))):
+        cv2.line(inset, a, b, (255, 0, 255), 1)
+    cv2.rectangle(inset, (0, 0), (size - 1, size - 1), (255, 0, 255), 1)
+    dh, dw = display.shape[:2]
+    ox = 4 if x > dw // 2 else dw - size - 4
+    oy = 4 if y > dh // 2 else dh - size - 4
+    display[oy:oy + size, ox:ox + size] = inset
 
 
 def _predict_annotations(yolo_model, batch_frames, homography=None, crop_offset=(0, 0), conf=0.25):
@@ -1109,6 +1168,8 @@ def _predict_annotations(yolo_model, batch_frames, homography=None, crop_offset=
 
 
 def _mouse_callback(event, x, y, flags, param):
+    if event == cv2.EVENT_MOUSEMOVE:
+        _mouse_pos[0] = (x, y)
     if event == cv2.EVENT_LBUTTONDOWN:
         session = _session_ref[0]
         if session is not None:
@@ -1132,6 +1193,7 @@ def collect_data(
     video_threshold=5.0,
     settle_delay=0.7,
     collect_timeout=10.0,
+    assist=False,
 ):
     outdir = Path(outdir) if outdir else config.DATASET_DIR
     img_dir = outdir / "images"
@@ -1204,10 +1266,14 @@ def collect_data(
         video = VideoTrigger(threshold=video_threshold)
         print(f"Video trigger: ACTIVE (threshold={video_threshold:.1f})")
 
-    # Load YOLO model for prediction-assisted labeling (optional)
+    # Model-assisted labelling is opt-in. An accepted prediction stores the
+    # centre of the model's box, which is not the tip; those frames are marked
+    # source="model" and are never used to train the tip model.
     yolo_model = None
-    model_weights = config.PROJECT_ROOT / "runs" / "detect" / "dartscorer" / "weights" / "best.pt"
-    if model_weights.exists():
+    model_weights = config.SEGMENT_WEIGHTS_PATH
+    if not assist:
+        print("Assisted labelling: OFF — every tip is clicked (use --assist to enable)")
+    elif model_weights.exists():
         try:
             from ultralytics import YOLO
             yolo_model = YOLO(str(model_weights))
@@ -1267,6 +1333,7 @@ def collect_data(
     settle_start = 0.0
     collect_start = 0.0  # when first dart of batch was captured
     cooldown_start = 0.0
+    batch_source = SOURCE_CLICK  # where the current batch's tips came from
     edit_dart = None  # REVIEW edit state: None=not editing, 0=picking dart#, 1-3=typing
     saved_stems = []  # stems of files saved in current batch (for display / discard)
     edit_text = ""
@@ -1348,9 +1415,8 @@ def collect_data(
                                         if seg not in CLASS_TO_ID:
                                             continue  # skip MISS
                                         lf.write(f"{CLASS_TO_ID[seg]} {bcx:.6f} {bcy:.6f} {bw:.6f} {bh:.6f}\n")
-                                entry = {"filename": fname,
-                                         "darts": [{"tip_x": ax, "tip_y": ay, "segment": seg} for (ax, ay, seg) in anns],
-                                         "n_darts": len(anns), "timestamp": time.time()}
+                                batch_source = SOURCE_MODEL
+                                entry = annotation_entry(fname, anns, SOURCE_MODEL)
                                 with open(annotations_path, "a") as f:
                                     f.write(json.dumps(entry) + "\n")
                                 saved_stems.append(stem)
@@ -1417,9 +1483,8 @@ def collect_data(
                                         continue  # skip MISS
                                     bcx, bcy, bw, bh = auto_expand_bbox(ax, ay, w_img, h_img, board_center, frame=batch_frames[fi])
                                     lf.write(f"{CLASS_TO_ID[seg]} {bcx:.6f} {bcy:.6f} {bw:.6f} {bh:.6f}\n")
-                            entry = {"filename": fname,
-                                     "darts": [{"tip_x": ax, "tip_y": ay, "segment": seg} for (ax, ay, seg) in anns],
-                                     "n_darts": len(anns), "timestamp": time.time()}
+                            batch_source = SOURCE_MODEL
+                            entry = annotation_entry(fname, anns, SOURCE_MODEL)
                             with open(annotations_path, "a") as f:
                                 f.write(json.dumps(entry) + "\n")
                             saved_stems.append(stem)
@@ -1495,6 +1560,9 @@ def collect_data(
 
             if state in (UIState.ANNOTATING, UIState.REVIEW) and session:
                 render_annotations(display, session, box_size, prediction_confidences)
+                if batch_frames:
+                    shown = len(batch_frames) - 1 if state == UIState.REVIEW else min(batch_index, len(batch_frames) - 1)
+                    render_magnifier(display, batch_frames[shown], _mouse_pos[0])
 
             cv2.imshow(win, display)
 
@@ -1619,15 +1687,8 @@ def collect_data(
                                 continue  # skip MISS
                             bcx, bcy, bw, bh = auto_expand_bbox(ax, ay, w_img, h_img, board_center, frame=batch_frames[batch_index])
                             lf.write(f"{CLASS_TO_ID[seg]} {bcx:.6f} {bcy:.6f} {bw:.6f} {bh:.6f}\n")
-                    entry = {
-                        "filename": fname,
-                        "darts": [
-                            {"tip_x": ax, "tip_y": ay, "segment": seg}
-                            for (ax, ay, seg) in session.annotations
-                        ],
-                        "n_darts": len(session.annotations),
-                        "timestamp": time.time(),
-                    }
+                    batch_source = SOURCE_CLICK
+                    entry = annotation_entry(fname, session.annotations, SOURCE_CLICK)
                     with open(annotations_path, "a") as f:
                         f.write(json.dumps(entry) + "\n")
                     saved_stems.append(stem)
@@ -1780,7 +1841,8 @@ def collect_data(
                         # Re-save affected label files
                         _resave_batch_labels(
                             session, batch_frames, saved_stems, label_dir,
-                            board_center, edit_dart
+                            board_center, edit_dart,
+                            annotations_path=annotations_path, source=batch_source,
                         )
                         previous_annotations = list(session.annotations)
                         edit_dart = None
@@ -1806,7 +1868,8 @@ def collect_data(
                             print(f"  Dart {edit_dart} → {label}")
                             _resave_batch_labels(
                                 session, batch_frames, saved_stems, label_dir,
-                                board_center, edit_dart
+                                board_center, edit_dart,
+                                annotations_path=annotations_path, source=batch_source,
                             )
                             previous_annotations = list(session.annotations)
                             edit_dart = None
@@ -2346,6 +2409,7 @@ def label_offline(outdir=None, box_size=30):
         h, w = display.shape[:2]
 
         render_annotations(display, session, box_size)
+        render_magnifier(display, frame, _mouse_pos[0])
 
         cv2.putText(
             display,
@@ -2501,15 +2565,7 @@ def label_offline(outdir=None, box_size=30):
                         bcx, bcy, bw, bh = auto_expand_bbox(ax, ay, w, h, board_center=None, frame=frame)
                         lf.write(f"{CLASS_TO_ID[seg]} {bcx:.6f} {bcy:.6f} {bw:.6f} {bh:.6f}\n")
 
-                entry = {
-                    "filename": img_path.name,
-                    "darts": [
-                        {"tip_x": ax, "tip_y": ay, "segment": seg}
-                        for (ax, ay, seg) in session.annotations
-                    ],
-                    "n_darts": len(session.annotations),
-                    "timestamp": time.time(),
-                }
+                entry = annotation_entry(img_path.name, session.annotations, SOURCE_CLICK)
                 with open(annotations_path, "a") as f:
                     f.write(json.dumps(entry) + "\n")
 
@@ -2567,6 +2623,9 @@ def main():
     p_collect.add_argument("--video-threshold", type=float, default=5.0)
     p_collect.add_argument("--settle-delay", type=float, default=0.7)
     p_collect.add_argument("--collect-timeout", type=float, default=10.0)
+    p_collect.add_argument("--assist", action="store_true",
+                           help="Let the model pre-label rounds (those frames are "
+                                "not used to train the tip model)")
 
     # Capture-only: just record frames
     p_capture = sub.add_parser("capture", help="Capture frames only, no labeling")
@@ -2618,6 +2677,7 @@ def main():
                 video_threshold=args.video_threshold,
                 settle_delay=args.settle_delay,
                 collect_timeout=args.collect_timeout,
+                assist=args.assist,
             )
 
 
