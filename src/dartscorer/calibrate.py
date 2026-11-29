@@ -29,19 +29,24 @@ from dartscorer import board
 # ---------------------------------------------------------------------------
 
 def open_camera():
-    """Open the configured camera device and set resolution.
+    """Open the dartboard camera (found by name) and set resolution.
 
     Uses the V4L2 backend explicitly to ensure resolution control works
     on Linux systems.
     """
+    try:
+        device = config.resolve_camera_device()
+    except LookupError as e:
+        print(f"ERROR: {e}")
+        sys.exit(1)
     # Use V4L2 backend for reliable resolution setting on Linux
-    cap = cv2.VideoCapture(config.CAMERA_DEVICE, cv2.CAP_V4L2)
+    cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
     if not cap.isOpened():
         # Fallback to default backend
-        cap = cv2.VideoCapture(config.CAMERA_DEVICE)
+        cap = cv2.VideoCapture(device)
     if not cap.isOpened():
-        print(f"ERROR: Could not open camera at {config.CAMERA_DEVICE}")
-        print("Check that the device exists and is not in use by another process.")
+        print(f"ERROR: Could not open camera at {device}")
+        print("Check that it is not in use by another program (OBS, Discord, a browser).")
         sys.exit(1)
     # Set FOURCC to MJPG first — many USB cameras only support high res via MJPEG
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
@@ -52,7 +57,7 @@ def open_camera():
     if actual_w != config.CAMERA_WIDTH or actual_h != config.CAMERA_HEIGHT:
         print(f"WARNING: Requested {config.CAMERA_WIDTH}x{config.CAMERA_HEIGHT} "
               f"but got {actual_w}x{actual_h}")
-    print(f"Camera opened: {config.CAMERA_DEVICE} at {actual_w}x{actual_h}")
+    print(f"Camera opened: {device} at {actual_w}x{actual_h}")
     return cap
 
 

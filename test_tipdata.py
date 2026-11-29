@@ -293,3 +293,44 @@ def test_collector_tags_entries_and_magnifier_centres_on_cursor():
     collect.render_magnifier(edge, src, (0, 0))       # cursor in a corner must not crash
     collect.render_magnifier(edge, src, (999, 999))   # outside the image: no-op
     collect.render_magnifier(edge, src, None)
+
+
+# --- camera lookup ----------------------------------------------------------
+
+def _fake_sysfs(tmp_path, nodes):
+    for n, (index, name) in nodes.items():
+        d = tmp_path / f"video{n}"
+        d.mkdir()
+        (d / "index").write_text(f"{index}\n")
+        (d / "name").write_text(f"{name}\n")
+    return str(tmp_path)
+
+
+CAMS = {0: (0, "C922 Pro Stream Webcam"), 1: (1, "C922 Pro Stream Webcam"),
+        2: (0, "OBS Virtual Camera"),
+        10: (0, "HD Webcam eMeet C950: HD Webcam"), 11: (1, "HD Webcam eMeet C950: HD Webcam")}
+
+
+def test_camera_is_found_by_name_whatever_its_number(tmp_path):
+    from dartscorer import config
+    root = _fake_sysfs(tmp_path, CAMS)
+    assert config.resolve_camera_device("C950", root, env={}) == "/dev/video10"
+    assert config.resolve_camera_device("c922", root, env={}) == "/dev/video0"
+    assert [d for d, _ in config.list_cameras(root)] == ["/dev/video0", "/dev/video2", "/dev/video10"]
+
+
+def test_camera_lookup_errors_name_what_is_present(tmp_path):
+    from dartscorer import config
+    root = _fake_sysfs(tmp_path, {0: (0, "C922 Pro Stream Webcam"), 1: (0, "OBS Virtual Camera")})
+    with pytest.raises(LookupError, match="No camera.*C922 Pro Stream Webcam"):
+        config.resolve_camera_device("C950", root, env={})
+    with pytest.raises(LookupError, match="More than one"):
+        config.resolve_camera_device("c", root, env={})
+    with pytest.raises(LookupError, match="none"):
+        config.resolve_camera_device("C950", str(tmp_path / "missing"), env={})
+
+
+def test_camera_env_override_wins(tmp_path):
+    from dartscorer import config
+    root = _fake_sysfs(tmp_path, CAMS)
+    assert config.resolve_camera_device("C950", root, env={config.CAMERA_DEVICE_ENV: "/dev/video7"}) == "/dev/video7"

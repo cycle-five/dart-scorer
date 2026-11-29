@@ -82,7 +82,7 @@ uv run python -m pytest test_board.py test_tipdata.py -v    # Run unit tests
 - `QT_QPA_PLATFORM=xcb` must be set before importing cv2
 - eMeet C950 mic must be unmuted in PipeWire before audio features work
 - `sounddevice` playback is broken (PipeWire routing) — use `paplay` via subprocess
-- Camera device changes — check `src/dartscorer/config.py` for current setting
+- Cameras are ephemeral: three are usually present (eMeet C950 = dartboard, Logitech C922 = Discord, OBS Virtual Camera) and `/dev/videoN` numbers reshuffle. The dartboard camera is found by name (`config.CAMERA_NAME`); never hard-code a device path. `DARTSCORER_CAMERA=/dev/videoN` overrides for one run
 - All data lives under `data/` which is gitignored
 - Board homography MUST be calibrated with same undistort setting as collection (both --no-undistort or both without)
 - When classes change, run `scripts/generate_dataset_yaml.py` to update dataset.yaml

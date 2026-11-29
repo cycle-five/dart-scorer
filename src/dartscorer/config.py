@@ -18,8 +18,56 @@ PROJECT_ROOT = Path(os.path.dirname(__file__)).parent.parent
 # Camera
 # ---------------------------------------------------------------------------
 
-# V4L2 device node for the eMeet C950 HD webcam
-CAMERA_DEVICE = "/dev/video2"
+# The dartboard camera is found by NAME, never by /dev/videoN: device numbers
+# reshuffle whenever a camera (or the OBS virtual camera) comes or goes.
+# Any substring of the name V4L2 reports, case-insensitive.
+CAMERA_NAME = "C950"
+
+# Set DARTSCORER_CAMERA=/dev/videoN to force a specific device for one run.
+CAMERA_DEVICE_ENV = "DARTSCORER_CAMERA"
+
+
+def list_cameras(sysfs_root="/sys/class/video4linux"):
+    """Return [(device_path, name)] for V4L2 capture nodes.
+
+    Each USB camera exposes several nodes; only index 0 delivers frames.
+    """
+    out = []
+    root = Path(sysfs_root)
+    if not root.is_dir():
+        return out
+    for node in sorted(root.glob("video*"), key=lambda p: int(p.name[5:] or 0)):
+        try:
+            if (node / "index").read_text().strip() != "0":
+                continue
+            out.append((f"/dev/{node.name}", (node / "name").read_text().strip()))
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def resolve_camera_device(name=None, sysfs_root="/sys/class/video4linux", env=None):
+    """Find the dartboard camera's device path by name.
+
+    Raises:
+        LookupError: no camera, or more than one, matches. The message lists
+            the cameras that are present.
+    """
+    env = os.environ if env is None else env
+    forced = env.get(CAMERA_DEVICE_ENV)
+    if forced:
+        return forced
+    name = name or CAMERA_NAME
+    cameras = list_cameras(sysfs_root)
+    hits = [dev for dev, cam in cameras if name.lower() in cam.lower()]
+    if len(hits) == 1:
+        return hits[0]
+    present = ", ".join(f"{dev} ({cam})" for dev, cam in cameras) or "none"
+    problem = "No camera" if not hits else "More than one camera"
+    raise LookupError(
+        f"{problem} matching '{name}'. Present: {present}. "
+        f"Plug in the dartboard camera, change config.CAMERA_NAME, "
+        f"or set {CAMERA_DEVICE_ENV}=/dev/videoN.")
 
 # Capture resolution — 1024x576 MJPG is near 1:1 with YOLO's 640px input.
 # The eMeet C950 sensor upscales to 1080p with no real detail gain.
