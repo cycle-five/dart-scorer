@@ -10,6 +10,7 @@ Usage:
     python train.py --model yolov8m         # Use medium model
     python train.py --resume                # Resume from last checkpoint
     python train.py --weights best          # Fine-tune from best.pt
+    python train.py --tip                   # Train the 1-class dart-tip model (preferred)
     python train.py --balanced              # Balanced pre-train then fine-tune on all
     python train.py --epochs 200            # Custom epoch count
     python train.py --eval                  # Evaluate current model on val set
@@ -817,6 +818,70 @@ def train(epochs=100, batch=16, imgsz=640, resume=False, weights=None, device=No
     return results
 
 
+def train_tip(epochs=100, batch=16, imgsz=640, device=None, patience=30,
+              model_size=None, resume=False):
+    """Train the 1-class dart-tip model on data/tip/ (see build_tip_dataset.py).
+
+    The class no longer depends on where the dart is on the board, so flips
+    and small rotations are valid augmentations here (they are not for the
+    62-class segment model).
+    """
+    from ultralytics import YOLO
+
+    data_dir = config.TIP_DATASET_DIR
+    data_yaml = data_dir / "dataset.yaml"
+    meta_path = data_dir / "tips.json"
+    if not data_yaml.exists() or not meta_path.exists():
+        print(f"ERROR: No tip dataset at {data_dir}")
+        print("  Run: uv run python scripts/build_tip_dataset.py")
+        sys.exit(1)
+    with open(meta_path) as f:
+        fmt = json.load(f)["format"]
+
+    run_dir = config.TIP_RUNS_DIR / config.TIP_RUN_NAME
+    if resume:
+        last_pt = run_dir / "weights" / "last.pt"
+        if not last_pt.exists():
+            print(f"ERROR: No checkpoint found at {last_pt}")
+            sys.exit(1)
+        model = YOLO(str(last_pt))
+        print(f"Resuming from {last_pt}")
+    else:
+        model_key = model_size or DEFAULT_MODEL
+        pretrained = f"{model_key}-pose.pt" if fmt == "pose" else YOLO_MODELS.get(model_key, f"{model_key}.pt")
+        model = YOLO(pretrained)
+        print(f"Training tip model ({fmt}) from pretrained {pretrained}")
+
+    n_train = len(list((data_dir / "train" / "images").glob("*.png")))
+    n_val = len(list((data_dir / "val" / "images").glob("*.png")))
+    print(f"Tip dataset: {n_train} train / {n_val} val frames")
+
+    train_args = dict(
+        data=str(data_yaml),
+        epochs=epochs,
+        batch=batch,
+        imgsz=imgsz,
+        project=str(config.TIP_RUNS_DIR),
+        name=config.TIP_RUN_NAME,
+        exist_ok=True,
+        patience=patience,
+        save=True,
+        plots=True,
+        verbose=True,
+        fliplr=0.5,
+        degrees=15.0,
+    )
+    if device is not None:
+        train_args["device"] = device
+    if resume:
+        train_args["resume"] = True
+
+    results = model.train(**train_args)
+    print(f"\nTip training complete: {config.TIP_WEIGHTS_PATH}")
+    print("Check it on unseen frames: uv run python scripts/eval_tip.py")
+    return results
+
+
 def evaluate():
     """Evaluate the current best model on the training set."""
     from ultralytics import YOLO
@@ -865,6 +930,8 @@ def main():
                         help="Evaluate model instead of training")
     parser.add_argument("--info", action="store_true",
                         help="Show model and dataset info")
+    parser.add_argument("--tip", action="store_true",
+                        help="Train the 1-class dart-tip model on data/tip/")
     parser.add_argument("--balanced", action="store_true",
                         help="Two-phase: balanced pre-train then fine-tune on all")
     parser.add_argument("--snapshot", type=str, default=None,
@@ -891,6 +958,16 @@ def main():
         print_info()
     elif args.eval:
         evaluate()
+    elif args.tip:
+        train_tip(
+            epochs=args.epochs,
+            batch=args.batch,
+            imgsz=args.imgsz,
+            device=args.device,
+            patience=max(args.patience, 30),
+            model_size=args.model,
+            resume=args.resume,
+        )
     elif args.focus:
         classes = [c.strip() for c in args.focus.split(",")]
         focus_train(

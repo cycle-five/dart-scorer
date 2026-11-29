@@ -175,6 +175,34 @@ YOLO_DEFAULT_CONF = 0.25  # detection confidence threshold
 YOLO_DEFAULT_IOU = 0.45  # NMS IoU threshold
 
 # ---------------------------------------------------------------------------
+# Models
+# ---------------------------------------------------------------------------
+
+# Weights are named explicitly. Nothing picks "the newest file in runs/":
+# that once selected a 250-image warm-up model for live scoring.
+
+# Tip model: one class ("dart"), finds the tip; the homography scores it.
+TIP_DATASET_DIR = PROJECT_ROOT / "data" / "tip"
+TIP_RUNS_DIR = PROJECT_ROOT / "runs" / "tip"
+TIP_RUN_NAME = "darttip"
+TIP_WEIGHTS_PATH = TIP_RUNS_DIR / TIP_RUN_NAME / "weights" / "best.pt"
+
+# Segment model: 62 classes, predicts the segment directly from appearance.
+SEGMENT_WEIGHTS_PATH = PROJECT_ROOT / "runs" / "detect" / "dartscorer" / "weights" / "best.pt"
+
+# Side of the square training box centred on each tip, as a fraction of image
+# width (~31 px on a 625 px crop).
+TIP_BOX_FRAC = 0.05
+
+# NMS IoU for the tip model. Tips in a tight group have heavily overlapping
+# boxes, so this is looser than YOLO_DEFAULT_IOU to keep both darts.
+TIP_NMS_IOU = 0.7
+
+# Frames from this day onward are never trained on: they are the honest test
+# set (newest camera position). Move it forward when you add newer data.
+TIP_HOLDOUT_FROM = "20260418"
+
+# ---------------------------------------------------------------------------
 # Scorer state machine
 # ---------------------------------------------------------------------------
 

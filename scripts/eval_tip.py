@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""
+eval_tip.py — Measure a tip model on frames it was never trained on.
+
+Runs the model over data/tip/<split>/ (default: test, the temporal holdout)
+and compares predicted tips with the exact tip clicks.
+
+Reports:
+  - how many darts were found, and false detections
+  - tip error in pixels and in millimetres on the board
+  - scoring accuracy: predicted tip -> homography -> segment vs the label
+  - the ceiling: the human click -> homography -> segment vs the label
+    (errors there are calibration or labelling, not the model)
+
+The segment numbers use the CURRENT data/board_homography.npz, so they only
+mean something for frames taken at the current camera position. Tip error in
+pixels is valid for any frame.
+
+Usage:
+    uv run python scripts/eval_tip.py
+    uv run python scripts/eval_tip.py --split val
+    uv run python scripts/eval_tip.py --weights runs/tip/darttip/weights/last.pt
+    uv run python scripts/eval_tip.py --from 20260420   # only frames since recalibration
+"""
+
+import argparse
+import json
+import math
+import os
+import statistics
+import sys
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import cv2
+import numpy as np
+
+from dartscorer import config
+from dartscorer.board import apply_homography
+from dartscorer.tipdata import stem_day
+from dartscorer.yolo_detector import score_tip, tips_from_result
+
+
+def match_tips(gt, pred, max_dist):
+    """Greedy nearest matching. Returns list of (gt_index, pred_index, dist)."""
+    pairs = sorted(
+        (math.hypot(g[0] - p[0], g[1] - p[1]), gi, pi)
+        for gi, g in enumerate(gt) for pi, p in enumerate(pred))
+    used_g, used_p, out = set(), set(), []
+    for d, gi, pi in pairs:
+        if d > max_dist:
+            break
+        if gi in used_g or pi in used_p:
+            continue
+        used_g.add(gi)
+        used_p.add(pi)
+        out.append((gi, pi, d))
+    return out
+
+
+def pct(n, d):
+    return f"{n}/{d} ({n / d:.1%})" if d else "n/a"
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Evaluate a dart-tip model")
+    parser.add_argument("--weights", type=str, default=str(config.TIP_WEIGHTS_PATH))
+    parser.add_argument("--split", choices=("train", "val", "test"), default="test")
+    parser.add_argument("--conf", type=float, default=config.YOLO_DEFAULT_CONF)
+    parser.add_argument("--imgsz", type=int, default=640)
+    parser.add_argument("--from", dest="from_day", type=str, default=None, metavar="YYYYMMDD",
+                        help="Only frames from this day onward")
+    parser.add_argument("--max-dist", type=float, default=20.0,
+                        help="Max pixels between a prediction and a click to count as found")
+    args = parser.parse_args()
+
+    from ultralytics import YOLO
+
+    meta_path = config.TIP_DATASET_DIR / "tips.json"
+    if not meta_path.exists():
+        sys.exit("No tip dataset. Run: uv run python scripts/build_tip_dataset.py")
+    if not os.path.exists(args.weights):
+        sys.exit(f"No weights at {args.weights}. Run: uv run train --tip")
+    frames = json.loads(meta_path.read_text())["frames"]
+    img_dir = config.TIP_DATASET_DIR / args.split / "images"
+    stems = sorted(p.stem for p in img_dir.glob("*.png"))
+    if args.from_day:
+        stems = [s for s in stems if (stem_day(s) or "") >= args.from_day]
+    if not stems:
+        sys.exit(f"No frames in {img_dir}")
+
+    H = None
+    mm_per_px = None
+    if config.BOARD_HOMOGRAPHY_PATH.exists():
+        H = np.load(str(config.BOARD_HOMOGRAPHY_PATH), allow_pickle=False)["homography"]
+
+    model = YOLO(args.weights)
+    n_gt = n_found = n_false = frames_exact = 0
+    errs_px, errs_mm = [], []
+    seg_ok = click_ok = agree = seg_ok_clear = n_clear = 0
+    wrong = []
+
+    for stem in stems:
+        gt = frames[stem]["darts"]
+        img = cv2.imread(str(img_dir / f"{stem}.png"))
+        result = model.predict(img, conf=args.conf, iou=config.TIP_NMS_IOU,
+                               imgsz=args.imgsz, verbose=False)[0]
+        preds = tips_from_result(result)
+        pairs = match_tips([(d["tip_x"], d["tip_y"]) for d in gt], preds, args.max_dist)
+        n_gt += len(gt)
+        n_found += len(pairs)
+        n_false += len(preds) - len(pairs)
+        frames_exact += len(preds) == len(gt) == len(pairs)
+        for gi, pi, dist in pairs:
+            d, p = gt[gi], preds[pi]
+            errs_px.append(dist)
+            if H is None:
+                continue
+            a = apply_homography((d["tip_x"], d["tip_y"]), H)
+            b = apply_homography((p[0], p[1]), H)
+            errs_mm.append(math.hypot(a[0] - b[0], a[1] - b[1]))
+            click = score_tip((d["tip_x"], d["tip_y"]), H)
+            pred = score_tip((p[0], p[1]), H)
+            ok = pred["segment"] == d["segment"]
+            seg_ok += ok
+            click_ok += click["segment"] == d["segment"]
+            agree += pred["segment"] == click["segment"]
+            if pred["confidence"] >= config.GEO_CONF_HIGH:
+                n_clear += 1
+                seg_ok_clear += ok
+            if not ok:
+                wrong.append((stem, d["segment"], pred["segment"], round(dist, 1),
+                              round(pred["confidence"], 2)))
+
+    print(f"Weights: {args.weights}")
+    print(f"Split:   {args.split}, {len(stems)} frames ({stems[0][:8]} to {stems[-1][:8]})")
+    print(f"\nDarts found:            {pct(n_found, n_gt)}")
+    print(f"False detections:       {n_false}")
+    print(f"Frames with exact count: {pct(frames_exact, len(stems))}")
+    if errs_px:
+        q = sorted(errs_px)
+        print(f"Tip error px:  median {statistics.median(q):.1f}, "
+              f"p90 {q[int(0.9 * (len(q) - 1))]:.1f}, max {q[-1]:.1f}")
+    if errs_mm:
+        q = sorted(errs_mm)
+        print(f"Tip error mm:  median {statistics.median(q):.1f}, "
+              f"p90 {q[int(0.9 * (len(q) - 1))]:.1f}  (a wire is ~1.6 mm)")
+        print(f"\nScoring, of darts found (current homography):")
+        print(f"  model tip -> segment == label:   {pct(seg_ok, n_found)}")
+        print(f"  human click -> segment == label: {pct(click_ok, n_found)}   <- ceiling")
+        print(f"  model agrees with human click:   {pct(agree, n_found)}")
+        print(f"  clear of wires (conf >= {config.GEO_CONF_HIGH}): "
+              f"{pct(seg_ok_clear, n_clear)} correct, {pct(n_clear, n_found)} of darts")
+        print(f"\nEnd to end (found AND scored right): {pct(seg_ok, n_gt)}")
+        if wrong:
+            print(f"\nFirst wrong scores (frame, label, predicted, tip err px, geo conf):")
+            for row in wrong[:15]:
+                print("  ", *row)
+    else:
+        print("\nNo board homography: skipped scoring accuracy.")
+
+
+if __name__ == "__main__":
+    main()

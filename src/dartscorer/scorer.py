@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-scorer.py — V2 dart scoring: YOLO detection + geometry classification.
+scorer.py — Live dart scoring: YOLO detection + board geometry.
 
-Uses a 1-class YOLO model to find darts, then board homography to
-classify each dart by segment (sector + ring). No ordinal prediction —
-darts are numbered by order of appearance.
+Prefers the tip model (finds each dart tip; the board homography turns the
+tip into a segment). Falls back to the 62-class segment model if no tip
+model has been trained. Darts are numbered by order of appearance.
 
 Usage:
     python scorer.py                    # Raw detection mode
@@ -100,7 +100,7 @@ class GameTracker:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="V2 dart scoring: YOLO + geometry")
+    parser = argparse.ArgumentParser(description="Live dart scoring: YOLO + geometry")
     parser.add_argument("--game", type=int, choices=config.SUPPORTED_GAMES,
                        help="Game mode (301 or 501)")
     parser.add_argument("--debug", action="store_true",
@@ -137,11 +137,8 @@ def main():
     # --- Load YOLO model (resolution-aware) ---
     weights = args.weights
     if weights is None:
-        # Auto-select best model for current crop resolution
         from dartscorer.yolo_detector import find_best_weights
         weights = find_best_weights()
-        if weights:
-            print(f"Auto-selected model: {weights.parent.parent.name}")
 
     try:
         detector = YOLODartDetector(
@@ -154,7 +151,11 @@ def main():
         print(f"ERROR: {e}")
         sys.exit(1)
 
-    print("YOLO v2 detector loaded (1-class + geometry).")
+    kind = "tip model + geometry" if detector.tip_model else "62-class segment model"
+    print(f"Model: {detector.weights} ({kind})")
+    if detector.tip_model and homography is None:
+        print("ERROR: the tip model needs a board homography to score.")
+        sys.exit(1)
 
     # --- Optional lens undistortion ---
     lens_params = None

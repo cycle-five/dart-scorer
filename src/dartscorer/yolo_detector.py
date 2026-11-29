@@ -1,9 +1,16 @@
 """
 yolo_detector.py — YOLO dart detection + scoring.
 
-Uses a 63-class YOLO model that directly classifies each dart into its
-board segment (S1-S20, D1-D20, T1-T20, S_BULL, D_BULL, MISS).
-Geometry (homography) is used as a confidence check, not primary classification.
+Two kinds of model are supported, told apart by their class list:
+
+  Tip model (1 class, "dart") — preferred. The model only finds the dart tip;
+  the board homography turns that point into a segment. Works for a detect
+  model trained on tip-centred boxes and for a pose model with a tip keypoint.
+
+  Segment model (62 classes) — the model predicts the segment directly and
+  geometry is only a confidence check.
+
+MISS is always decided by geometry (tip outside the double ring).
 """
 
 import math
@@ -17,35 +24,73 @@ from dartscorer.board import classify_dart, apply_homography
 from dartscorer.classes_v2 import ID_TO_CLASS, parse_class_name, NUM_CLASSES
 
 
-RUNS_DIR = config.PROJECT_ROOT / "runs"
-
 def find_best_weights():
-    """Find the best YOLO weights.
+    """Return the weights to score with, or None if nothing is trained.
 
-    Searches runs/detect/dartscorer*/weights/best.pt, preferring the
-    most recently modified model.
-
-    Returns:
-        Path to best.pt, or None if no model found.
+    Explicit preference order, no guessing from file times: the tip model if
+    it has been trained, otherwise the 62-class segment model.
     """
-    detect_dir = RUNS_DIR / "detect"
-    if not detect_dir.exists():
-        return None
-
-    candidates = []
-    for d in sorted(detect_dir.iterdir()):
-        if d.is_dir() and d.name.startswith("dartscorer"):
-            best = d / "weights" / "best.pt"
-            if best.exists():
-                candidates.append(best)
-
-    if candidates:
-        return max(candidates, key=lambda p: p.stat().st_mtime)
-
+    for path in (config.TIP_WEIGHTS_PATH, config.SEGMENT_WEIGHTS_PATH):
+        if path.exists():
+            return path
     return None
 
 
-DEFAULT_WEIGHTS = find_best_weights() or (RUNS_DIR / "detect" / "dartscorer" / "weights" / "best.pt")
+DEFAULT_WEIGHTS = find_best_weights() or config.TIP_WEIGHTS_PATH
+
+
+def is_tip_model(names):
+    """True if a model's class names describe the 1-class tip model."""
+    return len(names) == 1
+
+
+def tips_from_result(result):
+    """Extract dart tips from one ultralytics result of a tip model.
+
+    Uses the first keypoint when the model is a pose model, otherwise the box
+    centre (tip-centred boxes).
+
+    Returns:
+        list of (tip_x, tip_y, confidence, (x1, y1, x2, y2)) with float coords.
+    """
+    out = []
+    if result.boxes is None or len(result.boxes) == 0:
+        return out
+    kpts = None
+    if getattr(result, "keypoints", None) is not None and result.keypoints.xy is not None:
+        kpts = result.keypoints.xy.tolist()
+    for i, box in enumerate(result.boxes):
+        x1, y1, x2, y2 = box.xyxy[0].tolist()
+        if kpts is not None and i < len(kpts) and len(kpts[i]) > 0:
+            tx, ty = kpts[i][0]
+        else:
+            tx, ty = (x1 + x2) / 2, (y1 + y2) / 2
+        out.append((tx, ty, float(box.conf[0]), (x1, y1, x2, y2)))
+    return out
+
+
+def score_tip(tip, homography, crop_offset=(0, 0)):
+    """Score a tip position with board geometry.
+
+    Args:
+        tip: (x, y) in crop-pixel space.
+        homography: 3x3 board homography, or None.
+
+    Returns:
+        dict with segment, score, label, confidence, classification.
+        Without a homography the segment is "unknown".
+    """
+    if homography is None:
+        return {"segment": "unknown", "score": 0, "label": "Unknown",
+                "confidence": 0.0, "classification": None}
+    can = apply_homography((tip[0] + crop_offset[0], tip[1] + crop_offset[1]), homography)
+    geo = classify_dart(can[0], can[1])
+    if geo["ring"] == "miss":
+        return {"segment": "MISS", "score": 0, "label": "Miss → 0",
+                "confidence": geo["confidence"], "classification": geo}
+    info = parse_class_name(geo["segment"])
+    return {"segment": info["segment"], "score": info["score"], "label": info["label"],
+            "confidence": geo["confidence"], "classification": geo}
 
 
 def _estimate_tip(bbox, board_center):
@@ -124,9 +169,10 @@ class YOLODartDetector:
                  homography=None, crop_offset=(0, 0)):
         """
         Args:
-            weights: Path to YOLO weights file (1-class model).
+            weights: Path to YOLO weights file (tip or segment model).
             conf: Confidence threshold for detections.
-            iou: IoU threshold for NMS.
+            iou: IoU threshold for NMS. The tip model always uses
+                config.TIP_NMS_IOU instead.
             device: Inference device ('cpu', '0', etc).
             homography: 3x3 numpy array for board homography.
             crop_offset: (x, y) offset from crop ROI to full frame.
@@ -137,12 +183,14 @@ class YOLODartDetector:
         if not Path(weights).exists():
             raise FileNotFoundError(
                 f"YOLO weights not found at {weights}.\n"
-                "Run 'python train.py' or check runs/detect/dartscorer_v2/"
+                "Run 'uv run train --tip' (tip model) or 'uv run train' (segment model)."
             )
 
         self.model = YOLO(str(weights))
+        self.weights = Path(weights)
+        self.tip_model = is_tip_model(self.model.names)
         self.conf = conf
-        self.iou = iou
+        self.iou = config.TIP_NMS_IOU if self.tip_model else iou
         self.device = device
         self.homography = homography
         self.crop_offset = crop_offset
@@ -196,6 +244,27 @@ class YOLODartDetector:
 
         result = results[0]
         if result.boxes is None or len(result.boxes) == 0:
+            return detections
+
+        if self.tip_model:
+            for tx, ty, yolo_conf, (x1, y1, x2, y2) in tips_from_result(result):
+                tip = (int(round(tx)), int(round(ty)))
+                try:
+                    scored = score_tip((tx, ty), self.homography, self.crop_offset)
+                except Exception:
+                    scored = score_tip((tx, ty), None)
+                detections.append({
+                    "tip": tip,
+                    "bbox": (int(x1), int(y1), int(x2), int(y2)),
+                    "yolo_confidence": yolo_conf,
+                    "yolo_class": "dart",
+                    "classification": scored["classification"],
+                    "segment": scored["segment"],
+                    "score": scored["score"],
+                    "label": scored["label"],
+                    "confidence": scored["confidence"],
+                    "geo_agrees": True,
+                })
             return detections
 
         for box in result.boxes:

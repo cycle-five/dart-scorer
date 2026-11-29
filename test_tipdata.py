@@ -1,0 +1,244 @@
+"""Tests for round grouping, leak-free splitting and tip label generation."""
+
+import pytest
+
+from dartscorer import tipdata
+from dartscorer.yolo_detector import is_tip_model, score_tip, tips_from_result
+
+
+def stem(sec, ms=0, size="625x576", day="20260419"):
+    return f"{day}_12{sec // 60:02d}{sec % 60:02d}_{ms:03d}_raw_{size}"
+
+
+# --- parse_stem -------------------------------------------------------------
+
+def test_parse_stem_reads_size_and_orders_by_time():
+    a = tipdata.parse_stem("20260421_050828_422_raw_625x576")
+    b = tipdata.parse_stem("20260421_050832_284_raw_625x576")
+    assert a[1:] == (625, 576)
+    assert b[0] - a[0] == pytest.approx(3.862, abs=1e-3)
+
+
+def test_parse_stem_rejects_legacy_names():
+    assert tipdata.parse_stem("frame_00138") is None
+    assert tipdata.stem_day("frame_00138") is None
+    assert tipdata.stem_day("20260421_050828_422_undistort_674x569") == "20260421"
+
+
+# --- group_rounds -----------------------------------------------------------
+
+def test_darts_accumulating_form_one_round():
+    d1, d2, d3 = (0.5, 0.5), (0.3, 0.6), (0.7, 0.2)
+    g = tipdata.group_rounds([
+        (stem(0), [d1]), (stem(4), [d1, d2]), (stem(9), [d1, d2, d3]),
+    ])
+    assert len(set(g.values())) == 1
+
+
+def test_new_round_starts_when_darts_are_pulled():
+    d1, d2 = (0.5, 0.5), (0.3, 0.6)
+    g = tipdata.group_rounds([
+        (stem(0), [d1]), (stem(4), [d1, d2]),
+        (stem(20), [(0.8, 0.8)]), (stem(24), [(0.8, 0.8), (0.1, 0.1)]),
+    ])
+    assert g[stem(0)] == g[stem(4)]
+    assert g[stem(20)] == g[stem(24)]
+    assert g[stem(0)] != g[stem(20)]
+
+
+def test_same_count_different_dart_is_a_new_round():
+    g = tipdata.group_rounds([(stem(0), [(0.5, 0.5)]), (stem(5), [(0.2, 0.2)])])
+    assert g[stem(0)] != g[stem(5)]
+
+
+def test_long_gap_splits_round_even_if_darts_match():
+    d1 = (0.5, 0.5)
+    g = tipdata.group_rounds([(stem(0), [d1]), (stem(300), [d1, (0.2, 0.2)])])
+    assert g[stem(0)] != g[stem(300)]
+
+
+def test_camera_change_splits_round():
+    d1 = (0.5, 0.5)
+    g = tipdata.group_rounds([
+        (stem(0, size="674x569"), [d1]), (stem(3, size="625x576"), [d1, (0.2, 0.2)]),
+    ])
+    assert len(set(g.values())) == 2
+
+
+def test_empty_frame_joins_following_frame_only_when_close_in_time():
+    near = tipdata.group_rounds([(stem(0), []), (stem(5), [(0.5, 0.5)])])
+    far = tipdata.group_rounds([(stem(0), []), (stem(90), [(0.5, 0.5)])])
+    assert len(set(near.values())) == 1
+    assert len(set(far.values())) == 2
+
+
+def test_input_order_does_not_matter_and_legacy_stems_stand_alone():
+    d1 = (0.5, 0.5)
+    g = tipdata.group_rounds([
+        (stem(4), [d1, (0.3, 0.6)]), ("frame_00001", [d1]), (stem(0), [d1]), ("frame_00002", [d1]),
+    ])
+    assert g[stem(0)] == g[stem(4)]
+    assert len({g["frame_00001"], g["frame_00002"], g[stem(0)]}) == 3
+
+
+# --- split_by_group ---------------------------------------------------------
+
+def make_rounds(n_rounds, cls_of=lambda i: "A", day="20260419"):
+    frames, classes = [], {}
+    for i in range(n_rounds):
+        base = (0.1 + 0.8 * i / n_rounds, 0.5)
+        for k in range(3):
+            s = stem(i * 20 + k * 3, day=day)
+            frames.append((s, [base] + [(0.9, 0.1 * (j + 1)) for j in range(k)]))
+            classes[s] = {cls_of(i)}
+    return frames, classes
+
+
+def test_split_never_puts_one_round_on_both_sides():
+    frames, classes = make_rounds(60, cls_of=lambda i: "AB"[i % 2])
+    groups = tipdata.group_rounds(frames)
+    train, val, test = tipdata.split_by_group(groups, classes, val_fraction=0.2, seed=1)
+    assert test == []
+    assert tipdata.count_leaks(train, val, groups) == 0
+    assert set(train) | set(val) == set(classes)
+    assert not set(train) & set(val)
+    assert len(val) % 3 == 0  # whole rounds only
+    assert 0.1 < len(val) / len(classes) < 0.35
+
+
+def test_split_keeps_rare_class_in_both_sides():
+    frames, classes = make_rounds(40, cls_of=lambda i: "rare" if i < 3 else "common")
+    groups = tipdata.group_rounds(frames)
+    train, val, _ = tipdata.split_by_group(groups, classes, val_fraction=0.2, seed=7)
+    assert tipdata.class_round_counts(val, groups, classes)["rare"] >= 1
+    assert tipdata.class_round_counts(train, groups, classes)["rare"] >= 1
+
+
+def test_class_with_a_single_round_stays_in_train():
+    frames, classes = make_rounds(10, cls_of=lambda i: "solo" if i == 0 else "common")
+    groups = tipdata.group_rounds(frames)
+    train, val, _ = tipdata.split_by_group(groups, classes, val_fraction=0.5, seed=3)
+    assert tipdata.class_round_counts(train, groups, classes)["solo"] == 1
+    assert "solo" not in tipdata.class_round_counts(val, groups, classes)
+
+
+def test_holdout_is_excluded_from_train_and_val():
+    old, old_cls = make_rounds(20, day="20260410")
+    new, new_cls = make_rounds(5, day="20260418")
+    groups = tipdata.group_rounds(old + new)
+    train, val, test = tipdata.split_by_group(
+        groups, {**old_cls, **new_cls}, seed=1, holdout_from="20260418")
+    assert set(test) == set(new_cls)
+    assert not (set(train) | set(val)) & set(new_cls)
+
+
+def test_split_is_deterministic():
+    frames, classes = make_rounds(30)
+    groups = tipdata.group_rounds(frames)
+    assert tipdata.split_by_group(groups, classes, seed=5) == tipdata.split_by_group(groups, classes, seed=5)
+
+
+# --- labels -----------------------------------------------------------------
+
+def fields(line):
+    return [float(v) for v in line.split()]
+
+
+def test_tipbox_is_centred_on_the_tip():
+    cls, cx, cy, w, h = fields(tipdata.tipbox_line(250, 144, 500, 400, 0.05))
+    assert cls == 0
+    assert (cx, cy) == (pytest.approx(0.5), pytest.approx(0.36))
+    assert w * 500 == pytest.approx(25) and h * 400 == pytest.approx(25)
+
+
+def test_tipbox_near_edge_shrinks_but_stays_centred_and_inside():
+    _, cx, cy, w, h = fields(tipdata.tipbox_line(4, 398, 500, 400, 0.05))
+    assert cx * 500 == pytest.approx(4, abs=1e-3) and cy * 400 == pytest.approx(398, abs=1e-3)
+    assert cx - w / 2 >= -1e-6 and cy + h / 2 <= 1 + 1e-6
+    assert w > 0 and h > 0
+
+
+def test_pose_line_has_box_then_visible_keypoint():
+    v = fields(tipdata.pose_line(100, 200, 500, 400, (0.25, 0.45, 0.1, 0.2)))
+    assert v == pytest.approx([0, 0.25, 0.45, 0.1, 0.2, 0.2, 0.5, 2])
+
+
+def test_radial_box_contains_tip_and_extends_away_from_centre():
+    cx, cy, w, h = tipdata.radial_box(100, 200, 500, 400, 0.06, 0.01, 0.02)
+    x1, x2 = (cx - w / 2) * 500, (cx + w / 2) * 500
+    assert x1 <= 100 <= x2
+    assert 100 - x1 > x2 - 100  # tip is left of centre, so the dart extends left
+
+
+def test_match_boxes_pairs_each_tip_once():
+    boxes = [(0.5, 0.5, 0.1, 0.1), (0.52, 0.5, 0.1, 0.1)]
+    out = tipdata.match_boxes([(0.5, 0.5), (0.51, 0.5), (0.9, 0.9)], boxes)
+    assert out == [boxes[0], boxes[1], None]
+
+
+# --- detector helpers -------------------------------------------------------
+
+def test_is_tip_model_by_class_count():
+    assert is_tip_model({0: "dart"})
+    assert not is_tip_model({i: str(i) for i in range(62)})
+
+
+class _T:
+    def __init__(self, v):
+        self.v = v
+
+    def tolist(self):
+        return self.v
+
+    def __getitem__(self, i):
+        return _T(self.v[i]) if isinstance(self.v[i], list) else self.v[i]
+
+    def __float__(self):
+        return float(self.v)
+
+
+class _Box:
+    def __init__(self, xyxy, conf):
+        self.xyxy, self.conf = _T([xyxy]), [conf]
+
+
+class _Kpts:
+    def __init__(self, xy):
+        self.xy = _T(xy)
+
+
+class _Result:
+    def __init__(self, boxes, keypoints=None):
+        self.boxes, self.keypoints = boxes, keypoints
+
+
+def test_tips_from_result_uses_box_centre_for_detect_model():
+    r = _Result([_Box([10, 20, 30, 60], 0.9)])
+    assert tips_from_result(r) == [(20, 40, 0.9, (10, 20, 30, 60))]
+
+
+def test_tips_from_result_prefers_keypoint_for_pose_model():
+    r = _Result([_Box([10, 20, 30, 60], 0.8)], _Kpts([[[12.5, 58.0]]]))
+    assert tips_from_result(r)[0][:2] == (12.5, 58.0)
+
+
+def test_tips_from_result_handles_no_detections():
+    assert tips_from_result(_Result(None)) == []
+    assert tips_from_result(_Result([])) == []
+
+
+def test_score_tip_without_homography_is_unknown():
+    assert score_tip((10, 10), None)["segment"] == "unknown"
+
+
+def test_score_tip_with_identity_homography():
+    import numpy as np
+    from dartscorer import config
+    H = np.eye(3)
+    cx, cy = config.CANONICAL_CENTER
+    assert score_tip((cx, cy), H)["segment"] == "D_BULL"
+    top = score_tip((cx, cy - 103), H)  # triple ring, straight up = 20
+    assert (top["segment"], top["score"]) == ("T20", 60)
+    assert score_tip((cx, cy - 300), H)["segment"] == "MISS"
+    # crop offset shifts the point before the homography is applied
+    assert score_tip((cx - 5, cy - 7), H, crop_offset=(5, 7))["segment"] == "D_BULL"

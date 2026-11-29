@@ -2,7 +2,7 @@
 
 ## What this is
 
-A personal dart scoring system. A webcam watches a dartboard, a YOLO model detects where darts land (62-class direct classification), and scores the game.
+A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds each dart tip, and the board homography turns the tip into a score. An older 62-class model that predicts the segment directly is kept as a fallback.
 
 ## Current state (April 2026)
 
@@ -13,6 +13,14 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model detec
 - **Board homography works** — rotation bug fixed, calibrated in cropped space, good segment guesses.
 - **Collection UI is streamlined** — throw 3, click 3 tips, pull darts, repeat
 
+## Two models (November 2026)
+
+- **Tip model** (preferred): 1 class, "dart". Trained on small boxes centred on the exact tip clicks in `data/v3/annotations.jsonl`; geometry does the scoring. Dataset in `data/tip/`, weights in `runs/tip/darttip/`. Survives camera moves — only the homography needs recalibrating.
+- **Segment model** (fallback): 62 classes. Measured on frames from after its training and a moved camera it scored ~73% end to end, because it learns "this spot = D16" for one camera position.
+- Weights are named in `config.py` (`TIP_WEIGHTS_PATH`, `SEGMENT_WEIGHTS_PATH`). Never select weights by file time.
+- Validation numbers only count if the split is by round: a dart appears in every later frame of its round. `tipdata.group_rounds` does this for both datasets.
+- Frames from `config.TIP_HOLDOUT_FROM` onward are the test set and are never trained on.
+
 ## Project layout
 
 ```
@@ -20,6 +28,7 @@ src/dartscorer/     Core package (installed via uv)
   config.py         All paths, constants, thresholds
   board.py          Board geometry, scoring math
   classes_v2.py     62-class definitions (segment-only, no ordinals)
+  tipdata.py        Round grouping, leak-free splits, tip label lines
   calibrate.py      Camera lens + board homography calibration
   collect.py        Training data collection workflow
   train.py          YOLO training wrapper
@@ -35,10 +44,14 @@ scripts/            Ad-hoc utilities (run with uv run python scripts/...)
   find_mislabels.py      Model-vs-label disagreement finder
   generate_dataset_yaml.py  Regenerate YOLO dataset.yaml
   label_analyzer.py      Web-based label debugger (port 8765)
+  split_dataset.py       Round-grouped train/val split for the 62-class data
+  build_tip_dataset.py   Build data/tip/ from the tip clicks
+  eval_tip.py            Tip model accuracy on held-out frames
 
 docs/               Documentation (ARCHITECTURE.md, V2_PLAN.md, prompt.md)
 old/                Legacy/migration code (v1 classes, converters, classical CV)
 test_board.py       Unit tests (root level)
+test_tipdata.py     Unit tests for splits, tip labels, detector helpers
 ```
 
 ## Key commands
@@ -49,12 +62,15 @@ uv run calibrate --board --no-undistort                     # Board homography
 uv run collect collect --trigger video --no-undistort        # Full collection
 uv run collect capture --trigger video --no-undistort        # Capture-only
 uv run collect label                                        # Label previously captured frames
-uv run train --epochs 100                                   # Train YOLO
+uv run python scripts/build_tip_dataset.py                  # Build tip dataset (after labelling more)
+uv run train --tip --epochs 100                             # Train the tip model
+uv run python scripts/eval_tip.py                           # Honest accuracy on held-out frames
+uv run train --epochs 100                                   # Train the 62-class segment model
 uv run train --eval                                         # Evaluate
 uv run scorer --debug                                       # Live scoring
 uv run python scripts/compare_homography.py --browse        # Compare homography vs labels
 uv run python scripts/generate_dataset_yaml.py              # Regenerate dataset.yaml
-uv run python -m pytest test_board.py -v                    # Run unit tests
+uv run python -m pytest test_board.py test_tipdata.py -v    # Run unit tests
 ```
 
 ## Important conventions

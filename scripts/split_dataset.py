@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """
-split_dataset.py — Create stratified train/val split with oversampling.
+split_dataset.py — Create a round-grouped, stratified train/val split with oversampling.
 
 Splits data/v3/ into train/val sets using symlinks, preserving the original
-data in place. The split is stratified by class to ensure rare classes
-(doubles, triples, bulls) appear proportionally in both sets.
+data in place. Frames are grouped into rounds first and whole rounds go to one
+side, so the same dart never appears in both train and val. The split is
+stratified by class to ensure rare classes (doubles, triples, bulls) appear
+in both sets.
 
 Oversampling duplicates images containing underrepresented classes so every
 class gets roughly equal exposure during training. Without this, singles
@@ -28,6 +30,7 @@ from pathlib import Path
 
 from dartscorer import config
 from dartscorer.classes_v2 import CLASS_NAMES, ID_TO_CLASS, NUM_CLASSES
+from dartscorer.tipdata import count_leaks, group_rounds, split_by_group
 
 
 def load_labels(labels_dir):
@@ -44,60 +47,34 @@ def load_labels(labels_dir):
     return file_classes
 
 
-def stratified_split(file_classes, val_fraction=0.2, seed=42):
-    """Split files into train/val, ensuring rare classes appear in both sets.
+def load_boxes(labels_dir):
+    """Load box centres per label file. Returns {stem: [(cx, cy), ...]}."""
+    out = {}
+    for lp in sorted(labels_dir.glob("*.txt")):
+        pts = []
+        for line in lp.read_text().strip().split("\n"):
+            parts = line.strip().split()
+            if len(parts) >= 5:
+                pts.append((float(parts[1]), float(parts[2])))
+        out[lp.stem] = pts
+    return out
 
-    Strategy: process classes from rarest to most common. For each class,
-    ensure at least some of its files end up in val. Files that contain
-    multiple classes get assigned once (first assignment wins).
+
+def stratified_split(file_classes, val_fraction=0.2, seed=42, groups=None,
+                     holdout_from=None):
+    """Split files into train/val by ROUND, keeping rare classes in both sets.
+
+    A dart stays in the board for every later frame of its round, so a
+    per-frame split puts near-identical frames on both sides and inflates
+    validation scores. Whole rounds are assigned to one side instead.
+
+    Returns (train, val, test); test is empty unless holdout_from is given.
     """
-    rng = random.Random(seed)
-
-    # Count class frequency across all files
-    class_freq = Counter()
-    class_files = defaultdict(list)  # class_id -> [stems]
-    for stem, classes in file_classes.items():
-        for c in classes:
-            class_freq[c] += 1
-            class_files[c].append(stem)
-
-    # Sort classes by frequency (rarest first)
-    sorted_classes = sorted(class_freq.keys(), key=lambda c: class_freq[c])
-
-    assigned = {}  # stem -> "train" or "val"
-
-    for cls_id in sorted_classes:
-        stems = class_files[cls_id]
-        # Only consider unassigned files
-        unassigned = [s for s in stems if s not in assigned]
-        if not unassigned:
-            continue
-
-        rng.shuffle(unassigned)
-
-        # How many of this class's files should go to val?
-        total_for_class = len(stems)
-        target_val = max(1, round(total_for_class * val_fraction))
-
-        # Count how many are already assigned to val
-        already_val = sum(1 for s in stems if assigned.get(s) == "val")
-        need_val = max(0, target_val - already_val)
-
-        # Assign unassigned files
-        for i, stem in enumerate(unassigned):
-            if i < need_val:
-                assigned[stem] = "val"
-            else:
-                assigned[stem] = "train"
-
-    # Any remaining unassigned (shouldn't happen, but safety)
-    for stem in file_classes:
-        if stem not in assigned:
-            assigned[stem] = "train"
-
-    train = sorted(s for s, split in assigned.items() if split == "train")
-    val = sorted(s for s, split in assigned.items() if split == "val")
-    return train, val
+    if groups is None:
+        groups = {stem: i for i, stem in enumerate(sorted(file_classes))}
+    groups = {s: g for s, g in groups.items() if s in file_classes}
+    return split_by_group(groups, file_classes, val_fraction=val_fraction,
+                          seed=seed, holdout_from=holdout_from)
 
 
 def oversample_train(train_stems, file_classes, target_percentile=75):
@@ -310,6 +287,8 @@ def main():
                         help="Disable oversampling of rare classes")
     parser.add_argument("--target-percentile", type=int, default=75,
                         help="Oversample target as percentile of class counts (default: 75)")
+    parser.add_argument("--holdout-from", type=str, default=None, metavar="YYYYMMDD",
+                        help="Keep frames from this day onward out of train AND val")
     parser.add_argument("--stats", action="store_true",
                         help="Print current dataset stats without modifying")
     args = parser.parse_args()
@@ -326,8 +305,15 @@ def main():
     file_classes = load_labels(data_dir / "labels")
     print(f"Found {len(file_classes)} labeled images")
 
-    train_stems, val_stems = stratified_split(
-        file_classes, val_fraction=args.val, seed=args.seed)
+    groups = group_rounds(load_boxes(data_dir / "labels").items())
+    train_stems, val_stems, test_stems = stratified_split(
+        file_classes, val_fraction=args.val, seed=args.seed, groups=groups,
+        holdout_from=args.holdout_from)
+    n_rounds = len({groups[s] for s in file_classes})
+    print(f"Grouped into {n_rounds} rounds; rounds on both sides of the split: "
+          f"{count_leaks(train_stems, val_stems, groups)}")
+    if test_stems:
+        print(f"Held out {len(test_stems)} frames from {args.holdout_from} onward")
 
     if not args.no_oversample:
         train_stems = oversample_train(
