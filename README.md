@@ -165,7 +165,7 @@ uv run python scorer.py --game 501
 uv run python scorer.py --game 301 --conf 0.3
 ```
 
-Every scored dart is saved to a local record. `uv run scorer` serves a history page (default port 8766, `--no-web` to disable) where you can review, correct, delete and add darts; `uv run dartboard` serves the same page without the scorer.
+Every scored dart is saved to a local record. `uv run scorer` serves a history page (default port 8766, `--no-web` to disable) where you can review, correct, delete and add darts; `uv run dartboard` serves the same page without the scorer. A Stats view (press `s`; `h` returns to History) shows averages, where darts land and scorer accuracy for this session, today or all time.
 
 ### Scoring display
 - Green: YOLO and geometry agree (high confidence)
