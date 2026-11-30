@@ -169,7 +169,8 @@ class Record:
                 self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             self._db.execute("COMMIT")
         except BaseException:
-            self._db.execute("ROLLBACK")
+            if self._db.in_transaction:
+                self._db.execute("ROLLBACK")
             raise
 
     @staticmethod
@@ -457,7 +458,7 @@ class Record:
                                  OR d.geo_confidence < {config.GEO_CONF_HIGH!r})), 0)
                    AS needs_review
           FROM darts d JOIN rounds r ON r.id = d.round_id
-         WHERE d.status != 'deleted'
+         WHERE d.status != 'deleted' {{where}}
          GROUP BY r.session_id"""
 
     @staticmethod
@@ -469,11 +470,15 @@ class Record:
         out["needs_review"] = c["needs_review"] if c else 0
         return out
 
-    def _counts(self) -> dict:
-        return {r["session_id"]: r for r in self._db.execute(self._COUNTS_SQL)}
+    def _counts(self, session_id: int | None = None) -> dict:
+        if session_id is None:
+            sql, args = self._COUNTS_SQL.format(where=""), ()
+        else:
+            sql, args = self._COUNTS_SQL.format(where="AND r.session_id = ?"), (session_id,)
+        return {r["session_id"]: r for r in self._db.execute(sql, args)}
 
     def _session_row(self, row: sqlite3.Row) -> dict:
-        return self._with_counts(row, self._counts())
+        return self._with_counts(row, self._counts(row["id"]))
 
     def list_sessions(self) -> list[dict]:
         rows = self._db.execute("SELECT * FROM sessions ORDER BY id DESC").fetchall()

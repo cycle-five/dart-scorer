@@ -566,14 +566,55 @@ def test_part1_database_migrates_and_keeps_data(tmp_path):
 
 
 def test_opening_current_database_does_not_write(tmp_path):
+    # A writing open would wait on the lock held below (5 s timeout) instead of returning.
     p = tmp_path / "r.db"
     Record(p).close()
-    probe = sqlite3.connect(str(p))
-    before = probe.execute("PRAGMA data_version").fetchone()[0]
-    Record(p).close()
-    after = probe.execute("PRAGMA data_version").fetchone()[0]
-    probe.close()
-    assert before == after
+    holder = sqlite3.connect(str(p), isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    result = {}
+
+    def work():
+        try:
+            rec = Record(p)
+            result["version"] = rec.version()
+            rec.close()
+        except Exception as e:  # noqa: BLE001
+            result["error"] = e
+
+    t = threading.Thread(target=work)
+    t.start()
+    t.join(2.0)
+    finished = not t.is_alive()
+    holder.execute("ROLLBACK")
+    holder.close()
+    t.join()
+    assert finished, "opening a current database waited on the write lock"
+    assert result == {"version": 0}
+
+
+def test_half_failed_migration_rolls_back_and_can_be_retried(tmp_path, monkeypatch):
+    import dartscorer.record as record_mod
+
+    p = tmp_path / "r.db"
+    make_v1_db(p)
+    monkeypatch.setattr(
+        record_mod, "_SCHEMA_V2",
+        ("ALTER TABLE darts ADD COLUMN board_x_mm REAL", "THIS IS NOT SQL"),
+    )
+    with pytest.raises(sqlite3.Error):
+        Record(p)
+    monkeypatch.undo()
+    assert user_version(p) == 0
+    db = sqlite3.connect(str(p))
+    cols = [r[1] for r in db.execute("PRAGMA table_info(darts)")]
+    n = db.execute("SELECT COUNT(*) FROM darts").fetchone()[0]
+    db.close()
+    assert "board_x_mm" not in cols and "board_y_mm" not in cols
+    assert n == 2
+    rec = Record(p)
+    assert [d["segment"] for d in rec.get_session(1)["rounds"][0]["darts"]] == ["S9", "T20"]
+    rec.close()
+    assert user_version(p) == SCHEMA_VERSION
 
 
 def test_two_threads_open_a_part1_database_together(tmp_path):
