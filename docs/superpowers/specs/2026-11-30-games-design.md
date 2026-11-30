@@ -1,45 +1,35 @@
 # Games — design proposal
 
 Date: 2026-11-30
-Status: **proposal, not approved.** Questions for the owner are at the top,
-each with the default I would build if told "defaults are fine".
-Depends on: part 1 (the dart record) and part 2 (statistics).
+Status: **rules approved by the owner 2026-11-30** (answers below). The
+written design still needs the owner's read before planning.
+Depends on: part 1 (the dart record), part 2 (statistics), and the board
+effects (`2026-11-30-board-effects-design.md`), which are built first.
 
 This is part 3 of 3.
 
-## Questions for the owner
+## The owner's answers
 
-1. **X01.** Default: start at 301 or 501 (chosen when the game starts; any
-   multiple of 100 plus 1 allowed), straight in, **double out**, standard
-   bust (the round is void and the score goes back to what it was). Is
-   double-out right for you, or do you want straight-out as an option for
-   casual games?
-2. **Cricket.** Default: standard cricket: 15 to 20 and bull, three marks
-   closes a number, you score points on numbers you have closed and your
-   opponent has not, most points with everything closed wins. Solo cricket
-   has nobody to score on, so the default there is "how many rounds to close
-   everything". Is that the cricket you play?
-3. **Around the world.** Default: 1 through 20 in order, then outer bull to
-   finish; any ring of the right number counts; doubles and triples do not
-   skip ahead. Some people play that a double skips one and a triple skips
-   two. Which do you play?
-4. **Remote opponent.** Default: after each of your rounds the page asks
-   for their round. For X01 you type one number (their round total, and on a
-   checkout how many darts it took). For cricket and around the world you
-   type their darts in the same shorthand as corrections (`t20 s19 m`). Is
-   typing darts for cricket acceptable, or do you only ever get told a
-   summary ("two 20s and a 19")?
-5. **Where do you look while you throw?** Default: the page shows the game
-   large (remaining score, what to aim at, whose turn), and the board window
-   shows one line of it too, so you can see "121 left" without turning your
-   head. Do you want it in the board window, or is the page enough?
-6. **The audience thing.** You mentioned there may be an audience. What do
-   they need: just to see the game on your stream overlay, or something
-   more (seeing it on their own screens, cheering, picking your target)?
-   My default is to build nothing for them here and make sure the game
-   state is one clean JSON address that an overlay can read later.
-7. **Match length.** Default: one game at a time, with a "play again"
-   button that keeps the players and settings. No legs or sets. Enough?
+1. **X01:** double in **and** double out, standard bust. Start score chosen
+   when the game starts (301, 501, or any multiple of 100 plus 1). Before a
+   player has hit their opening double, darts score nothing.
+2. **Cricket:** "the basic thing": 15 to 20 and bull, three marks closes a
+   number, points on numbers you have closed and your opponent has not, most
+   points with everything closed wins. Solo: how many rounds to close
+   everything.
+3. **Around the world:** the basic thing: 1 through 20 in order, then outer
+   bull to finish; any ring of the right number counts; no skipping ahead.
+4. **Remote opponent:** the basic thing: X01 takes one typed number per
+   round (and darts used on a checkout); cricket and around the world take
+   their darts typed in shorthand (`t20 s19 m`).
+5. **Where to look:** on the board itself. The owner asked for an overlay in
+   the board window that lights up what was hit. That is its own small
+   design, built first: `2026-11-30-board-effects-design.md`. Games add to
+   it: a line of game state ("121 left", whose turn) and a dim outline of
+   what to aim at where the game defines a target.
+6. **Audience:** not now. `GET /api/game` stays in the design so an overlay
+   or anything else can read the state later.
+7. **Match length:** one game at a time with "play again". No legs or sets.
 
 ## Intent and why
 
@@ -145,8 +135,8 @@ warm-up throw, not my turn").
 Pure functions, no database, no HTTP: given the kind, settings, players and
 the ordered turns (each a list of darts), return the state:
 
-- X01: remaining per player, busts, who is to throw, the winner and the
-  dart that won it. Darts after the winning dart in the same round are
+- X01: remaining per player, whether each player is in yet (double in),
+  busts, who is to throw, the winner and the dart that won it. Darts after the winning dart in the same round are
   ignored.
 - Cricket: marks per number per player, points, who is to throw, winner.
 - Around the world: each player's current target, darts taken, winner.
@@ -177,10 +167,10 @@ turn.
 ### The scorer
 
 - The old `--game 301/501` countdown and `GameTracker` are removed.
-- (Question 5) After each dart the scorer asks the record for a one-line
-  game summary to draw in the board window. This is the first time the
-  scorer reads the record; it is guarded like every other record call, and
-  a failure just leaves the line blank.
+- The board effects already read the current round from the record. Games
+  extend that read with a one-line game summary and the current target, to
+  draw in the board window. Guarded like every other record call; a failure
+  just leaves the line blank.
 
 ### Statistics
 
@@ -197,8 +187,9 @@ only, same local-only rules as the rest.
 
 ## Testing
 
-- Engine: table-driven tests per game, including busts, double-out edge
-  cases (1 left, finishing on a single), the winning dart mid-round,
+- Engine: table-driven tests per game, including double in (darts before the opening
+  double score nothing), busts, double-out edge cases (1 left, finishing on
+  a single), the winning dart mid-round,
   cricket overflow marks and points, around-the-world finish.
 - Replay after edits: correct, delete and add darts in a game's rounds and
   check the state, including un-winning a game.
