@@ -19,6 +19,7 @@ scorer = "dartscorer.scorer:main"
 collect = "dartscorer.collect:main"
 calibrate = "dartscorer.calibrate:main"
 train = "dartscorer.train:main"
+dartboard = "dartscorer.webapp:main"
 
 [build-system]
 requires = ["setuptools>=75.0"]
