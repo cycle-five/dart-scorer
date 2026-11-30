@@ -51,21 +51,24 @@ def flag_for(geo_agrees, geo_confidence) -> str | None:
     return None
 
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS sessions (
+SCHEMA_VERSION = 2  # stored in PRAGMA user_version
+
+# Version 1 (part 1 of the record). Never edit: old databases were built from it.
+_SCHEMA_V1 = (
+    """CREATE TABLE IF NOT EXISTS sessions (
     id INTEGER PRIMARY KEY,
     started_at REAL NOT NULL,
     ended_at REAL,
     model TEXT NOT NULL,
     model_kind TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS rounds (
+)""",
+    """CREATE TABLE IF NOT EXISTS rounds (
     id INTEGER PRIMARY KEY,
     session_id INTEGER NOT NULL REFERENCES sessions(id),
     number INTEGER NOT NULL,
     started_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS darts (
+)""",
+    """CREATE TABLE IF NOT EXISTS darts (
     id INTEGER PRIMARY KEY,
     round_id INTEGER NOT NULL REFERENCES rounds(id),
     position INTEGER,
@@ -83,15 +86,27 @@ CREATE TABLE IF NOT EXISTS darts (
     frame_path TEXT,
     prev_status TEXT,
     prev_position INTEGER
-);
-CREATE TABLE IF NOT EXISTS meta (
+)""",
+    """CREATE TABLE IF NOT EXISTS meta (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     version INTEGER NOT NULL
-);
-INSERT OR IGNORE INTO meta (id, version) VALUES (1, 0);
-CREATE INDEX IF NOT EXISTS darts_round ON darts(round_id);
-CREATE INDEX IF NOT EXISTS rounds_session ON rounds(session_id);
-"""
+)""",
+    """INSERT OR IGNORE INTO meta (id, version) VALUES (1, 0)""",
+    """CREATE INDEX IF NOT EXISTS darts_round ON darts(round_id)""",
+    """CREATE INDEX IF NOT EXISTS rounds_session ON rounds(session_id)""",
+)
+
+# Version 2: where the tip landed on the board, millimetres from the centre,
+# x to the right, y down (20 is at negative y).
+_SCHEMA_V2_COLUMNS = (("board_x_mm", "REAL"), ("board_y_mm", "REAL"))
+_SCHEMA_V2_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS rounds_started ON rounds(started_at)",
+)
+
+
+def three_dart_average(points: int, darts: int) -> float | None:
+    """Points per three darts to 1 dp; the one place an average is computed."""
+    return round(points / darts * 3, 1) if darts else None
 
 
 _EXACT_SEGMENTS = (
@@ -126,7 +141,59 @@ class Record:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
-        self._db.executescript(_SCHEMA)
+        try:
+            self._open_schema()
+        except BaseException:
+            self._db.close()
+            raise
+
+    def _user_version(self) -> int:
+        return self._db.execute("PRAGMA user_version").fetchone()[0]
+
+    def _open_schema(self) -> None:
+        """Bring the database to SCHEMA_VERSION; a current one is not written."""
+        version = self._user_version()
+        if version == SCHEMA_VERSION:
+            return
+        self._check_not_newer(version)
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            # Another process may have migrated while we waited for the lock.
+            version = self._user_version()
+            self._check_not_newer(version)
+            if version < SCHEMA_VERSION:
+                if version == 0 and not self._has_table("sessions"):
+                    for stmt in _SCHEMA_V1:
+                        self._db.execute(stmt)
+                    version = 1
+                elif version == 0:
+                    version = 1  # a part-1 database never set user_version
+                if version == 1:
+                    have = {r[1] for r in self._db.execute("PRAGMA table_info(darts)")}
+                    for name, kind in _SCHEMA_V2_COLUMNS:
+                        if name not in have:
+                            self._db.execute(f"ALTER TABLE darts ADD COLUMN {name} {kind}")
+                    for stmt in _SCHEMA_V2_INDEXES:
+                        self._db.execute(stmt)
+                self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self._db.execute("COMMIT")
+        except BaseException:
+            if self._db.in_transaction:
+                self._db.execute("ROLLBACK")
+            raise
+
+    @staticmethod
+    def _check_not_newer(version: int) -> None:
+        if version > SCHEMA_VERSION:
+            raise RecordError("record was written by a newer version of dartscorer")
+
+    def _has_table(self, name: str) -> bool:
+        return (
+            self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+            ).fetchone()
+            is not None
+        )
 
     def close(self) -> None:
         self._db.close()
@@ -201,10 +268,12 @@ class Record:
         geo_confidence: float,
         geo_agrees: bool,
         frame_path: str | None = None,
+        board=None,
     ) -> dict:
         if not is_segment(segment):
             raise RecordError(f"'{segment}' is not a segment")
         tip_x, tip_y = (float(tip[0]), float(tip[1]))
+        board_x, board_y = (None, None) if board is None else (float(board[0]), float(board[1]))
         with self._write() as db:
             if db.execute("SELECT 1 FROM rounds WHERE id = ?", (round_id,)).fetchone() is None:
                 raise NotFound(f"No round {round_id}")
@@ -218,8 +287,8 @@ class Record:
             cur = db.execute(
                 """INSERT INTO darts (round_id, position, created_at, tip_x, tip_y,
                        model_segment, segment, score, yolo_confidence, geo_confidence,
-                       geo_agrees, status, frame_path)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unreviewed', ?)""",
+                       geo_agrees, status, frame_path, board_x_mm, board_y_mm)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unreviewed', ?, ?, ?)""",
                 (
                     round_id,
                     position,
@@ -233,10 +302,32 @@ class Record:
                     geo_confidence,
                     None if geo_agrees is None else int(bool(geo_agrees)),
                     frame_path,
+                    board_x,
+                    board_y,
                 ),
             )
             dart_id = cur.lastrowid
         return self.get_dart(dart_id)
+
+    def set_board_position(self, dart_id: int, board) -> None:
+        board_x, board_y = float(board[0]), float(board[1])
+        with self._write() as db:
+            self._need_dart(db, dart_id)
+            db.execute(
+                "UPDATE darts SET board_x_mm = ?, board_y_mm = ? WHERE id = ?",
+                (board_x, board_y, dart_id),
+            )
+
+    def darts_missing_board(self) -> list[dict]:
+        """Scored darts with a tip but no board position, with their session's start."""
+        rows = self._db.execute(
+            """SELECT d.id, d.tip_x, d.tip_y, s.started_at AS session_started_at
+                 FROM darts d JOIN rounds r ON r.id = d.round_id
+                 JOIN sessions s ON s.id = r.session_id
+                WHERE d.tip_x IS NOT NULL AND d.board_x_mm IS NULL
+                ORDER BY d.id"""
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     @staticmethod
     def _dart_dict(row: sqlite3.Row) -> dict:
@@ -378,27 +469,85 @@ class Record:
 
     # -- reads ----------------------------------------------------------
 
-    def _session_row(self, row: sqlite3.Row) -> dict:
-        sid = row["id"]
-        darts = self._db.execute(
-            """SELECT d.* FROM darts d JOIN rounds r ON r.id = d.round_id
-                WHERE r.session_id = ? AND d.status != 'deleted'""",
-            (sid,),
-        ).fetchall()
-        n_rounds = self._db.execute(
-            """SELECT COUNT(DISTINCT r.id) FROM rounds r JOIN darts d ON d.round_id = r.id
-                WHERE r.session_id = ? AND d.status != 'deleted'""",
-            (sid,),
-        ).fetchone()[0]
+    _COUNTS_SQL = f"""
+        SELECT r.session_id AS session_id,
+               COUNT(*) AS darts,
+               COALESCE(SUM(d.score), 0) AS points,
+               COUNT(DISTINCT r.id) AS rounds,
+               COALESCE(SUM(d.status = 'unreviewed' AND d.geo_confidence IS NOT NULL
+                            AND (d.geo_agrees = 0
+                                 OR d.geo_confidence < {config.GEO_CONF_HIGH!r})), 0)
+                   AS needs_review
+          FROM darts d JOIN rounds r ON r.id = d.round_id
+         WHERE d.status != 'deleted' {{where}}
+         GROUP BY r.session_id"""
+
+    @staticmethod
+    def _with_counts(row: sqlite3.Row, counts: dict) -> dict:
         out = dict(row)
-        out["darts"] = len(darts)
-        out["rounds"] = n_rounds
-        out["needs_review"] = sum(1 for d in darts if self._dart_dict(d)["needs_review"])
+        c = counts.get(row["id"])
+        out["darts"] = c["darts"] if c else 0
+        out["points"] = c["points"] if c else 0
+        out["three_dart_average"] = three_dart_average(out["points"], out["darts"])
+        out["rounds"] = c["rounds"] if c else 0
+        out["needs_review"] = c["needs_review"] if c else 0
         return out
+
+    def _counts(self, session_id: int | None = None) -> dict:
+        if session_id is None:
+            sql, args = self._COUNTS_SQL.format(where=""), ()
+        else:
+            sql, args = self._COUNTS_SQL.format(where="AND r.session_id = ?"), (session_id,)
+        return {r["session_id"]: r for r in self._db.execute(sql, args)}
+
+    def _session_row(self, row: sqlite3.Row) -> dict:
+        return self._with_counts(row, self._counts(row["id"]))
 
     def list_sessions(self) -> list[dict]:
         rows = self._db.execute("SELECT * FROM sessions ORDER BY id DESC").fetchall()
-        return [self._session_row(r) for r in rows]
+        counts = self._counts()
+        return [self._with_counts(r, counts) for r in rows]
+
+    def session_exists(self, session_id: int) -> bool:
+        return (
+            self._db.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            is not None
+        )
+
+    def dart_rows(
+        self,
+        *,
+        session_id: int | None = None,
+        start: float | None = None,
+        end: float | None = None,
+    ) -> list[dict]:
+        """Every dart in scope, deleted ones included, flattened with its session and round."""
+        where, args = [], []
+        if session_id is not None:
+            where.append("s.id = ?")
+            args.append(session_id)
+        if start is not None:
+            where.append("r.started_at >= ?")
+            args.append(start)
+        if end is not None:
+            where.append("r.started_at < ?")
+            args.append(end)
+        sql = """SELECT d.id, s.id AS session_id, s.started_at AS session_started_at,
+                        s.model, s.model_kind, r.id AS round_id, r.number AS round_number,
+                        r.started_at AS round_started_at, d.position, d.created_at,
+                        d.segment, d.score, d.status, d.model_segment, d.geo_confidence,
+                        d.geo_agrees, d.board_x_mm, d.board_y_mm
+                   FROM darts d JOIN rounds r ON r.id = d.round_id
+                   JOIN sessions s ON s.id = r.session_id"""
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY s.id, r.number, d.position IS NULL, d.position, d.id"
+        out = []
+        for row in self._db.execute(sql, args):
+            d = dict(row)
+            d["geo_agrees"] = None if d["geo_agrees"] is None else bool(d["geo_agrees"])
+            out.append(d)
+        return out
 
     def default_session_id(self) -> int | None:
         row = self._db.execute(

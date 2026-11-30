@@ -280,3 +280,62 @@ def test_bad_content_length_is_400(server):
 
 def test_start_in_thread_never_raises():
     assert start_in_thread(70000) is None
+
+
+# -- /api/stats ---------------------------------------------------------------
+
+def test_stats_all_and_session(server):
+    for scope in ("all", "session:1"):
+        status, data = get(server.base + f"/api/stats?scope={scope}")
+        assert status == 200
+        assert data["volume"]["darts"] == 3
+        assert data["scoring"]["points"] == 23
+
+
+def test_stats_day_scope(server):
+    import time
+    today = time.strftime("%Y-%m-%d")
+    assert get(server.base + f"/api/stats?scope=day:{today}")[1]["volume"]["darts"] == 3
+    status, data = get(server.base + "/api/stats?scope=day:2000-01-01")
+    assert status == 200
+    assert data["volume"]["darts"] == 0
+    assert data["scoring"]["three_dart_average"] is None
+
+
+@pytest.mark.parametrize("query", [
+    "?scope=nope", "?scope=session:abc", "?scope=day:2026-13-40", "",
+    "?scope=all&scope=all", "?scope=", "?other=all", "?scope=session:99999999999999999999",
+])
+def test_stats_bad_scope_is_400(server, query):
+    status, data = get(server.base + "/api/stats" + query)
+    assert status == 400
+    assert data["error"]
+
+
+def test_stats_unknown_session_is_404(server):
+    assert get(server.base + "/api/stats?scope=session:99")[0] == 404
+
+
+def test_stats_follows_a_correction(server):
+    assert post(server.base + "/api/darts/2/correct", {"segment": "t20"})[0] == 200
+    assert get(server.base + "/api/stats?scope=all")[1]["scoring"]["points"] == 74
+
+
+def test_existing_routes_ignore_query_strings(server):
+    assert get(server.base + "/api/version?x=1")[0] == 200
+    assert get(server.base + "/api/sessions/1?x=1")[0] == 200
+
+
+def test_stats_rejects_foreign_host(server):
+    status, _ = _raw(server, "GET", "/api/stats?scope=all", {"Host": "evil.example"})
+    assert status == 403
+
+
+def test_page_has_stats_view_and_stays_self_contained(server):
+    status, body = get(server.base + "/")
+    assert status == 200
+    page = body.decode() if isinstance(body, bytes) else body
+    for needed in ("/api/stats", "createElementNS", "All time"):
+        assert needed in page, needed
+    for banned in ('src="http', 'href="http', "//cdn", "@import", "innerHTML"):
+        assert banned not in page, banned

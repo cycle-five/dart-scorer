@@ -464,3 +464,363 @@ def test_restore_position_is_clamped_to_last_live_position(tmp_path):
     restored = rec.restore(ds[2]["id"])
     assert restored["position"] == 2
     assert live(rec, sid) == [("S2", 1), ("S3", 2)]
+
+
+# -- schema versions, board position, scoped rows -------------------------
+
+import sqlite3  # noqa: E402
+
+from dartscorer.record import SCHEMA_VERSION  # noqa: E402
+
+V1_SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY,
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    model TEXT NOT NULL,
+    model_kind TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rounds (
+    id INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL REFERENCES sessions(id),
+    number INTEGER NOT NULL,
+    started_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS darts (
+    id INTEGER PRIMARY KEY,
+    round_id INTEGER NOT NULL REFERENCES rounds(id),
+    position INTEGER,
+    created_at REAL NOT NULL,
+    tip_x REAL,
+    tip_y REAL,
+    model_segment TEXT,
+    segment TEXT NOT NULL,
+    score INTEGER NOT NULL,
+    yolo_confidence REAL,
+    geo_confidence REAL,
+    geo_agrees INTEGER,
+    status TEXT NOT NULL,
+    reviewed_at REAL,
+    frame_path TEXT,
+    prev_status TEXT,
+    prev_position INTEGER
+);
+CREATE TABLE IF NOT EXISTS meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO meta (id, version) VALUES (1, 0);
+CREATE INDEX IF NOT EXISTS darts_round ON darts(round_id);
+CREATE INDEX IF NOT EXISTS rounds_session ON rounds(session_id);
+"""
+
+DART_ROW_KEYS = {
+    "id", "session_id", "session_started_at", "model", "model_kind", "round_id",
+    "round_number", "round_started_at", "position", "created_at", "segment", "score",
+    "status", "model_segment", "geo_confidence", "geo_agrees", "board_x_mm", "board_y_mm",
+}
+
+
+def make_v1_db(path):
+    db = sqlite3.connect(str(path), isolation_level=None)
+    db.executescript(V1_SCHEMA)
+    db.execute("INSERT INTO sessions (started_at, model, model_kind) VALUES (100.0, 'w.pt', 'tip')")
+    db.execute("INSERT INTO rounds (session_id, number, started_at) VALUES (1, 1, 101.0)")
+    for pos, seg, score in ((1, "S9", 9), (2, "T20", 60)):
+        db.execute(
+            "INSERT INTO darts (round_id, position, created_at, model_segment, segment, score,"
+            " geo_confidence, geo_agrees, status) VALUES (1, ?, 102.0, ?, ?, ?, 1.0, 1, 'unreviewed')",
+            (pos, seg, seg, score),
+        )
+    db.close()
+
+
+def user_version(path):
+    db = sqlite3.connect(str(path))
+    try:
+        return db.execute("PRAGMA user_version").fetchone()[0]
+    finally:
+        db.close()
+
+
+def test_new_database_is_at_current_schema_version(tmp_path):
+    p = tmp_path / "r.db"
+    Record(p).close()
+    assert user_version(p) == SCHEMA_VERSION
+    db = sqlite3.connect(str(p))
+    cols = [r[1] for r in db.execute("PRAGMA table_info(darts)")]
+    db.close()
+    assert "board_x_mm" in cols and "board_y_mm" in cols
+
+
+def test_part1_database_migrates_and_keeps_data(tmp_path):
+    p = tmp_path / "r.db"
+    make_v1_db(p)
+    assert user_version(p) == 0
+    rec = Record(p)
+    darts = rec.get_session(1)["rounds"][0]["darts"]
+    assert [d["segment"] for d in darts] == ["S9", "T20"]
+    assert all(d["board_x_mm"] is None and d["board_y_mm"] is None for d in darts)
+    rec.close()
+    assert user_version(p) == SCHEMA_VERSION == 2
+
+
+def index_names(path):
+    db = sqlite3.connect(str(path))
+    try:
+        return {r[1] for r in db.execute("PRAGMA index_list(rounds)")}
+    finally:
+        db.close()
+
+
+def test_rounds_started_index_exists_new_and_migrated(tmp_path):
+    fresh, old = tmp_path / "a.db", tmp_path / "b.db"
+    Record(fresh).close()
+    make_v1_db(old)
+    Record(old).close()
+    assert "rounds_started" in index_names(fresh)
+    assert "rounds_started" in index_names(old)
+
+
+def test_v2_database_that_lost_its_user_version_still_opens(tmp_path):
+    p = tmp_path / "r.db"
+    rec = Record(p)
+    sid = rec.start_session("w.pt", "tip")
+    rec.add_scored_dart(rec.start_round(sid), segment="S20", tip=(1, 2), yolo_confidence=0.9,
+                        geo_confidence=1.0, geo_agrees=True)
+    rec.close()
+    db = sqlite3.connect(str(p), isolation_level=None)
+    db.execute("PRAGMA user_version = 0")
+    db.close()
+    rec = Record(p)
+    assert rec.get_session(sid)["rounds"][0]["darts"][0]["segment"] == "S20"
+    rec.close()
+    assert user_version(p) == SCHEMA_VERSION
+
+
+def test_opening_current_database_does_not_write(tmp_path):
+    # A writing open would wait on the lock held below (5 s timeout) instead of returning.
+    p = tmp_path / "r.db"
+    Record(p).close()
+    holder = sqlite3.connect(str(p), isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    result = {}
+
+    def work():
+        try:
+            rec = Record(p)
+            result["version"] = rec.version()
+            rec.close()
+        except Exception as e:  # noqa: BLE001
+            result["error"] = e
+
+    t = threading.Thread(target=work)
+    t.start()
+    t.join(2.0)
+    finished = not t.is_alive()
+    holder.execute("ROLLBACK")
+    holder.close()
+    t.join()
+    assert finished, "opening a current database waited on the write lock"
+    assert result == {"version": 0}
+
+
+def test_half_failed_migration_rolls_back_and_can_be_retried(tmp_path, monkeypatch):
+    import dartscorer.record as record_mod
+
+    p = tmp_path / "r.db"
+    make_v1_db(p)
+    monkeypatch.setattr(
+        record_mod, "_SCHEMA_V2_INDEXES", ("THIS IS NOT SQL",),
+    )
+    with pytest.raises(sqlite3.Error):
+        Record(p)
+    monkeypatch.undo()
+    assert user_version(p) == 0
+    db = sqlite3.connect(str(p))
+    cols = [r[1] for r in db.execute("PRAGMA table_info(darts)")]
+    n = db.execute("SELECT COUNT(*) FROM darts").fetchone()[0]
+    db.close()
+    assert "board_x_mm" not in cols and "board_y_mm" not in cols
+    assert n == 2
+    rec = Record(p)
+    assert [d["segment"] for d in rec.get_session(1)["rounds"][0]["darts"]] == ["S9", "T20"]
+    rec.close()
+    assert user_version(p) == SCHEMA_VERSION
+
+
+def test_two_threads_open_a_part1_database_together(tmp_path):
+    p = tmp_path / "r.db"
+    make_v1_db(p)
+    errors = []
+    start = threading.Barrier(2)
+
+    def work():
+        try:
+            start.wait()
+            Record(p).close()
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    ts = [threading.Thread(target=work) for _ in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert errors == []
+    assert user_version(p) == SCHEMA_VERSION
+
+
+def test_newer_database_is_refused(tmp_path):
+    p = tmp_path / "r.db"
+    Record(p).close()
+    db = sqlite3.connect(str(p))
+    db.execute("PRAGMA user_version = 99")
+    db.close()
+    with pytest.raises(RecordError, match="newer version of dartscorer"):
+        Record(p)
+
+
+def test_scored_dart_stores_board_position(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    _, rid = new_round(rec)
+    d = rec.add_scored_dart(
+        rid, segment="T20", tip=(1, 2), yolo_confidence=0.9, geo_confidence=1.0,
+        geo_agrees=True, board=(-12.5, -103.0),
+    )
+    got = rec.get_dart(d["id"])
+    assert got["board_x_mm"] == -12.5 and got["board_y_mm"] == -103.0
+    plain = scored(rec, rid)
+    assert plain["board_x_mm"] is None and plain["board_y_mm"] is None
+
+
+def test_set_board_position(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    _, rid = new_round(rec)
+    d = scored(rec, rid)
+    v = rec.version()
+    rec.set_board_position(d["id"], (3.5, -4.25))
+    got = rec.get_dart(d["id"])
+    assert got["board_x_mm"] == 3.5 and got["board_y_mm"] == -4.25
+    assert rec.version() == v + 1
+    with pytest.raises(NotFound):
+        rec.set_board_position(9999, (0, 0))
+
+
+def test_dart_rows_shape_order_and_deleted(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    s1 = rec.start_session("w.pt", "tip")
+    r1 = rec.start_round(s1)
+    a, b, c = (scored(rec, r1, s) for s in ("S1", "S2", "S3"))
+    r2 = rec.start_round(s1)
+    d = rec.add_scored_dart(
+        r2, segment="T20", tip=(1, 2), yolo_confidence=0.9, geo_confidence=0.5,
+        geo_agrees=False, board=(1.0, 2.0),
+    )
+    rec.delete(b["id"])
+    s2 = rec.start_session("v.pt", "segment")
+    e = scored(rec, rec.start_round(s2), "D5")
+    rows = rec.dart_rows()
+    assert all(set(r) == DART_ROW_KEYS for r in rows)
+    assert [r["id"] for r in rows] == [a["id"], c["id"], b["id"], d["id"], e["id"]]
+    dead = rows[2]
+    assert dead["status"] == "deleted" and dead["position"] is None
+    assert [r["position"] for r in rows[:2]] == [1, 2]
+    row_d = rows[3]
+    assert row_d["geo_agrees"] is False and row_d["board_x_mm"] == 1.0
+    assert row_d["session_id"] == s1 and row_d["round_number"] == 2
+    assert row_d["model"] == "w.pt" and row_d["model_kind"] == "tip"
+    assert rows[4]["model_kind"] == "segment" and rows[4]["session_id"] == s2
+    assert rows[0]["geo_agrees"] is True
+
+
+def test_dart_rows_filters(tmp_path):
+    p = tmp_path / "r.db"
+    rec = Record(p)
+    s1 = rec.start_session("w.pt", "tip")
+    s2 = rec.start_session("w.pt", "tip")
+    ids = {}
+    for sid, n in ((s1, 1), (s1, 2), (s2, 1)):
+        rid = rec.start_round(sid)
+        ids[(sid, n)] = (rid, scored(rec, rid)["id"])
+    raw = sqlite3.connect(str(p), isolation_level=None)
+    for (sid, n), t in (((s1, 1), 100.0), ((s1, 2), 200.0), ((s2, 1), 300.0)):
+        raw.execute("UPDATE rounds SET started_at = ? WHERE id = ?", (t, ids[(sid, n)][0]))
+    raw.close()
+    dart = lambda key: ids[key][1]  # noqa: E731
+    assert [r["id"] for r in rec.dart_rows(session_id=s1)] == [dart((s1, 1)), dart((s1, 2))]
+    assert [r["id"] for r in rec.dart_rows(start=200.0)] == [dart((s1, 2)), dart((s2, 1))]
+    assert [r["id"] for r in rec.dart_rows(end=200.0)] == [dart((s1, 1))]
+    assert [r["id"] for r in rec.dart_rows(start=100.0, end=300.0)] == [
+        dart((s1, 1)), dart((s1, 2))]
+    assert [r["id"] for r in rec.dart_rows(session_id=s1, start=150.0)] == [dart((s1, 2))]
+    assert rec.dart_rows(session_id=s2, end=250.0) == []
+
+
+def test_session_exists(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    sid = rec.start_session("w.pt", "tip")
+    assert rec.session_exists(sid) is True
+    assert rec.session_exists(sid + 1) is False
+
+
+def test_list_sessions_counts_match_get_session(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    s1 = rec.start_session("a.pt", "tip")
+    r1 = rec.start_round(s1)
+    a = scored(rec, r1, "S1", geo=0.1)           # flagged "?"
+    b = scored(rec, r1, "S2", geo=1.0, agrees=False)  # flagged "!geo"
+    scored(rec, r1, "S3", geo=0.5)               # flagged "~"
+    r2 = rec.start_round(s1)
+    c = scored(rec, r2, "S4", geo=0.1)           # flagged, then deleted
+    rec.delete(c["id"])                          # round 2 is all deleted
+    r3 = rec.start_round(s1)
+    d = scored(rec, r3, "S5", geo=0.1)
+    rec.confirm(d["id"])                         # reviewed: not counted
+    rec.add_missed_dart(r3, "t20")               # no geo data
+    rec.correct(b["id"], "s7")                   # reviewed: not counted
+    rec.start_round(s1)                          # empty round
+    s2 = rec.start_session("b.pt", "segment")
+    scored(rec, rec.start_round(s2), "D1", geo=0.9)
+    rec.start_session("c.pt", "tip")
+    assert a["id"]
+    for row in rec.list_sessions():
+        full = rec.get_session(row["id"])
+        live_darts = [d for r in full["rounds"] for d in r["darts"] if d["status"] != "deleted"]
+        assert row["darts"] == len(live_darts)
+        assert row["rounds"] == full["round_count"]
+        assert row["needs_review"] == sum(1 for d in live_darts if d["needs_review"])
+    by_id = {r["id"]: r for r in rec.list_sessions()}
+    assert by_id[s1]["needs_review"] == 2 and by_id[s1]["rounds"] == 2
+
+
+def test_list_sessions_uses_one_query_per_call(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    for i in range(5):
+        sid = rec.start_session(f"{i}.pt", "tip")
+        scored(rec, rec.start_round(sid), geo=0.1)
+    selects = []
+    rec._db.set_trace_callback(
+        lambda sql: selects.append(sql) if sql.lstrip().upper().startswith("SELECT") else None
+    )
+    rows = rec.list_sessions()
+    rec._db.set_trace_callback(None)
+    assert len(rows) == 5
+    assert len(selects) <= 2
+
+
+def test_darts_missing_board_lists_only_unpositioned_scored_darts(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    sid = rec.start_session("w.pt", "tip")
+    rid = rec.start_round(sid)
+    a = scored(rec, rid)
+    b = rec.add_scored_dart(
+        rid, segment="S9", tip=(1, 2), yolo_confidence=0.9, geo_confidence=1.0,
+        geo_agrees=True, board=(3.0, 4.0))
+    rec.add_missed_dart(rid, "m")
+    rows = rec.darts_missing_board()
+    assert [r["id"] for r in rows] == [a["id"]]
+    assert set(rows[0]) == {"id", "tip_x", "tip_y", "session_started_at"}
+    rec.set_board_position(a["id"], (1.0, 2.0))
+    assert rec.darts_missing_board() == []
+    assert b["id"] not in [r["id"] for r in rec.darts_missing_board()]

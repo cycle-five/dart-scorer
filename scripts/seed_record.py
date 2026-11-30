@@ -14,6 +14,7 @@ Serve it with:  uv run dartboard --db PATH --port 8799
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import random
 import shutil
@@ -38,6 +39,23 @@ def _tip() -> tuple[float, float]:
     return (_rng.uniform(150, 490), _rng.uniform(100, 440))
 
 
+def _board_pos(segment: str) -> tuple[float, float]:
+    """A plausible (x, y) mm from the centre, y down, for a segment, with scatter."""
+    if segment == "S_BULL":
+        r, angle = 10.0, _rng.uniform(0, 360)
+    elif segment == "D_BULL":
+        r, angle = 3.0, _rng.uniform(0, 360)
+    elif segment[:1] in "STD" and segment[1:].isdigit():
+        n = int(segment[1:])
+        r = {"T": 103.0, "D": 166.0, "S": _rng.choice([60.0, 135.0])}[segment[0]]
+        angle = config.SECTOR_ORDER.index(n) * 18 + _rng.uniform(-5, 5)
+    else:  # a miss
+        r, angle = 185.0, _rng.uniform(0, 360)
+    r += _rng.gauss(0, 2.5)
+    a = math.radians(angle)
+    return (r * math.sin(a), -r * math.cos(a))
+
+
 def _write_frame(db_path: Path, session_id: int, name: str, tip) -> str:
     """A grey image with a circle for the board and a dot at the tip."""
     img = np.full((FRAME_H, FRAME_W, 3), 70, np.uint8)
@@ -60,9 +78,10 @@ class Seeder:
         self.n += 1
         tip = _tip()
         fp = _write_frame(self.db_path, sid, f"d{self.n}", tip) if frame else None
+        board = _board_pos(segment) if frame else None   # the frameless ones have none
         return self.rec.add_scored_dart(
             rid, segment=segment, tip=tip, yolo_confidence=yolo,
-            geo_confidence=geo, geo_agrees=agrees, frame_path=fp,
+            geo_confidence=geo, geo_agrees=agrees, frame_path=fp, board=board,
         )
 
 

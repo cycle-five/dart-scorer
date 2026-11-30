@@ -12,11 +12,12 @@ import re
 import sys
 import threading
 import traceback
+import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import config
+from . import config, stats
 from .record import NotFound, Record, RecordError
 from .webpage import PAGE
 
@@ -135,7 +136,11 @@ class _Handler(BaseHTTPRequestHandler):
         self._dispatch(self._get)
 
     def _get(self) -> None:
-        path = self.path.split("?", 1)[0]
+        parts = urllib.parse.urlsplit(self.path)
+        path = parts.path
+        if path == "/api/stats":
+            self._stats(parts.query)
+            return
         if path == "/":
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
             return
@@ -164,6 +169,19 @@ class _Handler(BaseHTTPRequestHandler):
             self._frame(int(m[1]))
             return
         self._error(404, "not found")
+
+    def _stats(self, query: str) -> None:
+        values = urllib.parse.parse_qs(query, keep_blank_values=True).get("scope", [])
+        if len(values) != 1:
+            self._error(400, "give exactly one scope parameter")
+            return
+        try:
+            with self._record() as rec:
+                result = stats.compute(rec, values[0])
+        except stats.ScopeError as e:
+            self._error(400, str(e))
+            return
+        self._json(200, result)
 
     def _frame(self, dart_id: int) -> None:
         with self._record() as rec:

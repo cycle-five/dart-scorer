@@ -29,6 +29,8 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds
 - `data/verified.jsonl` is retired; `y`/`n` in the scorer now edit the record.
 - Frames for the history page live in `data/frames/`. A dart with no frame shows "no frame".
 - The server binds loopback only, checks the Host header, and takes POSTs as `application/json` only. A record or web failure must never raise into the camera loop.
+- Statistics (`stats.py`, `GET /api/stats?scope=all|session:<id>|day:YYYY-MM-DD`, the page's Stats view) are computed per request from the record and never stored.
+- Schema version is `PRAGMA user_version`; migrations live in `record.py`. Board positions (`board_x_mm`, `board_y_mm`) are millimetres from the board centre, y down. `uv run python scripts/backfill_board_positions.py [--dry-run] [--db PATH]` fills them for darts recorded before 0.4.0 (only sessions started after the calibration file was last written). Never run it bare in tests: its default target is the real record.
 - Demo data: `scripts/seed_record.py` writes `data/demo/demo.db` (refuses the real record). Try it with `seed_record.py --live` plus `dartboard --db data/demo/demo.db --port 8799`.
 
 ## Project layout
@@ -50,7 +52,8 @@ src/dartscorer/     Core package (installed via uv)
   record.py         SQLite dart record: schema, queries, edits, undo
   recorder.py       Scorer-side writer; swallows its own errors
   webapp.py         Stdlib HTTP server + JSON API (`dartboard`)
-  webpage.py        The history page, one inline HTML document
+  webpage.py        The history page (History + Stats views), one inline HTML document
+  stats.py          Pure statistics over the record (no HTTP, no OpenCV)
 
 scripts/            Ad-hoc utilities (run with uv run python scripts/...)
   analyze_data.py        Training data distribution heatmap
@@ -63,12 +66,13 @@ scripts/            Ad-hoc utilities (run with uv run python scripts/...)
   build_tip_dataset.py   Build data/tip/ from the tip clicks
   eval_tip.py            Tip model accuracy on held-out frames
   seed_record.py         Fill a demo record (never the real one); --live, --force
+  backfill_board_positions.py  Fill board positions for pre-0.4.0 darts; --dry-run, --db
 
 docs/               Documentation (ARCHITECTURE.md, V2_PLAN.md, prompt.md)
 old/                Legacy/migration code (v1 classes, converters, classical CV)
 test_board.py       Unit tests (root level)
 test_tipdata.py     Unit tests for splits, tip labels, detector helpers
-test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py
+test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py
 ```
 
 ## Key commands
@@ -89,7 +93,7 @@ uv run scorer --debug                                       # Live scoring (serv
 uv run dartboard [--db PATH] [--port N] [--no-browser]      # Browse/edit the dart record without the scorer
 uv run python scripts/compare_homography.py --browse        # Compare homography vs labels
 uv run python scripts/generate_dataset_yaml.py              # Regenerate dataset.yaml
-uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
+uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
 ```
 
 ## Important conventions

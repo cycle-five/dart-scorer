@@ -47,3 +47,15 @@ def test_force_removes_only_its_own_files(tmp_path):
     seed_record.reset_target(d / "demo.db")
     assert sorted(p.name for p in d.iterdir()) == ["keep.txt"]
     assert (tmp_path / "keep_sibling.txt").exists()
+
+
+def test_seeded_darts_have_positions_consistent_with_segment(tmp_path):
+    from dartscorer.board import classify_dart
+    rec, *_ = seed_record.seed(tmp_path / "demo.db")
+    cx, cy = config.CANONICAL_CENTER
+    rows = [r for r in rec.dart_rows() if r["board_x_mm"] is not None]
+    assert rows
+    assert any(r["board_x_mm"] is None for r in rec.dart_rows())   # a few have none
+    for r in rows:
+        got = classify_dart(cx + r["board_x_mm"], cy + r["board_y_mm"])["segment"]
+        assert got == r["model_segment"], (got, r["model_segment"])
