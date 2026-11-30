@@ -73,6 +73,30 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--blue)
 .addbox .form { display: inline-flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .addbox input { width: 14ch; }
 .hint { color: var(--dim); font-size: 0.75em; margin-top: 2rem; }
+header .tabs, header .scopes { display: inline-flex; gap: 0.4rem; }
+select:disabled { opacity: 0.4; }
+.stats { padding-top: 0.6rem; }
+.stats .head { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.3rem 1.5rem; color: var(--dim); padding: 0.4rem 0; }
+.stats section { padding: 0.9rem 0; border-bottom: 1px solid var(--line); }
+.stats h3 { margin: 0 0 0.5rem; font-size: 0.8em; font-weight: normal; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); }
+.stats .score-block { display: flex; flex-wrap: wrap; gap: 0.5rem 3rem; align-items: flex-end; }
+.stats .big { font-size: 5rem; line-height: 1; font-weight: bold; }
+.stats .big small { display: block; font-size: 0.2em; font-weight: normal; color: var(--dim); letter-spacing: 0.08em; text-transform: uppercase; }
+.stats .best b { color: var(--green); }
+.stats .brow { display: grid; grid-template-columns: 14ch 5ch 5ch 1fr; gap: 0 1ch; align-items: center; padding: 0.05rem 0; }
+.stats .brow .n, .stats .brow .p { text-align: right; }
+.stats .brow .p { color: var(--dim); }
+.stats .track { height: 0.7rem; background: var(--panel); border-radius: 2px; }
+.stats .bar { height: 100%; background: var(--blue); border-radius: 2px; opacity: 0.7; }
+.stats .line { padding: 0.1rem 0; }
+.stats .dim { color: var(--dim); }
+.stats .caveat { color: var(--amber); padding: 0.1rem 0; }
+.stats .caveat button { margin-left: 1ch; }
+.stats .boardwrap svg, .stats .trend svg { display: block; max-width: 100%; height: auto; }
+.stats .boardwrap svg { width: 360px; }
+.stats .trend svg { width: 100%; max-width: 600px; }
+.stats .accuracy { color: var(--dim); font-size: 0.85em; }
+.stats .error { color: var(--red); padding: 1rem 0; }
 @media (max-width: 40rem) {
   .dart { grid-template-columns: 2ch 12ch 3ch 1fr; }
   .dart .pct { display: none; }
@@ -96,6 +120,10 @@ const state = {
   onlyReview: false,
   offline: false,
   focusKey: null,                // data-fk to focus after the next render
+  view: location.hash === "#stats" ? "stats" : "history",
+  scope: "session",              // session | day | all
+  stats: null, statsFor: null,   // last good result and the scope string it answers
+  statsError: null, statsErrorFor: null,
 };
 const frames = new Map();        // dart id -> {status, img}
 const root = document.getElementById("root");
@@ -137,6 +165,29 @@ async function api(method, path, body) {
   return data;
 }
 
+function localDay() {
+  const d = new Date();
+  const two = n => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate());
+}
+function statsScope() {
+  if (state.scope === "all") return "all";
+  if (state.scope === "day") return "day:" + localDay();
+  return state.sessionId === null ? null : "session:" + state.sessionId;
+}
+async function loadStats() {
+  const sc = statsScope();
+  if (sc === null) { state.stats = null; state.statsFor = null; state.statsError = null; return; }
+  try {
+    state.stats = await api("GET", "/api/stats?scope=" + encodeURIComponent(sc));
+    state.statsFor = sc;
+    state.statsError = null;
+  } catch (e) {
+    state.stats = null; state.statsFor = null;
+    state.statsError = e.message; state.statsErrorFor = sc;
+  }
+}
+
 async function loadAll() {
   const list = await api("GET", "/api/sessions");
   state.sessions = list.sessions;
@@ -168,6 +219,7 @@ async function refreshOnce() {
   try {
     const v = await api("GET", "/api/version");
     await loadAll();
+    if (state.view === "stats") await loadStats();
     state.version = v.version;
     state.offline = false;
   } catch (e) {
@@ -257,9 +309,41 @@ function findDart(id) {
 
 // ---- building the page -------------------------------------------------
 
+function setView(v) {
+  if (state.view === v) return;
+  state.view = v;
+  try { history.replaceState(null, "", v === "stats" ? "#stats" : location.pathname + location.search); }
+  catch (e) { /* hash is only a convenience */ }
+  render();
+  refresh();
+}
+function setScope(sc) {
+  if (state.scope === sc) return;
+  state.scope = sc;
+  render();
+  refresh();
+}
+window.addEventListener("hashchange", () => setView(location.hash === "#stats" ? "stats" : "history"));
+
+function sessionAverage() {
+  let pts = 0, n = 0;
+  if (state.session) for (const r of state.session.rounds) for (const d of r.darts) {
+    if (d.status !== "deleted") { pts += d.score; n += 1; }
+  }
+  return n ? (pts / n * 3).toFixed(1) : null;
+}
+
 function buildHeader() {
   const h = el("header");
+  const tabs = el("span", "tabs");
+  for (const [v, label] of [["history", "History"], ["stats", "Stats"]]) {
+    const b = el("button", state.view === v ? "on" : "", label);
+    b.addEventListener("click", () => setView(v));
+    tabs.appendChild(b);
+  }
+  h.appendChild(tabs);
   const sel = el("select");
+  sel.disabled = state.view === "stats" && state.scope !== "session";
   sel.dataset.fk = "picker";
   sel.setAttribute("aria-label", "session");
   for (const s of state.sessions) {
@@ -277,7 +361,21 @@ function buildHeader() {
   });
   h.appendChild(sel);
   const s = state.session;
-  h.appendChild(el("span", "count", s ? plural(s.darts, "dart") + " · " + plural(s.round_count, "round") : ""));
+  if (state.view === "stats") {
+    const sw = el("span", "scopes");
+    for (const [k, label] of [["session", "This session"], ["day", "Today"], ["all", "All time"]]) {
+      const b = el("button", state.scope === k ? "on" : "", label);
+      b.addEventListener("click", () => setScope(k));
+      sw.appendChild(b);
+    }
+    h.appendChild(sw);
+    h.appendChild(el("span", "grow"));
+    return h;
+  }
+  const avg = sessionAverage();
+  h.appendChild(el("span", "count", s
+    ? plural(s.darts, "dart") + " · " + plural(s.round_count, "round") + (avg === null ? "" : " · avg " + avg)
+    : ""));
   h.appendChild(el("span", "grow"));
   const btn = el("button", state.onlyReview ? "on" : "", "needs review: " + (s ? s.needs_review : 0));
   btn.dataset.fk = "review";
@@ -469,15 +567,288 @@ function buildRound(v) {
   return sec;
 }
 
+// ---- the Stats view ----------------------------------------------------
+
+const SVGNS = "http://www.w3.org/2000/svg";
+const SECTOR_ORDER = [20, 1, 18, 4, 13, 6, 10, 15, 2, 17, 3, 19, 7, 16, 8, 11, 14, 9, 12, 5];
+
+function svgEl(tag, attrs, text) {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) n.setAttribute(k, String(attrs[k]));
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+function segName(c) {
+  if (c === "MISS") return "Miss";
+  if (c === "S_BULL") return "Single Bull";
+  if (c === "D_BULL") return "Double Bull";
+  const word = { S: "Single", D: "Double", T: "Triple" }[c.charAt(0)];
+  return word ? word + " " + c.slice(1) : c;
+}
+function duration(sec) {
+  const m = Math.round(sec / 60);
+  if (m < 60) return m + " min";
+  return Math.floor(m / 60) + " h " + String(m % 60).padStart(2, "0") + " min";
+}
+function share(n, total) { return total > 0 ? Math.round(n / total * 100) : 0; }
+function dayLabel(t) {
+  return new Date(t * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+}
+
+function statsSection(title) {
+  const sec = el("section");
+  if (title) sec.appendChild(el("h3", null, title));
+  return sec;
+}
+function barRow(label, count, pctOfDarts, fraction) {
+  const row = el("div", "brow");
+  row.appendChild(el("span", null, label));
+  row.appendChild(el("span", "n", String(count)));
+  row.appendChild(el("span", "p", pctOfDarts === null ? "" : pctOfDarts + "%"));
+  const track = el("div", "track");
+  const bar = el("div", "bar");
+  bar.style.width = Math.max(0, Math.min(1, fraction)) * 100 + "%";
+  track.appendChild(bar);
+  row.appendChild(track);
+  return row;
+}
+
+function buildBoard(st) {
+  const svg = svgEl("svg", { viewBox: "-190 -190 380 380", role: "img", "aria-label": "where the darts landed" });
+  for (const r of [170, 162, 107, 99, 15.9, 6.35]) {
+    svg.appendChild(svgEl("circle", { cx: 0, cy: 0, r, fill: "none", stroke: "#2b3040", "stroke-width": 1 }));
+  }
+  for (let k = 0; k < 20; k++) {
+    const a = (9 + 18 * k) * Math.PI / 180;
+    svg.appendChild(svgEl("line", {
+      x1: (15.9 * Math.sin(a)).toFixed(2), y1: (-15.9 * Math.cos(a)).toFixed(2),
+      x2: (170 * Math.sin(a)).toFixed(2), y2: (-170 * Math.cos(a)).toFixed(2),
+      stroke: "#2b3040", "stroke-width": 1,
+    }));
+  }
+  SECTOR_ORDER.forEach((n, k) => {
+    const a = 18 * k * Math.PI / 180;
+    svg.appendChild(svgEl("text", {
+      x: (182 * Math.sin(a)).toFixed(2), y: (-182 * Math.cos(a)).toFixed(2),
+      "text-anchor": "middle", "dominant-baseline": "central", "font-size": 11, fill: "#7f8696",
+    }, String(n)));
+  });
+  for (const p of st.positions) {
+    svg.appendChild(svgEl("circle", { cx: p[0], cy: p[1], r: 3, fill: "#ffb52e", "fill-opacity": 0.4 }));
+  }
+  return svg;
+}
+
+function buildTrend(st) {
+  const ss = st.sessions;
+  const box = el("div", "trend");
+  if (ss.length < 2) { box.appendChild(el("div", "dim", "not enough sessions yet")); return box; }
+  const W = 600, H = 200, L = 36, R = 12, T = 10, B = 28;
+  let max = 0;
+  for (const s of ss) max = Math.max(max, s.three_dart_average);
+  const top = max > 0 ? Math.ceil(max / 10) * 10 : 10;
+  const x = i => L + (W - L - R) * i / (ss.length - 1);
+  const y = v => T + (H - T - B) * (1 - v / top);
+  const svg = svgEl("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "three-dart average per session" });
+  for (const v of [0, top]) {
+    svg.appendChild(svgEl("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "#2b3040", "stroke-width": 1 }));
+    svg.appendChild(svgEl("text", { x: L - 6, y: y(v), "text-anchor": "end", "dominant-baseline": "central", "font-size": 12, fill: "#7f8696" }, String(v)));
+  }
+  svg.appendChild(svgEl("polyline", {
+    points: ss.map((s, i) => x(i).toFixed(1) + "," + y(s.three_dart_average).toFixed(1)).join(" "),
+    fill: "none", stroke: "#6cb4ff", "stroke-width": 2,
+  }));
+  ss.forEach((s, i) => svg.appendChild(svgEl("circle", { cx: x(i), cy: y(s.three_dart_average), r: 3.5, fill: "#6cb4ff" })));
+  svg.appendChild(svgEl("text", { x: L, y: H - 8, "text-anchor": "start", "font-size": 12, fill: "#7f8696" }, dayLabel(ss[0].started_at)));
+  svg.appendChild(svgEl("text", { x: W - R, y: H - 8, "text-anchor": "end", "font-size": 12, fill: "#7f8696" }, dayLabel(ss[ss.length - 1].started_at)));
+  box.appendChild(svg);
+  return box;
+}
+
+function buildAccuracy(st) {
+  const a = st.accuracy;
+  const sec = statsSection("scorer accuracy");
+  sec.className = "accuracy";
+  if (a.reviewed === 0) {
+    sec.appendChild(el("div", "line", "no reviewed darts yet — confirm or correct some in History"));
+    return sec;
+  }
+  sec.appendChild(el("div", "line", "scorer: " + a.confirmed + " of " + a.reviewed +
+    " reviewed darts were right (" + share(a.confirmed, a.reviewed) + "%)"));
+  for (const k of ["none", "?", "~", "!geo"]) {
+    const f = a.by_flag[k];
+    if (f && f.reviewed > 0) {
+      sec.appendChild(el("div", "line", "flag " + (k === "none" ? "none" : "[" + k + "]") + ": " +
+        f.confirmed + " of " + f.reviewed + " right (" + share(f.confirmed, f.reviewed) + "%)"));
+    }
+  }
+  for (const m of a.by_model) {
+    if (m.reviewed > 0) {
+      sec.appendChild(el("div", "line", "model " + m.model + " (" + m.model_kind + "): " +
+        m.confirmed + " of " + m.reviewed + " right (" + share(m.confirmed, m.reviewed) + "%)"));
+    }
+  }
+  sec.appendChild(el("div", "line", "missed by the camera: " + a.added));
+  sec.appendChild(el("div", "line", "phantoms removed: " + a.deleted));
+  for (const c of a.top_corrections) {
+    sec.appendChild(el("div", "line", segName(c.from) + " → " + segName(c.to) + " ×" + c.count));
+  }
+  return sec;
+}
+
+function reviewThem() {
+  state.onlyReview = true;
+  state.view = "history";
+  try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { /* ignore */ }
+  render();
+  refresh();
+}
+
+function buildStats() {
+  const wrap = el("div", "stats");
+  const sc = statsScope();
+  if (state.statsError && state.statsErrorFor === sc) {
+    wrap.appendChild(el("div", "error", state.statsError));
+    return wrap;
+  }
+  if (sc === null) { wrap.appendChild(el("div", "empty", "no darts in this scope yet")); return wrap; }
+  const st = state.statsFor === sc ? state.stats : null;
+  if (!st) { wrap.appendChild(el("div", "empty", "loading…")); return wrap; }
+  const v = st.volume;
+  if (v.darts === 0) { wrap.appendChild(el("div", "empty", "no darts in this scope yet")); return wrap; }
+
+  const head = el("div", "head");
+  const sess = state.sessions.find(s => s.id === state.sessionId);
+  head.appendChild(el("span", null, state.scope === "session" && sess ? sessionLabel(sess)
+    : state.scope === "day" ? "Today" : "All time"));
+  head.appendChild(el("span", null, plural(v.darts, "dart") + " · " + plural(v.rounds, "round") +
+    " · " + duration(v.seconds) + (state.scope === "all" ? " · " + plural(v.sessions, "session") : "")));
+  wrap.appendChild(head);
+
+  // scoring
+  const sc1 = statsSection("scoring");
+  const blk = el("div", "score-block");
+  const big = el("div", "big", st.scoring.three_dart_average === null ? "—" : st.scoring.three_dart_average.toFixed(1));
+  big.appendChild(el("small", null, "3-dart average"));
+  blk.appendChild(big);
+  const best = st.scoring.best_round;
+  const bestBox = el("div", "best");
+  if (best) {
+    bestBox.appendChild(document.createTextNode("best round "));
+    bestBox.appendChild(el("b", null, String(best.total)));
+    bestBox.appendChild(document.createTextNode(" (" + best.segments.join(" ") + ")"));
+  } else bestBox.appendChild(el("span", "dim", "no full round yet"));
+  blk.appendChild(bestBox);
+  sc1.appendChild(blk);
+  const bands = st.scoring.bands;
+  const bandRows = [["180", "180"], ["140", "140–179"], ["100", "100–139"], ["60", "60–99"], ["under_60", "under 60"]];
+  let bmax = 0;
+  for (const [k] of bandRows) bmax = Math.max(bmax, bands[k]);
+  const bw = el("div", "line");
+  bw.style.marginTop = "0.8rem";
+  for (const [k, label] of bandRows) bw.appendChild(barRow("rounds " + label, bands[k], null, bmax > 0 ? bands[k] / bmax : 0));
+  sc1.appendChild(bw);
+  wrap.appendChild(sc1);
+
+  // where they land
+  const land = statsSection("where they land");
+  const ringRows = [["single", "single"], ["double", "double"], ["triple", "triple"],
+                    ["outer_bull", "outer bull"], ["bull", "bull"], ["miss", "miss"]];
+  for (const [k, label] of ringRows) {
+    const n = st.rings[k];
+    land.appendChild(barRow(label, n, share(n, v.darts), v.darts > 0 ? n / v.darts : 0));
+  }
+  if (st.top_segments.length) {
+    const top = el("div", "line");
+    top.style.marginTop = "0.6rem";
+    top.appendChild(el("span", "dim", "most hit  "));
+    top.appendChild(document.createTextNode(st.top_segments.map(s => s.segment + " ×" + s.count).join("   ")));
+    land.appendChild(top);
+  }
+  wrap.appendChild(land);
+
+  // streaks
+  const stk = statsSection("streaks");
+  const sk = st.streaks;
+  const now = state.scope === "session";
+  const same = sk.same_number;
+  stk.appendChild(el("div", "line", "60+ rounds: best " + sk.rounds_60.best + (now ? ", now " + sk.rounds_60.current : "")));
+  stk.appendChild(el("div", "line", "100+ rounds: best " + sk.rounds_100.best + (now ? ", now " + sk.rounds_100.current : "")));
+  stk.appendChild(el("div", "line", "same number: best " + same.best +
+    (same.best_number === null ? "" : " (" + same.best_number + "s)") +
+    (now ? ", now " + same.current + (same.current_number === null ? "" : " (" + same.current_number + "s)") : "")));
+  wrap.appendChild(stk);
+
+  // caveats
+  const cv = st.caveats;
+  if (cv.unreviewed_flagged > 0 || cv.overfull_rounds.length > 0) {
+    const sec = el("section");
+    if (cv.unreviewed_flagged > 0) {
+      const line = el("div", "caveat", "! " + plural(cv.unreviewed_flagged, "flagged dart") +
+        " not reviewed yet — numbers may shift");
+      if (state.scope === "session") {
+        const b = el("button", null, "review them");
+        b.addEventListener("click", reviewThem);
+        line.appendChild(b);
+      }
+      sec.appendChild(line);
+    }
+    const o = cv.overfull_rounds.length;
+    if (o > 0) {
+      sec.appendChild(el("div", "caveat", o === 1
+        ? "1 round needs sorting out (more than 3 darts)"
+        : o + " rounds need sorting out (more than 3 darts)"));
+    }
+    wrap.appendChild(sec);
+  }
+
+  // board
+  const bs = statsSection("board");
+  const bwrap = el("div", "boardwrap");
+  bwrap.appendChild(buildBoard(st));
+  bs.appendChild(bwrap);
+  if (st.positions.length < v.darts) {
+    bs.appendChild(el("div", "dim", st.positions.length + " of " + v.darts + " darts shown"));
+  }
+  wrap.appendChild(bs);
+
+  if (state.scope !== "session") {
+    const tr = statsSection("three-dart average per session");
+    tr.appendChild(buildTrend(st));
+    wrap.appendChild(tr);
+  }
+
+  if (state.scope === "all") {
+    const pb = statsSection("personal bests");
+    const b = st.bests.round;
+    pb.appendChild(el("div", "line", b
+      ? "best round " + b.total + " (" + b.segments.join(" ") + ") · " + dayLabel(b.started_at)
+      : "best round: no full round yet"));
+    const sa = st.bests.session_average;
+    pb.appendChild(el("div", "line", sa
+      ? "best session average " + sa.average.toFixed(1) + " · " + dayLabel(sa.started_at) + " · " + plural(sa.darts, "dart")
+      : "best session average: no session with 30 darts yet"));
+    wrap.appendChild(pb);
+  }
+
+  wrap.appendChild(buildAccuracy(st));
+  return wrap;
+}
+
 function buildAll() {
   const frag = document.createDocumentFragment();
   frag.appendChild(buildHeader());
   if (state.offline) frag.appendChild(el("div", "banner", "cannot reach the server; retrying…"));
+  if (state.view === "stats") {
+    frag.appendChild(buildStats());
+    frag.appendChild(el("div", "hint", "h history · s stats"));
+    return frag;
+  }
   const rounds = visibleRounds();
   if (!state.session) frag.appendChild(el("div", "empty", "No sessions yet. Throw some darts."));
   else if (!rounds.length) frag.appendChild(el("div", "empty", state.onlyReview ? "Nothing needs review." : "No darts in this session yet."));
   for (const v of rounds) frag.appendChild(buildRound(v));
-  frag.appendChild(el("div", "hint", "j/k move · Enter edit · y right · x not a dart · u restore · Esc close"));
+  frag.appendChild(el("div", "hint", "j/k move · Enter edit · y right · x not a dart · u restore · Esc close · s stats"));
   return frag;
 }
 
@@ -516,6 +887,8 @@ document.addEventListener("keydown", ev => {
   if (typing()) return;
   const tag = document.activeElement && document.activeElement.tagName;
   if (tag === "BUTTON" && (ev.key === "Enter" || ev.key.length === 1)) return;
+  if (ev.key === "h" || ev.key === "s") { ev.preventDefault(); setView(ev.key === "s" ? "stats" : "history"); return; }
+  if (state.view === "stats") return;
   const order = displayOrder();
   const i = order.indexOf(state.selected);
   const cur = state.selected === null ? null : findDart(state.selected);

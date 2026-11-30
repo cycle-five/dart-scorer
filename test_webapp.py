@@ -329,3 +329,13 @@ def test_existing_routes_ignore_query_strings(server):
 def test_stats_rejects_foreign_host(server):
     status, _ = _raw(server, "GET", "/api/stats?scope=all", {"Host": "evil.example"})
     assert status == 403
+
+
+def test_page_has_stats_view_and_stays_self_contained(server):
+    status, body = get(server.base + "/")
+    assert status == 200
+    page = body.decode() if isinstance(body, bytes) else body
+    for needed in ("/api/stats", "createElementNS", "All time"):
+        assert needed in page, needed
+    for banned in ('src="http', 'href="http', "//cdn", "@import", "innerHTML"):
+        assert banned not in page, banned
