@@ -2,6 +2,8 @@
 
 import os
 
+import pytest
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
@@ -220,6 +222,13 @@ def test_board_position_none_without_mapping_or_on_error():
             raise RuntimeError("boom")
     assert board_position((1, 2), None) is None
     assert board_position((1, 2), Broken()) is None
+
+
+@pytest.mark.parametrize("out", [(float("nan"), 1.0), (1.0, float("inf")), (float("-inf"), float("nan"))])
+def test_board_position_none_unless_finite(monkeypatch, out):
+    import dartscorer.recorder as recorder_mod
+    monkeypatch.setattr(recorder_mod, "apply_homography", lambda tip, mapping: out)
+    assert board_position((1, 2), np.eye(3)) is None
 
 
 def test_dart_scored_stores_board_position(tmp_path):

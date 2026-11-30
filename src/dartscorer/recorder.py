@@ -6,6 +6,7 @@ the camera loop is never disturbed. Create it, and call everything, on the
 scorer's main thread: the underlying ``Record`` is opened lazily in ``start``.
 """
 
+import math
 import os
 import time
 from pathlib import Path
@@ -26,9 +27,10 @@ def board_position(tip, mapping) -> tuple[float, float] | None:
     try:
         x, y = apply_homography((float(tip[0]), float(tip[1])), mapping)
         cx, cy = config.CANONICAL_CENTER
-        return (float(x) - cx, float(y) - cy)
+        pos = (float(x) - cx, float(y) - cy)
     except Exception:
         return None
+    return pos if all(math.isfinite(v) for v in pos) else None
 
 
 class SessionRecorder:

@@ -98,10 +98,15 @@ _SCHEMA_V1 = (
 
 # Version 2: where the tip landed on the board, millimetres from the centre,
 # x to the right, y down (20 is at negative y).
-_SCHEMA_V2 = (
-    "ALTER TABLE darts ADD COLUMN board_x_mm REAL",
-    "ALTER TABLE darts ADD COLUMN board_y_mm REAL",
+_SCHEMA_V2_COLUMNS = (("board_x_mm", "REAL"), ("board_y_mm", "REAL"))
+_SCHEMA_V2_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS rounds_started ON rounds(started_at)",
 )
+
+
+def three_dart_average(points: int, darts: int) -> float | None:
+    """Points per three darts to 1 dp; the one place an average is computed."""
+    return round(points / darts * 3, 1) if darts else None
 
 
 _EXACT_SEGMENTS = (
@@ -164,7 +169,11 @@ class Record:
                 elif version == 0:
                     version = 1  # a part-1 database never set user_version
                 if version == 1:
-                    for stmt in _SCHEMA_V2:
+                    have = {r[1] for r in self._db.execute("PRAGMA table_info(darts)")}
+                    for name, kind in _SCHEMA_V2_COLUMNS:
+                        if name not in have:
+                            self._db.execute(f"ALTER TABLE darts ADD COLUMN {name} {kind}")
+                    for stmt in _SCHEMA_V2_INDEXES:
                         self._db.execute(stmt)
                 self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             self._db.execute("COMMIT")
@@ -463,6 +472,7 @@ class Record:
     _COUNTS_SQL = f"""
         SELECT r.session_id AS session_id,
                COUNT(*) AS darts,
+               COALESCE(SUM(d.score), 0) AS points,
                COUNT(DISTINCT r.id) AS rounds,
                COALESCE(SUM(d.status = 'unreviewed' AND d.geo_confidence IS NOT NULL
                             AND (d.geo_agrees = 0
@@ -477,6 +487,8 @@ class Record:
         out = dict(row)
         c = counts.get(row["id"])
         out["darts"] = c["darts"] if c else 0
+        out["points"] = c["points"] if c else 0
+        out["three_dart_average"] = three_dart_average(out["points"], out["darts"])
         out["rounds"] = c["rounds"] if c else 0
         out["needs_review"] = c["needs_review"] if c else 0
         return out

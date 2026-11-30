@@ -565,6 +565,39 @@ def test_part1_database_migrates_and_keeps_data(tmp_path):
     assert user_version(p) == SCHEMA_VERSION == 2
 
 
+def index_names(path):
+    db = sqlite3.connect(str(path))
+    try:
+        return {r[1] for r in db.execute("PRAGMA index_list(rounds)")}
+    finally:
+        db.close()
+
+
+def test_rounds_started_index_exists_new_and_migrated(tmp_path):
+    fresh, old = tmp_path / "a.db", tmp_path / "b.db"
+    Record(fresh).close()
+    make_v1_db(old)
+    Record(old).close()
+    assert "rounds_started" in index_names(fresh)
+    assert "rounds_started" in index_names(old)
+
+
+def test_v2_database_that_lost_its_user_version_still_opens(tmp_path):
+    p = tmp_path / "r.db"
+    rec = Record(p)
+    sid = rec.start_session("w.pt", "tip")
+    rec.add_scored_dart(rec.start_round(sid), segment="S20", tip=(1, 2), yolo_confidence=0.9,
+                        geo_confidence=1.0, geo_agrees=True)
+    rec.close()
+    db = sqlite3.connect(str(p), isolation_level=None)
+    db.execute("PRAGMA user_version = 0")
+    db.close()
+    rec = Record(p)
+    assert rec.get_session(sid)["rounds"][0]["darts"][0]["segment"] == "S20"
+    rec.close()
+    assert user_version(p) == SCHEMA_VERSION
+
+
 def test_opening_current_database_does_not_write(tmp_path):
     # A writing open would wait on the lock held below (5 s timeout) instead of returning.
     p = tmp_path / "r.db"
@@ -598,8 +631,7 @@ def test_half_failed_migration_rolls_back_and_can_be_retried(tmp_path, monkeypat
     p = tmp_path / "r.db"
     make_v1_db(p)
     monkeypatch.setattr(
-        record_mod, "_SCHEMA_V2",
-        ("ALTER TABLE darts ADD COLUMN board_x_mm REAL", "THIS IS NOT SQL"),
+        record_mod, "_SCHEMA_V2_INDEXES", ("THIS IS NOT SQL",),
     )
     with pytest.raises(sqlite3.Error):
         Record(p)

@@ -54,7 +54,7 @@ def test_parse_scope_accepts_the_three_forms():
 @pytest.mark.parametrize(
     "text",
     ["", "session:abc", "session:", "session:0", "session:-1", "day:2026-13-40",
-     "day:yesterday", "all:1", "ALL", " all"],
+     "day:yesterday", "all:1", "ALL", " all", "session:99999999999999999999"],
 )
 def test_parse_scope_refuses_everything_else(text):
     with pytest.raises(ScopeError) as e:
@@ -209,7 +209,8 @@ def test_overfull_round_is_listed_and_its_darts_still_count():
     rows = full_round(["T20"] * 4)
     out = summarize(rows, ALL)
     assert out["caveats"]["overfull_rounds"] == [
-        {"round_id": 101, "round_number": 1, "session_id": 1, "darts": 4}]
+        {"round_id": 101, "round_number": 1, "session_id": 1,
+         "session_started_at": 501.0, "darts": 4}]
     assert out["volume"]["darts"] == 4 and out["scoring"]["points"] == 240
     assert set(out["scoring"]["bands"].values()) == {0}
     assert out["scoring"]["best_round"] is None
@@ -334,3 +335,30 @@ def test_result_is_json_serialisable(tmp_path):
     rec, _ = seeded(tmp_path)
     for text in ("all", "session:1", "day:2000-01-01"):
         json.dumps(stats.compute(rec, text), allow_nan=False)
+
+
+def test_session_average_is_the_same_number_in_history_and_stats(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    sid = rec.start_session("w.pt", "tip")
+    empty = rec.start_session("w.pt", "tip")
+    segs = ["S13"] * 11 + ["S18"]  # 161 points in 12 darts
+    for i in range(4):
+        rid = rec.start_round(sid)
+        for s in segs[i * 3:i * 3 + 3]:
+            rec.add_scored_dart(rid, segment=s, tip=(1, 2), yolo_confidence=0.9,
+                                geo_confidence=1.0, geo_agrees=True)
+    got = rec.get_session(sid)
+    assert got["points"] == 161
+    assert got["three_dart_average"] == 40.2 == \
+        stats.compute(rec, f"session:{sid}")["scoring"]["three_dart_average"]
+    listed = {s["id"]: s for s in rec.list_sessions()}
+    assert listed[sid]["points"] == 161 and listed[sid]["three_dart_average"] == 40.2
+    assert rec.get_session(empty)["three_dart_average"] is None
+    assert listed[empty]["points"] == 0 and listed[empty]["three_dart_average"] is None
+    assert stats.compute(rec, f"session:{empty}")["scoring"]["three_dart_average"] is None
+
+
+def test_points_come_from_the_stored_score():
+    r = row(seg="S20")
+    r["score"] = 7
+    assert summarize([r], ALL)["scoring"]["points"] == 7

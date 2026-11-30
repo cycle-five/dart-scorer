@@ -10,7 +10,7 @@ import time
 from collections import Counter
 from datetime import date, datetime, timedelta
 
-from .record import NotFound, flag_for, segment_name, segment_score
+from .record import NotFound, flag_for, segment_name, three_dart_average
 
 MAX_POSITIONS = 3000
 MIN_DARTS_FOR_BEST_SESSION = 30
@@ -28,7 +28,7 @@ def parse_scope(text: str) -> dict:
     if text == "all":
         return {"kind": "all"}
     m = re.fullmatch(r"session:([0-9]+)", text)
-    if m and int(m.group(1)) > 0:
+    if m and len(m.group(1)) <= 18 and int(m.group(1)) > 0:
         return {"kind": "session", "id": int(m.group(1))}
     m = re.fullmatch(r"day:(\d{4}-\d{2}-\d{2})", text)
     if m:
@@ -75,10 +75,6 @@ def number_of(segment: str) -> int | None:
     return int(segment[1:])
 
 
-def _average(points: int, darts: int) -> float | None:
-    return round(points / darts * 3, 1) if darts else None
-
-
 def _is_live(r: dict) -> bool:
     return r["status"] != "deleted"
 
@@ -103,7 +99,7 @@ def _group_rounds(live: list[dict]) -> list[list[dict]]:
 
 def _round_info(group: list[dict]) -> dict:
     first = group[0]
-    return {"total": sum(segment_score(r["segment"]) for r in group),
+    return {"total": sum(r["score"] for r in group),
             "segments": [r["segment"] for r in group],
             "round_id": first["round_id"], "round_number": first["round_number"],
             "session_id": first["session_id"], "started_at": first["round_started_at"]}
@@ -213,7 +209,7 @@ def _sessions(live: list[dict]) -> list[dict]:
             "id": sid,
             "started_at": darts[0]["session_started_at"],
             "darts": n,
-            "three_dart_average": _average(sum(segment_score(d["segment"]) for d in darts), n),
+            "three_dart_average": three_dart_average(sum(d["score"] for d in darts), n),
             "triple_share": round(sum(ring_of(d["segment"]) == "triple" for d in darts) / n, 3),
             "miss_share": round(sum(d["segment"] == "MISS" for d in darts) / n, 3),
         })
@@ -236,9 +232,10 @@ def summarize(rows: list[dict], scope: dict) -> dict:
     groups = _group_rounds(live)
     full = [_round_info(g) for g in groups if len(g) == FULL_ROUND]
     overfull = [{"round_id": g[0]["round_id"], "round_number": g[0]["round_number"],
-                 "session_id": g[0]["session_id"], "darts": len(g)}
+                 "session_id": g[0]["session_id"],
+                 "session_started_at": g[0]["session_started_at"], "darts": len(g)}
                 for g in groups if len(g) > FULL_ROUND]
-    points = sum(segment_score(r["segment"]) for r in live)
+    points = sum(r["score"] for r in live)
     best_round = _best_round(full)
     ring_counts = Counter(ring_of(r["segment"]) for r in live)
     numbers = {str(n): 0 for n in range(1, 21)}
@@ -252,7 +249,7 @@ def summarize(rows: list[dict], scope: dict) -> dict:
         "volume": _volume(live),
         "scoring": {
             "points": points,
-            "three_dart_average": _average(points, len(live)),
+            "three_dart_average": three_dart_average(points, len(live)),
             "best_round": best_round,
             "bands": _bands(full),
         },

@@ -304,7 +304,7 @@ def test_stats_day_scope(server):
 
 @pytest.mark.parametrize("query", [
     "?scope=nope", "?scope=session:abc", "?scope=day:2026-13-40", "",
-    "?scope=all&scope=all", "?scope=", "?other=all",
+    "?scope=all&scope=all", "?scope=", "?other=all", "?scope=session:99999999999999999999",
 ])
 def test_stats_bad_scope_is_400(server, query):
     status, data = get(server.base + "/api/stats" + query)
