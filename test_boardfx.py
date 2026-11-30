@@ -109,10 +109,12 @@ def test_polygon_contains_its_bed_and_not_neighbours():
 def test_bull_polygons():
     fx, clock, _ = make()
     img = settled(fx, clock, [dart(1, "D_BULL", xy=(0, 0))])
-    assert lit(img, 0, 0) and not lit(img, 0, 10)
+    # the halo spills a few mm past the wires, so "outside" means much dimmer
+    assert lit(img, 0, 0) and val(img, 0, 10) < val(img, 0, 0) / 2
+    assert not lit(img, 0, 40)
     fx, clock, _ = make()
     img = settled(fx, clock, [dart(1, "S_BULL", xy=(0, 10))])
-    assert lit(img, 0, 10) and not lit(img, 0, 0)
+    assert lit(img, 0, 10) and val(img, 0, 0) < val(img, 0, 10) / 2
     assert cell_polygon_px(mapping(), "bull", None).dtype == np.int32
 
 
@@ -242,3 +244,50 @@ def test_draw_returns_same_array_object():
     fx.set_round([dart(1, "T20", xy=(0, -103))])
     img = frame()
     assert fx.draw(img) is img
+
+
+def test_miss_with_non_finite_tip_skips_label_but_stays_enabled():
+    for bad in (float("nan"), float("inf")):
+        fx, clock, lines = make()
+        fx.set_round([dart(1, "MISS", xy=(200, 0), tip=(bad, 40)), dart(2, "T20", xy=(0, -103))])
+        clock.t += 5.0
+        img = fx.draw(frame())
+        assert fx.enabled and lines == []
+        assert lit(img, 0, -103)
+
+
+def test_constructor_failure_prints_one_disabled_line():
+    lines = []
+    fx = BoardFX(object(), clock=FakeClock(), out=lines.append)  # as_mapping raises
+    assert fx.enabled is False
+    assert len(lines) == 1 and lines[0].startswith("board effects: disabled")
+    fx.set_round([dart(1, "T20", xy=(0, -103))])
+    assert not fx.draw(frame()).any()
+    assert len(lines) == 1
+
+
+def test_off_axis_wedge_lights_in_the_right_place_through_draw():
+    fx, clock, _ = make()
+    img = settled(fx, clock, [dart(1, "S6", xy=(135.0, 0.0))])  # S6 is at 3 o'clock
+    assert lit(img, 135, 0)
+    assert not lit(img, -135, 0) and not lit(img, 0, -135) and not lit(img, 0, 135)
+
+
+def test_inner_and_outer_single_light_different_regions_through_draw():
+    fx, clock, _ = make()
+    inner = settled(fx, clock, [dart(1, "S20", xy=(0.0, -60.0))])
+    fx, clock, _ = make()
+    outer = settled(fx, clock, [dart(1, "S20", xy=(0.0, -135.0))])
+    assert lit(inner, 0, -60) and not lit(inner, 0, -135)
+    assert lit(outer, 0, -135) and not lit(outer, 0, -60)
+
+
+def test_lights_are_cached_not_rebuilt_per_frame(monkeypatch):
+    fx, clock, _ = make()
+    fx.set_round([dart(1, "T20", xy=(0, -103))])
+    calls = []
+    real = cv2.GaussianBlur
+    monkeypatch.setattr(cv2, "GaussianBlur", lambda *a, **k: calls.append(1) or real(*a, **k))
+    for _ in range(10):
+        fx.draw(frame())
+    assert len(calls) == 1
