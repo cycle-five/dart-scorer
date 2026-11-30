@@ -195,3 +195,12 @@ def test_port_in_use(server):
 
 def test_binds_loopback_only(server):
     assert server.httpd.server_address[0] == "127.0.0.1"
+
+
+def test_page_is_self_contained(server):
+    status, body = get(server.base + "/")
+    assert status == 200
+    page = body.decode() if isinstance(body, bytes) else body
+    assert "/api/version" in page
+    for banned in ('src="http', 'href="http', "//cdn", "@import", "innerHTML"):
+        assert banned not in page, banned
