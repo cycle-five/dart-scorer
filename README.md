@@ -167,6 +167,8 @@ uv run python scorer.py --game 301 --conf 0.3
 
 Every scored dart is saved to a local record. `uv run scorer` serves a history page (default port 8766, `--no-web` to disable) where you can review, correct, delete and add darts; `uv run dartboard` serves the same page without the scorer. A Stats view (press `s`; `h` returns to History) shows averages, where darts land and scorer accuracy for this session, today or all time.
 
+The live window lights up the board cell each dart landed in and flashes the round's total when the third dart lands or the darts are pulled; `--no-fx` turns this off. `uv run python scripts/preview_fx.py --frame IMG --calibration NPZ --out DIR` renders it on a saved frame.
+
 ### Scoring display
 - Green: YOLO and geometry agree (high confidence)
 - Yellow: Geometry uncertain (near wire)
