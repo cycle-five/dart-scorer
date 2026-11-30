@@ -351,7 +351,7 @@ def _run(tracker, frames):
 
 def _tracker():
     from dartscorer.yolo_detector import DartTracker
-    return DartTracker(confirm_frames=4, confirm_radius=4, match_radius=12, duplicate_radius=3)
+    return DartTracker(confirm_frames=4, confirm_radius=4, match_radius=12)
 
 
 def test_dart_is_scored_once_after_holding_still():
@@ -381,11 +381,12 @@ def test_dart_landing_beside_a_scored_dart_is_still_counted():
     assert _run(t, [[a]] * 4 + [[a, b]] * 4) == [(1, (200, 200)), (2, (205, 201))]
 
 
-def test_one_dart_boxed_twice_is_one_dart():
+def test_two_darts_a_few_pixels_apart_are_both_counted():
+    # Nothing in the tracker merges close detections: if the detector reports
+    # two tips, they are two darts, however close.
     t = _tracker()
-    a, dup = _det(200, 200, 0.9), _det(201, 201, 0.4)
-    assert _run(t, [[a, dup]] * 8) == [(1, (200, 200))]
-    assert _run(t, [[a, dup]] * 8) == []
+    a, b = _det(200, 200, 0.9), _det(202, 201, 0.6)
+    assert _run(t, [[a, b]] * 8) == [(1, (200, 200)), (2, (202, 201))]
 
 
 def test_scored_dart_missed_for_a_frame_is_not_scored_again():

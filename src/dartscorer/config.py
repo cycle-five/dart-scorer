@@ -262,8 +262,11 @@ SCORER_CONFIRM_RADIUS_PX = 4.0
 # A dart already scored is assumed to be the detection within this distance
 # (pixels). Kept tight so a mis-scored dart cannot absorb a real one elsewhere.
 SCORER_MATCH_RADIUS_PX = 12.0
-# Two detections closer than this are one dart seen twice, not two darts.
-SCORER_DUPLICATE_RADIUS_PX = 3.0
+# Known limit: the detector itself cannot report two tips closer than about
+# 6 px (4 mm) — its overlap suppression (TIP_NMS_IOU) merges them — so a dart
+# landing on top of another is not seen as a second dart. Measured on 305
+# clicked darts: one pair that close. Telling such darts apart needs the
+# before/after frame difference, not a smaller radius.
 
 # BGR color for each dart ordinal (1st, 2nd, 3rd)
 DART_ORDINAL_COLORS = {

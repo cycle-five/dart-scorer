@@ -174,11 +174,10 @@ class DartTracker:
     """
 
     def __init__(self, confirm_frames=None, confirm_radius=None, match_radius=None,
-                 duplicate_radius=None, max_darts=3):
+                 max_darts=3):
         self.confirm_frames = confirm_frames or config.SCORER_CONFIRM_FRAMES
         self.confirm_radius = confirm_radius or config.SCORER_CONFIRM_RADIUS_PX
         self.match_radius = match_radius or config.SCORER_MATCH_RADIUS_PX
-        self.duplicate_radius = duplicate_radius or config.SCORER_DUPLICATE_RADIUS_PX
         self.max_darts = max_darts
         self.confirmed = {}    # ordinal (1..) -> detection dict
         self.candidates = []   # [{"tip": (x, y), "hits": int, "det": dict}]
@@ -211,17 +210,8 @@ class DartTracker:
             if best is not None:
                 free.remove(best)
 
-        # 2. Second sightings of one dart (the tip model can box a tip twice).
-        kept = []
-        for i in sorted(free, key=lambda j: -detections[j]["yolo_confidence"]):
-            tip = detections[i]["tip"]
-            if any(self._dist(tip, detections[k]["tip"]) < self.duplicate_radius for k in kept):
-                continue
-            if any(self._dist(tip, d["tip"]) < self.duplicate_radius for d in self.confirmed.values()):
-                continue
-            kept.append(i)
-
-        # 3. Advance candidates that are still there; drop the ones that are not.
+        # 2. Advance candidates that are still there; drop the ones that are not.
+        kept = free
         survivors = []
         for cand in self.candidates:
             best, best_d = None, self.confirm_radius
@@ -235,7 +225,7 @@ class DartTracker:
         survivors += [{"tip": detections[i]["tip"], "hits": 1, "det": detections[i]} for i in kept]
         self.candidates = survivors
 
-        # 4. Candidates that have held still long enough are new darts.
+        # 3. Candidates that have held still long enough are new darts.
         new = []
         for cand in sorted(self.candidates, key=lambda c: -c["hits"]):
             if cand["hits"] >= self.confirm_frames and self.count < self.max_darts:
