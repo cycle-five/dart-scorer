@@ -357,7 +357,8 @@ def _tracker():
 def test_dart_is_scored_once_after_holding_still():
     t = _tracker()
     assert _run(t, [[_det(100, 100)]] * 3) == []
-    assert _run(t, [[_det(101, 100)]] * 10) == [(1, (101, 100))]
+    # confirmed on the 4th frame; the tip is the average of the four sightings
+    assert _run(t, [[_det(101, 100)]] * 10) == [(1, (100, 100))]
 
 
 def test_flicker_is_never_scored_and_does_not_steal_the_real_dart():
@@ -402,3 +403,74 @@ def test_no_more_than_three_darts_and_reset_clears():
     assert len(_run(t, [four] * 6)) == 3 and t.count == 3
     t.reset()
     assert t.count == 0 and _run(t, [[_det(100, 100)]] * 4) == [(1, (100, 100))]
+
+
+# --- settled scoring and review keys ----------------------------------------
+
+def test_dart_is_scored_once_from_its_averaged_tip():
+    from dartscorer.yolo_detector import DartTracker
+    calls = []
+
+    def score_fn(tip):
+        calls.append(tip)
+        return {"segment": "T20" if tip[0] < 100.5 else "S20", "score": 60 if tip[0] < 100.5 else 20}
+
+    t = DartTracker(confirm_frames=4, confirm_radius=4, match_radius=12, score_fn=score_fn)
+    # the tip jitters across a wire at x=100.5: single frames disagree
+    xs = [100.0, 101.0, 100.0, 100.0, 101.0, 101.0, 101.0]
+    out = []
+    for x in xs:
+        out += t.update([{"tip": (int(round(x)), 50), "tip_f": (x, 50.0), "yolo_confidence": 0.9,
+                          "segment": "per-frame", "score": 0}])
+    assert len(out) == 1 and len(calls) == 1            # scored exactly once
+    assert calls[0] == pytest.approx((100.25, 50.0))    # from the mean of the first 4 frames
+    assert out[0]["segment"] == "T20" and out[0]["score"] == 60
+    assert t.confirmed[1]["segment"] == "T20"           # and it stays that way
+    for x in xs:
+        assert t.update([{"tip": (int(round(x)), 50), "tip_f": (x, 50.0), "yolo_confidence": 0.9}]) == []
+    assert t.confirmed[1]["segment"] == "T20" and len(calls) == 1
+
+
+def test_confirmed_for_finds_the_scored_dart_behind_a_detection():
+    t = _tracker()
+    _run(t, [[_det(200, 200)]] * 4)
+    assert t.confirmed_for(_det(203, 198))["ordinal"] == 1
+    assert t.confirmed_for(_det(300, 300)) is None
+
+
+def test_game_score_can_be_corrected_after_the_fact():
+    from dartscorer.scorer import GameTracker
+    g = GameTracker(101)
+    for p in (20, 60, 5):
+        g.add_score(p)
+    assert g.remaining == 16
+    assert g.replace(1, 20) == 56          # the T20 was really an S20
+    assert g.history == [20, 20, 5] and g.darts_thrown == 3
+    g.replace(0, 60)                       # 101-60-20-5
+    assert g.remaining == 16
+
+
+def test_typed_correction_rewrites_the_dart():
+    from dartscorer.scorer import apply_correction
+    det = {"segment": "S_BULL", "score": 25, "label": "x"}
+    assert apply_correction(det, "db") and (det["segment"], det["score"]) == ("D_BULL", 50)
+    assert apply_correction(det, "t20") and (det["segment"], det["score"]) == ("T20", 60)
+    assert apply_correction(det, "m") and (det["segment"], det["score"]) == ("MISS", 0)
+    assert not apply_correction(det, "t25") and det["segment"] == "MISS"   # invalid: unchanged
+
+
+def test_verdicts_are_logged_with_the_frame(tmp_path, monkeypatch):
+    import json
+    import numpy as np
+    from dartscorer import config, scorer
+    monkeypatch.setattr(config, "VERIFIED_LOG", tmp_path / "verified.jsonl")
+    monkeypatch.setattr(config, "VERIFIED_FRAMES_DIR", tmp_path / "verified")
+    frame = np.zeros((54, 64, 3), np.uint8)
+    det = {"tip": (10, 20), "tip_f": (10.4, 19.6), "segment": "S_BULL", "yolo_confidence": 0.89,
+           "confidence": 0.2, "ordinal": 3}
+    scorer.log_verdict(frame, det, "right", "S_BULL")
+    scorer.log_verdict(frame, det, "wrong", "D_BULL")
+    rows = [json.loads(l) for l in (tmp_path / "verified.jsonl").read_text().splitlines()]
+    assert [(r["scored_as"], r["verdict"], r["segment"]) for r in rows] == [
+        ("S_BULL", "right", "S_BULL"), ("S_BULL", "wrong", "D_BULL")]
+    assert rows[0]["tip_x"] == 10.4 and (tmp_path / "verified" / rows[0]["filename"]).exists()

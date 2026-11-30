@@ -87,6 +87,15 @@ class GameTracker:
         self.remaining = new_remaining
         return self.remaining, False
 
+    def replace(self, index, points):
+        """Change the score of an earlier dart and recompute what remains."""
+        self.history[index] = points
+        self.remaining = self.starting_score
+        for p in self.history:
+            if self.remaining - p >= 0:
+                self.remaining -= p
+        return self.remaining
+
     def is_finished(self):
         return self.remaining == 0
 
@@ -97,6 +106,49 @@ class GameTracker:
 
     def get_display_text(self):
         return f"Remaining: {self.remaining}  |  Darts: {self.darts_thrown}"
+
+
+def log_verdict(frame, det, verdict, final_segment):
+    """Record that a person confirmed or corrected a score, and keep the frame.
+
+    Returns the record written.
+    """
+    import json
+    config.VERIFIED_FRAMES_DIR.mkdir(parents=True, exist_ok=True)
+    stem = config.training_frame_stem(time.time() * 1000, False, frame.shape[1], frame.shape[0])
+    cv2.imwrite(str(config.VERIFIED_FRAMES_DIR / f"{stem}.png"), frame)
+    tip = det.get("tip_f", det["tip"])
+    record = {
+        "filename": f"{stem}.png",
+        "tip_x": round(float(tip[0]), 2), "tip_y": round(float(tip[1]), 2),
+        "scored_as": det["segment"],
+        "verdict": verdict,                # "right" or "wrong"
+        "segment": final_segment,          # what it really was
+        "yolo_confidence": round(float(det["yolo_confidence"]), 3),
+        "geo_confidence": round(float(det["confidence"]), 3),
+        "ordinal": det.get("ordinal"),
+        "timestamp": time.time(),
+    }
+    with open(config.VERIFIED_LOG, "a") as f:
+        f.write(json.dumps(record) + "\n")
+    return record
+
+
+def apply_correction(det, text):
+    """Rewrite a scored dart from typed shorthand (t20, d16, s5, sb, db, m).
+
+    Returns True if the text was a valid segment.
+    """
+    from dartscorer.classes_v2 import parse_class_name, segment_shorthand
+    seg = segment_shorthand(text)
+    if seg is None:
+        return False
+    if seg == "MISS":
+        det.update(segment="MISS", score=0, label="Miss → 0")
+    else:
+        info = parse_class_name(seg)
+        det.update(segment=info["segment"], score=info["score"], label=info["label"])
+    return True
 
 
 def main():
@@ -179,6 +231,8 @@ def main():
     state = State.WAITING
     last_score_label = None
     empty_frames = 0
+    review = None     # {"det": dart awaiting y/n, "index": its place in game.history, "status": str}
+    typing = None     # correction text being typed, or None
     REMOVAL_THRESHOLD = config.EMPTY_FRAME_REMOVAL_THRESHOLD
 
     window = "Dart Scorer v2"
@@ -188,6 +242,7 @@ def main():
     print("  q = quit")
     print("  r = reset game")
     print("  d = toggle debug")
+    print("  y = last dart was scored right   n = wrong (then type e.g. t20, d16, sb, m + ENTER)")
     print()
 
     try:
@@ -235,6 +290,10 @@ def main():
                           f"  (yolo={det['yolo_confidence']:.0%}"
                           f", geo={geo_conf:.0%}){conf_marker}")
 
+                    review = {"det": det, "index": game.darts_thrown if game else None,
+                              "status": ""}
+                    typing = None
+
                     if game:
                         remaining, bust = game.add_score(score)
                         if bust:
@@ -256,6 +315,7 @@ def main():
                     if empty_frames >= REMOVAL_THRESHOLD:
                         print("  (Darts removed — new round)\n")
                         detector.reset()
+                        review = typing = None
                         state = State.WAITING
                         last_score_label = None
                         empty_frames = 0
@@ -268,6 +328,7 @@ def main():
                     if empty_frames >= REMOVAL_THRESHOLD:
                         print("  (Darts removed — ready for next round)\n")
                         detector.reset()
+                        review = typing = None
                         state = State.WAITING
                         last_score_label = None
                         empty_frames = 0
@@ -281,6 +342,16 @@ def main():
             if last_score_label:
                 cv2.putText(display, last_score_label, (10, 40),
                            cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 255), 2)
+            if review is not None:
+                if typing is not None:
+                    hint, colour = f"really: {typing}_   ENTER=apply ESC=cancel", (255, 0, 255)
+                elif review["status"]:
+                    hint, colour = review["status"], (0, 255, 0)
+                else:
+                    hint, colour = "y = right   n = wrong", (200, 200, 200)
+                y_hint = 100 if game else 68
+                cv2.putText(display, hint, (10, y_hint),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.6, colour, 2)
 
             if game:
                 cv2.putText(display, game.get_display_text(), (10, 75),
@@ -306,7 +377,41 @@ def main():
             cv2.imshow(window, display)
 
             key = cv2.waitKey(1) & 0xFF
-            if key == ord('q'):
+            if typing is not None:
+                # Typing a correction: every key is text until ENTER or ESC.
+                if key == 13:
+                    det = review["det"]
+                    was = det["segment"]
+                    if apply_correction(det, typing):
+                        det["scored_as_before_correction"] = was
+                        log_verdict(frame, {**det, "segment": was}, "wrong", det["segment"])
+                        ordinal = det.get("ordinal", "?")
+                        last_score_label = f"dart {ordinal}: {det['label']} [fixed]".replace(" → ", " = ")
+                        review["status"] = f"corrected {was} to {det['segment']}"
+                        print(f"    corrected dart {ordinal}: {was} -> {det['segment']}")
+                        if game and review["index"] is not None:
+                            game.replace(review["index"], det["score"])
+                            print(f"    {game.get_display_text()}")
+                        typing = None
+                    else:
+                        print(f"    '{typing}' is not a segment (try t20, d16, s5, sb, db, m)")
+                        typing = ""
+                elif key == 27:
+                    typing = None
+                elif key == 8:
+                    typing = typing[:-1]
+                elif 32 < key < 127:
+                    typing += chr(key)
+                continue
+            if key == ord('y') and review is not None and not review["status"]:
+                det = review["det"]
+                log_verdict(frame, det, "right", det["segment"])
+                review["status"] = "confirmed"
+                last_score_label = f"dart {det.get('ordinal', '?')}: {det['label']} [ok]".replace(" → ", " = ")
+                print(f"    confirmed dart {det.get('ordinal', '?')}: {det['segment']}")
+            elif key == ord('n') and review is not None and not review["status"]:
+                typing = ""
+            elif key == ord('q'):
                 print("Quitting.")
                 break
             elif key == ord('r'):
@@ -317,6 +422,7 @@ def main():
                 detector.reset()
                 state = State.WAITING
                 last_score_label = None
+                review = typing = None
                 print("Round reset.\n")
             elif key == ord('d'):
                 args.debug = not args.debug

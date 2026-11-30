@@ -174,11 +174,15 @@ class DartTracker:
     """
 
     def __init__(self, confirm_frames=None, confirm_radius=None, match_radius=None,
-                 max_darts=3):
+                 max_darts=3, score_fn=None):
         self.confirm_frames = confirm_frames or config.SCORER_CONFIRM_FRAMES
         self.confirm_radius = confirm_radius or config.SCORER_CONFIRM_RADIUS_PX
         self.match_radius = match_radius or config.SCORER_MATCH_RADIUS_PX
         self.max_darts = max_darts
+        # score_fn((x, y)) -> dict of fields to overwrite on the detection.
+        # Used to score a dart ONCE, from its tip averaged over the frames it
+        # held still, instead of from whichever single frame confirmed it.
+        self.score_fn = score_fn
         self.confirmed = {}    # ordinal (1..) -> detection dict
         self.candidates = []   # [{"tip": (x, y), "hits": int, "det": dict}]
 
@@ -193,6 +197,19 @@ class DartTracker:
     @staticmethod
     def _dist(a, b):
         return math.hypot(a[0] - b[0], a[1] - b[1])
+
+    @staticmethod
+    def _exact_tip(det):
+        return det.get("tip_f", det["tip"])
+
+    def confirmed_for(self, det):
+        """The scored dart this detection belongs to, or None if it is new."""
+        best, best_d = None, self.match_radius
+        for dart in self.confirmed.values():
+            d = self._dist(dart["tip"], det["tip"])
+            if d <= best_d:
+                best, best_d = dart, d
+        return best
 
     def update(self, detections):
         """Feed one frame of detections; return darts that just became confirmed.
@@ -221,8 +238,10 @@ class DartTracker:
                     best, best_d = i, d
             if best is not None:
                 kept.remove(best)
-                survivors.append({"tip": cand["tip"], "hits": cand["hits"] + 1, "det": detections[best]})
-        survivors += [{"tip": detections[i]["tip"], "hits": 1, "det": detections[i]} for i in kept]
+                survivors.append({"tip": cand["tip"], "hits": cand["hits"] + 1, "det": detections[best],
+                                  "tips": cand["tips"] + [self._exact_tip(detections[best])]})
+        survivors += [{"tip": detections[i]["tip"], "hits": 1, "det": detections[i],
+                       "tips": [self._exact_tip(detections[i])]} for i in kept]
         self.candidates = survivors
 
         # 3. Candidates that have held still long enough are new darts.
@@ -230,6 +249,12 @@ class DartTracker:
         for cand in sorted(self.candidates, key=lambda c: -c["hits"]):
             if cand["hits"] >= self.confirm_frames and self.count < self.max_darts:
                 det = cand["det"]
+                xs, ys = zip(*cand["tips"])
+                mean_tip = (sum(xs) / len(xs), sum(ys) / len(ys))
+                det["tip_f"] = mean_tip
+                det["tip"] = (int(round(mean_tip[0])), int(round(mean_tip[1])))
+                if self.score_fn is not None:
+                    det.update(self.score_fn(mean_tip))
                 det["ordinal"] = self.count + 1
                 self.confirmed[det["ordinal"]] = det
                 new.append(det)
@@ -280,7 +305,7 @@ class YOLODartDetector:
                 pass
 
         # Tracks which detections are darts scored in the current round
-        self.tracker = DartTracker()
+        self.tracker = DartTracker(score_fn=self._score_settled if self.tip_model else None)
 
     def process_frame(self, frame):
         """Run YOLO inference + geometry classification on a frame.
@@ -324,6 +349,7 @@ class YOLODartDetector:
                     scored = score_tip((tx, ty), None)
                 detections.append({
                     "tip": tip,
+                    "tip_f": (tx, ty),
                     "bbox": (int(x1), int(y1), int(x2), int(y2)),
                     "yolo_confidence": yolo_conf,
                     "yolo_class": "dart",
@@ -396,6 +422,13 @@ class YOLODartDetector:
 
         return detections
 
+    def _score_settled(self, tip):
+        """Score a settled dart from its averaged tip (tip model only)."""
+        try:
+            return score_tip(tip, self.homography, self.crop_offset)
+        except Exception:
+            return score_tip(tip, None)
+
     def get_new_darts(self, detections):
         """Return darts that have just been confirmed (see DartTracker).
 
@@ -432,12 +465,21 @@ class YOLODartDetector:
         for det in detections:
             x1, y1, x2, y2 = det["bbox"]
             conf = det["yolo_confidence"]
-            geo_conf = det["confidence"]
-            segment = det["segment"]
-            geo_agrees = det.get("geo_agrees", True)
+            # A scored dart keeps the label it was scored with. Re-reading the
+            # segment every frame made the label flicker for darts on a wire.
+            scored = self.tracker.confirmed_for(det)
+            if scored is None and self.tip_model:
+                cv2.rectangle(out, (x1, y1), (x2, y2), (160, 160, 160), 1)
+                cv2.putText(out, "settling...", (x1, y1 - 8),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (160, 160, 160), 1)
+                continue
+            shown = scored or det
+            geo_conf = shown["confidence"]
+            segment = shown["segment"]
+            geo_agrees = shown.get("geo_agrees", True)
             label_text = f"{segment} ({conf:.0%})"
             if not geo_agrees:
-                geo_seg = det["classification"]["segment"] if det.get("classification") else "?"
+                geo_seg = shown["classification"]["segment"] if shown.get("classification") else "?"
                 label_text += f" [geo:{geo_seg}]"
 
             # Color: green if YOLO+geo agree, yellow if geo unsure, red if disagree
@@ -453,12 +495,12 @@ class YOLODartDetector:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
 
             # Tip marker
-            tx, ty = det["tip"]
+            tx, ty = shown["tip"]
             cv2.circle(out, (tx, ty), 4, color, -1)
 
             # Score text
-            if det["score"] > 0:
-                cv2.putText(out, str(det["score"]), (tx + 8, ty - 8),
+            if shown["score"] > 0:
+                cv2.putText(out, str(shown["score"]), (tx + 8, ty - 8),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
 
         # Draw confirmed darts
