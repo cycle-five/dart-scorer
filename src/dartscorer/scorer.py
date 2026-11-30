@@ -228,7 +228,8 @@ def main():
                     elif geo_conf < config.GEO_CONF_HIGH:
                         conf_marker = " [~]"
 
-                    last_score_label = f"dart {ordinal}: {label}{conf_marker}"
+                    # OpenCV's built-in font has no arrow glyph (it draws "???")
+                    last_score_label = f"dart {ordinal}: {label}{conf_marker}".replace(" → ", " = ")
 
                     print(f">>> DART {ordinal}: {label}"
                           f"  (yolo={det['yolo_confidence']:.0%}"

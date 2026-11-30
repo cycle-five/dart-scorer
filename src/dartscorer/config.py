@@ -253,6 +253,18 @@ TIP_NMS_IOU = 0.7
 # Number of consecutive empty frames before darts are considered removed
 EMPTY_FRAME_REMOVAL_THRESHOLD = 10
 
+# A detection is only scored once it has stayed put for this many consecutive
+# frames. A dart in flight, or its flights fluttering after impact, shows up
+# for a frame or two and must not be locked in as a score.
+SCORER_CONFIRM_FRAMES = 6
+# ...moving no more than this between those frames (pixels).
+SCORER_CONFIRM_RADIUS_PX = 4.0
+# A dart already scored is assumed to be the detection within this distance
+# (pixels). Kept tight so a mis-scored dart cannot absorb a real one elsewhere.
+SCORER_MATCH_RADIUS_PX = 12.0
+# Two detections closer than this are one dart seen twice, not two darts.
+SCORER_DUPLICATE_RADIUS_PX = 3.0
+
 # BGR color for each dart ordinal (1st, 2nd, 3rd)
 DART_ORDINAL_COLORS = {
     1: (0, 255, 0),  # green

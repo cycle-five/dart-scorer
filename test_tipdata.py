@@ -334,3 +334,70 @@ def test_camera_env_override_wins(tmp_path):
     from dartscorer import config
     root = _fake_sysfs(tmp_path, CAMS)
     assert config.resolve_camera_device("C950", root, env={config.CAMERA_DEVICE_ENV: "/dev/video7"}) == "/dev/video7"
+
+
+# --- dart tracker (live scoring) --------------------------------------------
+
+def _det(x, y, conf=0.9, seg="S20"):
+    return {"tip": (x, y), "yolo_confidence": conf, "segment": seg, "score": 20}
+
+
+def _run(tracker, frames):
+    out = []
+    for dets in frames:
+        out += [(d["ordinal"], d["tip"]) for d in tracker.update([dict(d) for d in dets])]
+    return out
+
+
+def _tracker():
+    from dartscorer.yolo_detector import DartTracker
+    return DartTracker(confirm_frames=4, confirm_radius=4, match_radius=12, duplicate_radius=3)
+
+
+def test_dart_is_scored_once_after_holding_still():
+    t = _tracker()
+    assert _run(t, [[_det(100, 100)]] * 3) == []
+    assert _run(t, [[_det(101, 100)]] * 10) == [(1, (101, 100))]
+
+
+def test_flicker_is_never_scored_and_does_not_steal_the_real_dart():
+    # What happened live: dart 1 is in, a one-frame detection appears on a
+    # flight while dart 2 is arriving, then darts 2 and 3 land for real.
+    t = _tracker()
+    d1, d2, d3, ghost = _det(300, 180), _det(370, 160), _det(320, 390), _det(400, 250)
+    frames = [[d1]] * 5 + [[d1, ghost]] * 2 + [[d1, d2]] * 5 + [[d1, d2, d3]] * 5
+    assert _run(t, frames) == [(1, (300, 180)), (2, (370, 160)), (3, (320, 390))]
+
+
+def test_interrupted_candidate_starts_over():
+    t = _tracker()
+    assert _run(t, [[_det(50, 50)]] * 3 + [[]] + [[_det(50, 50)]] * 3) == []
+    assert _run(t, [[_det(50, 50)]]) == [(1, (50, 50))]
+
+
+def test_dart_landing_beside_a_scored_dart_is_still_counted():
+    t = _tracker()
+    a, b = _det(200, 200), _det(205, 201)
+    assert _run(t, [[a]] * 4 + [[a, b]] * 4) == [(1, (200, 200)), (2, (205, 201))]
+
+
+def test_one_dart_boxed_twice_is_one_dart():
+    t = _tracker()
+    a, dup = _det(200, 200, 0.9), _det(201, 201, 0.4)
+    assert _run(t, [[a, dup]] * 8) == [(1, (200, 200))]
+    assert _run(t, [[a, dup]] * 8) == []
+
+
+def test_scored_dart_missed_for_a_frame_is_not_scored_again():
+    t = _tracker()
+    a = _det(200, 200)
+    assert len(_run(t, [[a]] * 4)) == 1
+    assert _run(t, [[]] * 2 + [[a]] * 8) == []
+
+
+def test_no_more_than_three_darts_and_reset_clears():
+    t = _tracker()
+    four = [_det(100, 100), _det(200, 100), _det(300, 100), _det(400, 100)]
+    assert len(_run(t, [four] * 6)) == 3 and t.count == 3
+    t.reset()
+    assert t.count == 0 and _run(t, [[_det(100, 100)]] * 4) == [(1, (100, 100))]

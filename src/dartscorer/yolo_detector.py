@@ -163,6 +163,90 @@ def _estimate_tip(bbox, board_center):
     return best_pt
 
 
+class DartTracker:
+    """Decides which detections are newly landed darts.
+
+    Detections arrive every frame. A new dart is reported once, after its
+    detection has held still for config.SCORER_CONFIRM_FRAMES frames; a
+    detection that flickers (a dart in flight, a flight end, a hand) never
+    is. Darts already scored are matched by position so they are not
+    reported again, even when another dart lands a few pixels away.
+    """
+
+    def __init__(self, confirm_frames=None, confirm_radius=None, match_radius=None,
+                 duplicate_radius=None, max_darts=3):
+        self.confirm_frames = confirm_frames or config.SCORER_CONFIRM_FRAMES
+        self.confirm_radius = confirm_radius or config.SCORER_CONFIRM_RADIUS_PX
+        self.match_radius = match_radius or config.SCORER_MATCH_RADIUS_PX
+        self.duplicate_radius = duplicate_radius or config.SCORER_DUPLICATE_RADIUS_PX
+        self.max_darts = max_darts
+        self.confirmed = {}    # ordinal (1..) -> detection dict
+        self.candidates = []   # [{"tip": (x, y), "hits": int, "det": dict}]
+
+    @property
+    def count(self):
+        return len(self.confirmed)
+
+    def reset(self):
+        self.confirmed = {}
+        self.candidates = []
+
+    @staticmethod
+    def _dist(a, b):
+        return math.hypot(a[0] - b[0], a[1] - b[1])
+
+    def update(self, detections):
+        """Feed one frame of detections; return darts that just became confirmed.
+
+        Returned dicts are the input detections with "ordinal" added.
+        """
+        # 1. Detections that are darts we already scored.
+        free = list(range(len(detections)))
+        for dart in self.confirmed.values():
+            best, best_d = None, self.match_radius
+            for i in free:
+                d = self._dist(dart["tip"], detections[i]["tip"])
+                if d <= best_d:
+                    best, best_d = i, d
+            if best is not None:
+                free.remove(best)
+
+        # 2. Second sightings of one dart (the tip model can box a tip twice).
+        kept = []
+        for i in sorted(free, key=lambda j: -detections[j]["yolo_confidence"]):
+            tip = detections[i]["tip"]
+            if any(self._dist(tip, detections[k]["tip"]) < self.duplicate_radius for k in kept):
+                continue
+            if any(self._dist(tip, d["tip"]) < self.duplicate_radius for d in self.confirmed.values()):
+                continue
+            kept.append(i)
+
+        # 3. Advance candidates that are still there; drop the ones that are not.
+        survivors = []
+        for cand in self.candidates:
+            best, best_d = None, self.confirm_radius
+            for i in kept:
+                d = self._dist(cand["tip"], detections[i]["tip"])
+                if d <= best_d:
+                    best, best_d = i, d
+            if best is not None:
+                kept.remove(best)
+                survivors.append({"tip": cand["tip"], "hits": cand["hits"] + 1, "det": detections[best]})
+        survivors += [{"tip": detections[i]["tip"], "hits": 1, "det": detections[i]} for i in kept]
+        self.candidates = survivors
+
+        # 4. Candidates that have held still long enough are new darts.
+        new = []
+        for cand in sorted(self.candidates, key=lambda c: -c["hits"]):
+            if cand["hits"] >= self.confirm_frames and self.count < self.max_darts:
+                det = cand["det"]
+                det["ordinal"] = self.count + 1
+                self.confirmed[det["ordinal"]] = det
+                new.append(det)
+        self.candidates = [c for c in self.candidates if "ordinal" not in c["det"]]
+        return new
+
+
 class YOLODartDetector:
     def __init__(self, weights=None, conf=config.YOLO_DEFAULT_CONF,
                  iou=config.YOLO_DEFAULT_IOU, device=None,
@@ -205,9 +289,8 @@ class YOLODartDetector:
             except Exception:
                 pass
 
-        # Track confirmed darts in current round
-        self.confirmed_darts = {}  # ordinal (1-3) -> detection dict
-        self.round_dart_count = 0
+        # Tracks which detections are darts scored in the current round
+        self.tracker = DartTracker()
 
     def process_frame(self, frame):
         """Run YOLO inference + geometry classification on a frame.
@@ -324,64 +407,27 @@ class YOLODartDetector:
         return detections
 
     def get_new_darts(self, detections):
-        """Filter detections to find newly thrown darts.
+        """Return darts that have just been confirmed (see DartTracker).
 
-        Uses detection count: if YOLO sees more darts than we've confirmed,
-        the extras are new. This works even when darts are in a tight cluster
-        (a few pixels apart) where proximity matching would fail.
-
-        To identify WHICH detections are new, we match confirmed darts to
-        their nearest detection and return the unmatched ones.
-
-        Args:
-            detections: List from process_frame().
-
-        Returns:
-            List of new detection dicts (subset of input).
+        Each returned detection already carries its "ordinal".
         """
-        if len(detections) <= self.round_dart_count:
-            return []  # no new darts (same or fewer than confirmed)
-
-        if self.round_dart_count == 0:
-            # No confirmed darts yet — all detections are new
-            return list(detections)
-
-        # Match each confirmed dart to its nearest detection (greedy)
-        import math
-        matched_indices = set()
-        for confirmed in self.confirmed_darts.values():
-            cx, cy = confirmed["tip"]
-            best_idx = None
-            best_dist = float('inf')
-            for i, det in enumerate(detections):
-                if i in matched_indices:
-                    continue
-                tx, ty = det["tip"]
-                d = math.sqrt((tx - cx) ** 2 + (ty - cy) ** 2)
-                if d < best_dist:
-                    best_dist = d
-                    best_idx = i
-            if best_idx is not None:
-                matched_indices.add(best_idx)
-
-        # Unmatched detections are new darts
-        return [det for i, det in enumerate(detections)
-                if i not in matched_indices]
+        return self.tracker.update(detections)
 
     def confirm_dart(self, detection):
-        """Mark a detection as a confirmed dart in this round.
+        """Kept for callers of the old API: get_new_darts now confirms."""
+        return detection
 
-        Assigns the next ordinal (1, 2, or 3).
-        """
-        ordinal = self.round_dart_count + 1
-        detection["ordinal"] = ordinal
-        self.confirmed_darts[ordinal] = detection
-        self.round_dart_count = ordinal
+    @property
+    def confirmed_darts(self):
+        return self.tracker.confirmed
+
+    @property
+    def round_dart_count(self):
+        return self.tracker.count
 
     def reset(self):
         """Reset for a new round (darts pulled from board)."""
-        self.confirmed_darts = {}
-        self.round_dart_count = 0
+        self.tracker.reset()
 
     def get_debug_frame(self, frame, detections):
         """Annotate frame with detection boxes, tips, and classifications."""
