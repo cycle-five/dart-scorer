@@ -363,10 +363,12 @@ def main():
                     fx_dirty = False
 
             # --- Draw HUD ---
-            if args.debug:
-                display = detector.get_debug_frame(display, detections)
+            # Effects first: the debug frame is a copy drawn on top, so tip dots,
+            # ordinal rings and HUD text are never washed out by a lit cell or flash.
             if fx is not None:
                 fx.draw(display)
+            if args.debug:
+                display = detector.get_debug_frame(display, detections)
 
             if last_score_label:
                 cv2.putText(display, last_score_label, (10, 40),
@@ -452,7 +454,7 @@ def main():
                     print(f"Remaining: {game.remaining}\n")
                 detector.reset()
                 if fx is not None:
-                    fx.round_ended()
+                    fx.round_ended(flash=False)  # a reset clears the lights, no flash
                 recorder.round_over()
                 state = State.WAITING
                 last_score_label = None

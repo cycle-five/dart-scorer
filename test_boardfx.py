@@ -506,3 +506,74 @@ def test_text_is_rendered_once_per_flash(monkeypatch):
         clock.t = t0 + 0.05 + i * 0.05
         fx.draw(frame())
     assert len(calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# Final-review fixes
+# ---------------------------------------------------------------------------
+
+def test_font_is_resolved_at_construction_not_on_the_first_flash(monkeypatch):
+    fx, clock, lines = make()
+
+    def boom():
+        raise AssertionError("find_font_path ran after construction")
+
+    monkeypatch.setattr(boardfx, "find_font_path", boom)
+    fx.set_round(three())
+    clock.t += 1.0
+    img = fx.draw(frame())
+    assert box(img).sum() > 0
+    assert fx.enabled and lines == []
+
+
+def test_deleting_down_from_three_darts_stops_the_old_flash():
+    fx, clock, _ = make()
+    fx.set_round(three())
+    assert fx.flash["text"] == "85"
+    clock.t += 0.5
+    fx.set_round(three()[:2])
+    assert fx.flash is None
+
+
+def test_short_round_after_a_deletion_flashes_its_real_total_small(monkeypatch):
+    heights = []
+    real = boardfx.render_text
+
+    def spy(text, height_px, *a, **k):
+        heights.append((text, height_px))
+        return real(text, height_px, *a, **k)
+
+    monkeypatch.setattr(boardfx, "render_text", spy)
+    fx, clock, _ = make()
+    fx.set_round(three())
+    fx.set_round(three()[:2])
+    fx.round_ended()
+    assert fx.flash["text"] == "80"
+    clock.t += 1.0
+    fx.draw(frame())
+    frac = config.FX_TIERS["good"][0]
+    assert heights[-1] == ("80", int(round(0.7 * frac * 340)))
+
+
+def test_new_third_dart_after_a_deletion_flashes_the_new_total():
+    fx, clock, _ = make()
+    fx.set_round(three())
+    fx.set_round(three()[:2])
+    clock.t += 1.0
+    new = three()[:2] + [dart(4, "S20", xy=(0, -135), score=20)]
+    fx.set_round(new)
+    assert fx.flash["text"] == "100" and fx.flash["started"] == clock.t
+
+
+def test_round_ended_without_flash_clears_lights_and_starts_none():
+    fx, clock, _ = make()
+    fx.set_round(three()[:2])
+    fx.round_ended(flash=False)
+    assert fx.flash is None
+    clock.t += 1.0
+    assert not lit(fx.draw(frame()), 0, -103)
+    new = three(ids=(11, 12, 13))
+    fx.set_round(new)
+    assert fx.flash["text"] == "85"
+    fx.round_ended(flash=False)  # a running flash keeps running
+    assert fx.flash is not None

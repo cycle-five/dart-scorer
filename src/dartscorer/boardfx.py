@@ -225,7 +225,6 @@ class BoardFX:
         self._flash_scale = 1.0
         self._texts = {}
         self._font = None
-        self._font_found = False
         self._ids = set()
         self._total = None
         if mapping is None:
@@ -236,6 +235,7 @@ class BoardFX:
             else:
                 self._mapping = as_mapping(mapping)
             self.enabled = True
+            self._font = find_font_path()  # once, here: no subprocess on the camera thread
         except Exception as e:  # noqa: BLE001 - must never raise into the caller
             self._disable(e)
 
@@ -261,6 +261,11 @@ class BoardFX:
             self._darts = live
             if ids:
                 self._ids = ids
+            if len(live) < 3 and self._total is not None:
+                # A deletion took a full round below three darts: the old total is stale.
+                if self.flash is not None and self.flash.get("total") == self._total:
+                    self.flash = None
+                self._total = None
             if len(live) >= 3:
                 total = self._total_of(live)
                 if total != self._total:
@@ -275,15 +280,17 @@ class BoardFX:
 
     def _start_flash(self, total, scale, now):
         tier = tier_for(total)
-        self.flash = {"text": f"{total}!" if tier == "max" else str(total), "tier": tier, "started": now}
+        self.flash = {"text": f"{total}!" if tier == "max" else str(total), "tier": tier,
+                      "started": now, "total": total}
         self._flash_scale = scale
 
-    def round_ended(self):
-        """The darts were pulled: flash a short round's total, clear the lights."""
+    def round_ended(self, flash=True):
+        """The darts were pulled: flash a short round's total (unless
+        ``flash`` is False, as for a reset) and clear the lights."""
         if not self.enabled:
             return
         try:
-            if 1 <= len(self._darts) < 3 and self._total is None:
+            if flash and 1 <= len(self._darts) < 3 and self._total is None:
                 self._start_flash(self._total_of(self._darts), 0.7, self._clock())
             self._darts = []
             self._first_seen = {}
@@ -413,8 +420,6 @@ class BoardFX:
         key = (text, height_px, fill)
         img = self._texts.get(key)
         if img is None:
-            if not self._font_found:
-                self._font, self._font_found = find_font_path(), True
             img = render_text(text, height_px, fill, self._font)
             if len(self._texts) > 16:
                 self._texts.clear()
