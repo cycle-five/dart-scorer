@@ -383,11 +383,10 @@ SUPPORTED_GAMES = [301, 501]
 # offline review and model training
 LOG_FILE = PROJECT_ROOT / "data" / "detections.csv"
 
-# Scores you confirmed (y) or corrected (n) in the scorer, one JSON line each,
-# with the frame saved alongside. This is the only ground truth that does not
-# come from the calibration itself.
-VERIFIED_LOG = PROJECT_ROOT / "data" / "verified.jsonl"
-VERIFIED_FRAMES_DIR = PROJECT_ROOT / "data" / "verified"
+# Dart record (SQLite) and the page that edits it
+RECORD_DB_PATH = PROJECT_ROOT / "data" / "dartscorer.db"
+RECORD_FRAMES_DIR = PROJECT_ROOT / "data" / "frames"
+WEB_PORT = 8766
 
 # ---------------------------------------------------------------------------
 # Debug

@@ -1,0 +1,204 @@
+"""Tests for the scorer's write-only view of the record."""
+
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import numpy as np  # noqa: E402
+
+from dartscorer import config  # noqa: E402
+from dartscorer.record import Record  # noqa: E402
+from dartscorer.recorder import SessionRecorder  # noqa: E402
+
+FRAME = np.zeros((40, 60, 3), np.uint8)
+
+
+def det(seg="S9", tip=(100.4, 50.6), yolo=0.9, geo=1.0):
+    return {"segment": seg, "tip": (int(tip[0]), int(tip[1])), "tip_f": tip,
+            "yolo_confidence": yolo, "confidence": geo}
+
+
+def make(tmp_path, **kw):
+    out = []
+    rec = SessionRecorder(tmp_path / "r.db", tmp_path / "frames", out=out.append, **kw)
+    return rec, out
+
+
+def peek(tmp_path):
+    return Record(tmp_path / "r.db")
+
+
+def test_start_closes_stale_session_and_opens_new(tmp_path):
+    r = Record(tmp_path / "r.db")
+    old = r.start_session("old.pt", "tip")
+    r.close()
+    rec, out = make(tmp_path)
+    sid = rec.start("w.pt", "tip")
+    assert sid is not None and sid != old and rec.session_id == sid
+    p = peek(tmp_path)
+    sessions = {s["id"]: s for s in p.list_sessions()}
+    p.close()
+    assert sessions[old]["ended_at"] is not None
+    assert sessions[sid]["ended_at"] is None
+    assert out == []
+
+
+def test_three_darts_make_one_round_then_round_over_starts_another(tmp_path):
+    rec, _ = make(tmp_path)
+    sid = rec.start("w.pt", "tip")
+    for _ in range(3):
+        assert rec.dart_scored(det(), FRAME) is not None
+    rec.round_over()
+    rec.round_over()          # no darts since: must not create an empty round
+    assert rec.dart_scored(det("S5"), FRAME) is not None
+    p = peek(tmp_path)
+    s = p.get_session(sid)
+    p.close()
+    assert [r["number"] for r in s["rounds"]] == [2, 1]
+    assert sorted(len(r["darts"]) for r in s["rounds"]) == [1, 3]
+
+
+def test_dart_fields_and_frame_saved(tmp_path):
+    rec, _ = make(tmp_path)
+    sid = rec.start("w.pt", "tip")
+    did = rec.dart_scored({**det(), "geo_agrees": False}, FRAME)
+    p = peek(tmp_path)
+    d = p.get_dart(did)
+    p.close()
+    assert d["tip_x"] == 100.4 and d["tip_y"] == 50.6
+    assert d["model_segment"] == "S9" and d["geo_agrees"] in (0, False)
+    assert d["frame_path"].startswith("frames/") and "\\" not in d["frame_path"]
+    assert (tmp_path / d["frame_path"]).is_file()
+    assert (tmp_path / "frames" / str(sid)).is_dir()
+
+
+def test_tip_used_when_no_tip_f(tmp_path):
+    rec, _ = make(tmp_path)
+    rec.start("w.pt", "tip")
+    d = det()
+    del d["tip_f"]
+    did = rec.dart_scored(d, None)
+    p = peek(tmp_path)
+    got = p.get_dart(did)
+    p.close()
+    assert got["tip_x"] == 100 and got["frame_path"] is None
+
+
+def test_frame_none_or_unwritable_still_records_dart(tmp_path):
+    (tmp_path / "afile").write_text("x")
+    rec, out = make(tmp_path)
+    rec._frames_dir = tmp_path / "afile"
+    rec.start("w.pt", "tip")
+    did = rec.dart_scored(det(), FRAME)
+    assert did is not None
+    p = peek(tmp_path)
+    assert p.get_dart(did)["frame_path"] is None
+    p.close()
+    assert rec.dart_scored(det(), None) is not None
+    assert rec.dart_scored(det(), FRAME) is not None     # still enabled
+    assert out == []
+
+
+def test_confirm_last_and_correct_last(tmp_path):
+    rec, _ = make(tmp_path)
+    rec.start("w.pt", "tip")
+    did = rec.dart_scored(det(), FRAME)
+    assert rec.confirm_last() is True
+    p = peek(tmp_path)
+    assert p.get_dart(did)["status"] == "confirmed"
+    assert rec.correct_last("s12") is True
+    d = p.get_dart(did)
+    p.close()
+    assert d["status"] == "corrected" and d["segment"] == "S12" and d["model_segment"] == "S9"
+
+
+def test_refusal_prints_one_line_and_keeps_working(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    rec.dart_scored(det(), FRAME)
+    assert rec.correct_last("zz") is False
+    assert len(out) == 1 and out[0].startswith("record: ")
+    assert rec.dart_scored(det("S5"), FRAME) is not None
+    assert len(out) == 1
+
+
+def test_confirm_last_refused_after_page_corrected_it(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    did = rec.dart_scored(det(), FRAME)
+    other = peek(tmp_path)
+    other.correct(did, "t20")
+    other.close()
+    assert rec.confirm_last() is False
+    assert len(out) == 1 and out[0].startswith("record: ")
+
+
+def test_last_dart_survives_round_over(tmp_path):
+    rec, _ = make(tmp_path)
+    rec.start("w.pt", "tip")
+    did = rec.dart_scored(det(), FRAME)
+    rec.round_over()
+    assert rec.last_dart_id == did
+    assert rec.confirm_last() is True
+
+
+def test_nothing_to_confirm_is_silent(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    assert rec.confirm_last() is False and rec.correct_last("t20") is False
+    assert out == []
+
+
+def test_database_failure_disables_quietly(tmp_path):
+    (tmp_path / "blocker").write_text("x")
+    out = []
+    rec = SessionRecorder(tmp_path / "blocker" / "r.db", tmp_path / "frames", out=out.append)
+    assert rec.start("w.pt", "tip") is None
+    assert len(out) == 1 and out[0].startswith("record: disabled (")
+    assert out[0].endswith(") — scoring continues")
+    assert rec.dart_scored(det(), FRAME) is None
+    assert rec.confirm_last() is False
+    rec.round_over()
+    rec.end()
+    assert len(out) == 1
+
+
+def test_end_sets_ended_at_and_is_idempotent(tmp_path):
+    rec, out = make(tmp_path)
+    sid = rec.start("w.pt", "tip")
+    rec.end()
+    rec.end()
+    p = peek(tmp_path)
+    ended = [s for s in p.list_sessions() if s["id"] == sid][0]["ended_at"]
+    p.close()
+    assert ended is not None and out == []
+
+
+def test_scorer_no_longer_has_log_verdict():
+    from dartscorer import scorer
+    assert not hasattr(scorer, "log_verdict")
+    assert not hasattr(config, "VERIFIED_LOG")
+    assert not hasattr(config, "VERIFIED_FRAMES_DIR")
+
+
+def test_unscoreable_dart_is_refused_without_side_effects(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    assert rec.dart_scored(det("unknown"), FRAME) is None
+    assert len(out) == 1 and out[0].startswith("record: ")
+    assert rec.last_dart_id is None
+    db = peek(tmp_path)
+    assert db.get_session(rec.session_id)["rounds"] == []
+    assert rec.dart_scored(det("S9"), FRAME) is not None
+    assert len(out) == 1
+    session = peek(tmp_path).get_session(rec.session_id)
+    assert [r["number"] for r in session["rounds"]] == [1]
+
+
+def test_confirm_after_refused_dart_does_not_touch_previous_dart(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    first = rec.dart_scored(det("S9"), FRAME)
+    rec.dart_scored(det("unknown"), FRAME)
+    assert rec.confirm_last() is False
+    assert peek(tmp_path).get_dart(first)["status"] == "unreviewed"

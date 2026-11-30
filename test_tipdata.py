@@ -457,20 +457,3 @@ def test_typed_correction_rewrites_the_dart():
     assert apply_correction(det, "t20") and (det["segment"], det["score"]) == ("T20", 60)
     assert apply_correction(det, "m") and (det["segment"], det["score"]) == ("MISS", 0)
     assert not apply_correction(det, "t25") and det["segment"] == "MISS"   # invalid: unchanged
-
-
-def test_verdicts_are_logged_with_the_frame(tmp_path, monkeypatch):
-    import json
-    import numpy as np
-    from dartscorer import config, scorer
-    monkeypatch.setattr(config, "VERIFIED_LOG", tmp_path / "verified.jsonl")
-    monkeypatch.setattr(config, "VERIFIED_FRAMES_DIR", tmp_path / "verified")
-    frame = np.zeros((54, 64, 3), np.uint8)
-    det = {"tip": (10, 20), "tip_f": (10.4, 19.6), "segment": "S_BULL", "yolo_confidence": 0.89,
-           "confidence": 0.2, "ordinal": 3}
-    scorer.log_verdict(frame, det, "right", "S_BULL")
-    scorer.log_verdict(frame, det, "wrong", "D_BULL")
-    rows = [json.loads(l) for l in (tmp_path / "verified.jsonl").read_text().splitlines()]
-    assert [(r["scored_as"], r["verdict"], r["segment"]) for r in rows] == [
-        ("S_BULL", "right", "S_BULL"), ("S_BULL", "wrong", "D_BULL")]
-    assert rows[0]["tip_x"] == 10.4 and (tmp_path / "verified" / rows[0]["filename"]).exists()

@@ -18,7 +18,6 @@ import argparse
 import csv
 import os
 import sys
-import time
 from datetime import datetime
 from enum import Enum, auto
 
@@ -27,6 +26,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 import cv2
 import numpy as np
 from dartscorer import config
+from dartscorer.recorder import SessionRecorder
 from dartscorer.yolo_detector import YOLODartDetector
 
 
@@ -108,32 +108,6 @@ class GameTracker:
         return f"Remaining: {self.remaining}  |  Darts: {self.darts_thrown}"
 
 
-def log_verdict(frame, det, verdict, final_segment):
-    """Record that a person confirmed or corrected a score, and keep the frame.
-
-    Returns the record written.
-    """
-    import json
-    config.VERIFIED_FRAMES_DIR.mkdir(parents=True, exist_ok=True)
-    stem = config.training_frame_stem(time.time() * 1000, False, frame.shape[1], frame.shape[0])
-    cv2.imwrite(str(config.VERIFIED_FRAMES_DIR / f"{stem}.png"), frame)
-    tip = det.get("tip_f", det["tip"])
-    record = {
-        "filename": f"{stem}.png",
-        "tip_x": round(float(tip[0]), 2), "tip_y": round(float(tip[1]), 2),
-        "scored_as": det["segment"],
-        "verdict": verdict,                # "right" or "wrong"
-        "segment": final_segment,          # what it really was
-        "yolo_confidence": round(float(det["yolo_confidence"]), 3),
-        "geo_confidence": round(float(det["confidence"]), 3),
-        "ordinal": det.get("ordinal"),
-        "timestamp": time.time(),
-    }
-    with open(config.VERIFIED_LOG, "a") as f:
-        f.write(json.dumps(record) + "\n")
-    return record
-
-
 def apply_correction(det, text):
     """Rewrite a scored dart from typed shorthand (t20, d16, s5, sb, db, m).
 
@@ -163,6 +137,12 @@ def main():
                        help="Path to YOLO weights file")
     parser.add_argument("--no-undistort", action="store_true",
                        help="Skip lens undistortion")
+    parser.add_argument("--no-web", action="store_true",
+                       help="Do not serve the history page (the record is still written)")
+    parser.add_argument("--no-browser", action="store_true",
+                       help="Serve the history page but do not open a browser tab")
+    parser.add_argument("--port", type=int, default=config.WEB_PORT,
+                       help=f"Port for the history page (default: {config.WEB_PORT})")
     args = parser.parse_args()
 
     # --- Load homography ---
@@ -210,6 +190,8 @@ def main():
         print("ERROR: the tip model needs a board homography to score.")
         sys.exit(1)
 
+    recorder = SessionRecorder()
+
     # --- Optional lens undistortion ---
     lens_params = None
     if not args.no_undistort and config.LENS_PARAMS_PATH.exists():
@@ -244,6 +226,26 @@ def main():
     print("  d = toggle debug")
     print("  y = last dart was scored right   n = wrong (then type e.g. t20, d16, sb, m + ENTER)")
     print()
+
+    # --- The record: every scored dart is written to it ---
+    # Started only now that the camera is open: open_camera() exits the
+    # process on failure, which must not leave an open session behind.
+    recorder.start(str(detector.weights), "tip" if detector.tip_model else "segment")
+    if not args.no_web:
+        try:
+            import webbrowser
+            from dartscorer import webapp
+            server = webapp.start_in_thread(args.port)
+            port = args.port if server is None else server.server_address[1]
+            url = webapp.page_url(port)
+            if server is not None:
+                print(f"History: {url}")
+            else:
+                print(f"History: {url} (not started here — port {port} in use?)")
+            if not args.no_browser:
+                webbrowser.open(url)
+        except Exception as e:
+            print(f"History page not started: {e}")
 
     try:
         while True:
@@ -304,6 +306,7 @@ def main():
                             print(f"\n*** GAME OVER! {game_mode} in "
                                   f"{game.darts_thrown} darts! ***\n")
 
+                    recorder.dart_scored(det, frame)
                     log_detection(det, game_mode,
                                  game.remaining if game else None)
 
@@ -315,6 +318,7 @@ def main():
                     if empty_frames >= REMOVAL_THRESHOLD:
                         print("  (Darts removed — new round)\n")
                         detector.reset()
+                        recorder.round_over()
                         review = typing = None
                         state = State.WAITING
                         last_score_label = None
@@ -328,6 +332,7 @@ def main():
                     if empty_frames >= REMOVAL_THRESHOLD:
                         print("  (Darts removed — ready for next round)\n")
                         detector.reset()
+                        recorder.round_over()
                         review = typing = None
                         state = State.WAITING
                         last_score_label = None
@@ -384,7 +389,7 @@ def main():
                     was = det["segment"]
                     if apply_correction(det, typing):
                         det["scored_as_before_correction"] = was
-                        log_verdict(frame, {**det, "segment": was}, "wrong", det["segment"])
+                        recorder.correct_last(typing)
                         ordinal = det.get("ordinal", "?")
                         last_score_label = f"dart {ordinal}: {det['label']} [fixed]".replace(" → ", " = ")
                         review["status"] = f"corrected {was} to {det['segment']}"
@@ -405,7 +410,7 @@ def main():
                 continue
             if key == ord('y') and review is not None and not review["status"]:
                 det = review["det"]
-                log_verdict(frame, det, "right", det["segment"])
+                recorder.confirm_last()
                 review["status"] = "confirmed"
                 last_score_label = f"dart {det.get('ordinal', '?')}: {det['label']} [ok]".replace(" → ", " = ")
                 print(f"    confirmed dart {det.get('ordinal', '?')}: {det['segment']}")
@@ -420,6 +425,7 @@ def main():
                     print(f"\n=== Game Reset — {game_mode} ===")
                     print(f"Remaining: {game.remaining}\n")
                 detector.reset()
+                recorder.round_over()
                 state = State.WAITING
                 last_score_label = None
                 review = typing = None
@@ -431,6 +437,7 @@ def main():
     except KeyboardInterrupt:
         print("\nInterrupted — exiting.")
     finally:
+        recorder.end()
         cap.release()
         cv2.destroyAllWindows()
 
