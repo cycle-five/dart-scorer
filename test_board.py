@@ -8,9 +8,9 @@ Run: uv run python -m pytest test_board.py -v
 import math
 import pytest
 import numpy as np
-import config
-from board import pixel_to_polar, get_sector, get_ring, score_dart, apply_homography
-from classes import segment_shorthand, parse_class_name, make_class_name, CLASS_TO_ID
+from dartscorer import config
+from dartscorer.board import pixel_to_polar, get_sector, get_ring, score_dart, apply_homography
+from dartscorer.classes_v2 import segment_shorthand, parse_class_name, make_class_name, CLASS_TO_ID, NUM_CLASSES
 
 
 # ---------------------------------------------------------------------------
@@ -228,30 +228,39 @@ class TestClasses:
         assert segment_shorthand("s21") is None
 
     def test_parse_class_name(self):
-        info = parse_class_name("d1_T20")
-        assert info["ordinal"] == 1
+        info = parse_class_name("T20")
         assert info["sector"] == 20
         assert info["ring"] == "triple"
         assert info["score"] == 60
 
     def test_parse_bull(self):
-        info = parse_class_name("d2_D_BULL")
-        assert info["ordinal"] == 2
+        info = parse_class_name("D_BULL")
         assert info["score"] == 50
         assert info["ring"] == "D-BULL"
 
+    def test_parse_miss(self):
+        info = parse_class_name("MISS")
+        assert info["score"] == 0
+        assert info["ring"] == "miss"
+
     def test_make_class_name(self):
-        assert make_class_name(1, "T20") == "d1_T20"
-        assert make_class_name(3, "S_BULL") == "d3_S_BULL"
+        assert make_class_name("T20") == "T20"
+        assert make_class_name("S_BULL") == "S_BULL"
 
     def test_all_classes_in_lookup(self):
-        for d in range(1, 4):
-            for s in range(1, 21):
-                for r in ("S", "D", "T"):
-                    name = make_class_name(d, f"{r}{s}")
-                    assert name in CLASS_TO_ID, f"{name} not in CLASS_TO_ID"
-            assert make_class_name(d, "S_BULL") in CLASS_TO_ID
-            assert make_class_name(d, "D_BULL") in CLASS_TO_ID
+        for s in range(1, 21):
+            for r in ("S", "D", "T"):
+                name = f"{r}{s}"
+                assert name in CLASS_TO_ID, f"{name} not in CLASS_TO_ID"
+        assert "S_BULL" in CLASS_TO_ID
+        assert "D_BULL" in CLASS_TO_ID
+
+    def test_miss_not_in_yolo_classes(self):
+        """MISS is handled by geometry, not YOLO — should not be a class."""
+        assert "MISS" not in CLASS_TO_ID
 
     def test_total_classes(self):
-        assert len(CLASS_TO_ID) == 186
+        assert len(CLASS_TO_ID) == 62
+        assert NUM_CLASSES == 62
+
+

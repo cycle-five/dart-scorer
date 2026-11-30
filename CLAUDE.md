@@ -1,45 +1,104 @@
 # Dartscorer — AI Context
 
 ## What this is
-A personal dart scoring system. A webcam watches a dartboard, a YOLO model detects where darts land (189 classes = 3 ordinals × 63 board segments including MISS), and scores the game.
 
-## Current state (March 2026)
+A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds each dart tip, and the board homography turns the tip into a score. An older 62-class model that predicts the segment directly is kept as a fallback.
+
+## Current state (April 2026)
+
 - **All tooling is built** — calibration, data collection, training, inference, scoring
 - **Data collection is in progress** — the user is actively collecting YOLO training data
-- **No trained YOLO model yet** — need ~100+ labeled frames before first training run
+- **YOLO model training in progress** — need ~50+ labeled frames for *each class* (the rarer ones around still around 20.)
 - **Audio dart classifier is trained** (100% F1 on 145 samples) but video trigger is preferred
-- **Board homography works** — rotation bug fixed, calibrated in cropped space, good segment guesses
+- **Board homography works** — rotation bug fixed, calibrated in cropped space, good segment guesses.
 - **Collection UI is streamlined** — throw 3, click 3 tips, pull darts, repeat
 
+## Two models (November 2026)
+
+- **Tip model** (preferred): 1 class, "dart". Trained on small boxes centred on the exact tip clicks in `data/v3/annotations.jsonl`; geometry does the scoring. Dataset in `data/tip/`, weights in `runs/tip/darttip/`. Survives camera moves — only the homography needs recalibrating.
+- **Segment model** (fallback): 62 classes. Measured on frames from after its training and a moved camera it scored ~73% end to end, because it learns "this spot = D16" for one camera position.
+- Weights are named in `config.py` (`TIP_WEIGHTS_PATH`, `SEGMENT_WEIGHTS_PATH`). Never select weights by file time.
+- Validation numbers only count if the split is by round: a dart appears in every later frame of its round. `tipdata.group_rounds` does this for both datasets.
+- **Only clicked tips are training data.** Every `annotations.jsonl` record carries `source`: `click` (a person clicked every tip) or `model` (an accepted prediction, which stores the model's box centre, not the tip). `build_tip_dataset.py` uses `click` only. Records from before November 2026 have no `source` and are excluded: a tip model trained on them (kept in `runs/tip/darttip_mixed_labels`) predicted two spots per dart and scored ~67% end to end.
+- Click convention: where the steel point enters the board, not the end of the barrel. The collector shows a zoom inset for this.
+- `collect` is click-only by default; `--assist` re-enables model pre-labelling.
+
+## Project layout
+
+```
+src/dartscorer/     Core package (installed via uv)
+  config.py         All paths, constants, thresholds
+  board.py          Board geometry, scoring math, BoardMapping
+  boardfit.py       Calibration refinement from ring colour edges
+  classes_v2.py     62-class definitions (segment-only, no ordinals)
+  tipdata.py        Round grouping, leak-free splits, tip label lines
+  calibrate.py      Camera lens + board homography calibration
+  collect.py        Training data collection workflow
+  train.py          YOLO training wrapper
+  scorer.py         Live scoring (YOLO + geometry)
+  yolo_detector.py  YOLO inference + dart tracking
+  audio_trigger.py  ML audio dart impact detection
+  window_manager.py Sticky OpenCV window sizes
+
+scripts/            Ad-hoc utilities (run with uv run python scripts/...)
+  analyze_data.py        Training data distribution heatmap
+  analyze_resolution.py  Image quality analysis
+  compare_homography.py  Homography vs label comparison
+  find_mislabels.py      Model-vs-label disagreement finder
+  generate_dataset_yaml.py  Regenerate YOLO dataset.yaml
+  label_analyzer.py      Web-based label debugger (port 8765)
+  split_dataset.py       Round-grouped train/val split for the 62-class data
+  build_tip_dataset.py   Build data/tip/ from the tip clicks
+  eval_tip.py            Tip model accuracy on held-out frames
+
+docs/               Documentation (ARCHITECTURE.md, V2_PLAN.md, prompt.md)
+old/                Legacy/migration code (v1 classes, converters, classical CV)
+test_board.py       Unit tests (root level)
+test_tipdata.py     Unit tests for splits, tip labels, detector helpers
+```
+
 ## Key commands
+
 ```bash
-uv run python calibrate.py --crop                          # Set crop region
-uv run python calibrate.py --board --no-undistort           # Board homography (match collection space)
-uv run python collect.py collect --trigger video --no-undistort  # Full collection (batch + annotate)
-uv run python collect.py capture --trigger video --no-undistort  # Capture-only (no labeling)
-uv run python collect.py label                              # Label previously captured frames
-uv run python generate_dataset_yaml.py                      # Regenerate dataset.yaml after class changes
-uv run python train.py --epochs 100                         # Train YOLO
-uv run python train.py --eval                               # Evaluate
-uv run python scorer.py --debug                             # Live scoring
-uv run python compare_homography.py --browse                # Compare homography vs labels
-uv run python -m pytest test_board.py -v                    # Run unit tests
+uv run calibrate --crop                                     # Set crop region
+uv run calibrate --auto --no-undistort                      # Board calibration, no clicks (EMPTY board, 20 at top)
+uv run calibrate --board --no-undistort                     # Fallback: 21-click calibration (then auto-refined)
+uv run collect collect --trigger video --no-undistort        # Full collection
+uv run collect capture --trigger video --no-undistort        # Capture-only
+uv run collect label                                        # Label previously captured frames
+uv run python scripts/build_tip_dataset.py                  # Build tip dataset from clicked frames
+uv run train --tip --epochs 100                             # Train the tip model
+uv run python scripts/eval_tip.py                           # Honest accuracy on held-out frames
+uv run train --epochs 100                                   # Train the 62-class segment model
+uv run train --eval                                         # Evaluate
+uv run scorer --debug                                       # Live scoring
+uv run python scripts/compare_homography.py --browse        # Compare homography vs labels
+uv run python scripts/generate_dataset_yaml.py              # Regenerate dataset.yaml
+uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py -v   # Run unit tests
 ```
 
 ## Important conventions
+
 - Uses `uv` exclusively (no pip, no conda)
+- Package installed from `src/dartscorer/` via pyproject.toml entry points
 - `QT_QPA_PLATFORM=xcb` must be set before importing cv2
 - eMeet C950 mic must be unmuted in PipeWire before audio features work
 - `sounddevice` playback is broken (PipeWire routing) — use `paplay` via subprocess
-- Camera device changes — check `config.py` for current setting
+- Cameras are ephemeral: three are usually present (eMeet C950 = dartboard, Logitech C922 = Discord, OBS Virtual Camera) and `/dev/videoN` numbers reshuffle. The dartboard camera is found by name (`config.CAMERA_NAME`); never hard-code a device path. `DARTSCORER_CAMERA=/dev/videoN` overrides for one run
 - All data lives under `data/` which is gitignored
 - Board homography MUST be calibrated with same undistort setting as collection (both --no-undistort or both without)
-- When classes change, run `generate_dataset_yaml.py` to update dataset.yaml
+- Board calibration is a `board.BoardMapping` (homography + one lens term), loaded with `board.load_board_mapping()`. Never load `["homography"]` from the npz directly or invert it by hand; use `apply_homography` / `image_from_board`, which accept either form
+- Preferred calibration is `calibrate --auto`: rings give position/tilt/lens, the black/cream sectors give rotation. No clicks, no checkerboard. It needs an empty board with 20 within ~17° of straight up, and refuses otherwise
+- `calibrate --lens` (checkerboard) and `data/lens_params.npz` are legacy: collection runs `--no-undistort` and the board fit estimates the lens term itself
+- In the click fallback, the 21 clicks only seed the calibration. `boardfit.py` then fits it to the red/green ring edges of the empty board (ring error 1.7 mm -> 0.4 mm). `calibrate --board` does this automatically; `--refine` redoes it without clicking
+- The calibration is in CROPPED-frame pixels. Tips never get a crop offset added
+- When classes change, run `scripts/generate_dataset_yaml.py` to update dataset.yaml
 
 ## Architecture decisions to respect
-- 189 classes (3 ordinals × 63 segments) — ordinal matters, MISS is a first-class label
-- Board homography is ONLY for annotation guessing, NOT for scoring
+
+- 62 classes (segment-only, no ordinal encoding) — MISS handled by geometry, not YOLO
+- Board homography used for annotation guessing + geometry confidence check
 - Homography rotation fix: canonical destinations use sector MIDPOINTS (i*18°), not boundary wires (i*18°-9°), because users click sector centers even when told to click wires
-- Classical CV files (detector.py, optimize.py) are legacy reference — don't modify or build on them
+- Legacy code in `old/` — don't modify or build on it
 - collect.py has an explicit UIState enum: WARMUP → LISTENING → SETTLING → COLLECTING → ANNOTATING → REVIEW → PULL_DARTS
 - Only LISTENING state checks triggers — all other states ignore them

@@ -240,14 +240,15 @@ wheels = [
 
 [[package]]
 name = "dartscorer"
-version = "0.1.0"
-source = { virtual = "." }
+version = "0.2.0"
+source = { editable = "." }
 dependencies = [
     { name = "numpy" },
     { name = "opencv-contrib-python" },
     { name = "optuna" },
     { name = "pytest" },
     { name = "scikit-learn" },
+    { name = "scipy" },
     { name = "sounddevice" },
     { name = "ultralytics" },
 ]
@@ -259,6 +260,7 @@ requires-dist = [
     { name = "optuna", specifier = ">=4.7.0" },
     { name = "pytest", specifier = ">=9.0.2" },
     { name = "scikit-learn", specifier = ">=1.8.0" },
+    { name = "scipy", specifier = ">=1.14" },
     { name = "sounddevice", specifier = ">=0.5.5" },
     { name = "ultralytics", specifier = ">=8.4.24" },
 ]

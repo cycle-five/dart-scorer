@@ -1,0 +1,476 @@
+"""Tests for round grouping, leak-free splitting and tip label generation."""
+
+import pytest
+
+from dartscorer import tipdata
+from dartscorer.yolo_detector import is_tip_model, score_tip, tips_from_result
+
+
+def stem(sec, ms=0, size="625x576", day="20260419"):
+    return f"{day}_12{sec // 60:02d}{sec % 60:02d}_{ms:03d}_raw_{size}"
+
+
+# --- parse_stem -------------------------------------------------------------
+
+def test_parse_stem_reads_size_and_orders_by_time():
+    a = tipdata.parse_stem("20260421_050828_422_raw_625x576")
+    b = tipdata.parse_stem("20260421_050832_284_raw_625x576")
+    assert a[1:] == (625, 576)
+    assert b[0] - a[0] == pytest.approx(3.862, abs=1e-3)
+
+
+def test_parse_stem_rejects_legacy_names():
+    assert tipdata.parse_stem("frame_00138") is None
+    assert tipdata.stem_day("frame_00138") is None
+    assert tipdata.stem_day("20260421_050828_422_undistort_674x569") == "20260421"
+
+
+# --- group_rounds -----------------------------------------------------------
+
+def test_darts_accumulating_form_one_round():
+    d1, d2, d3 = (0.5, 0.5), (0.3, 0.6), (0.7, 0.2)
+    g = tipdata.group_rounds([
+        (stem(0), [d1]), (stem(4), [d1, d2]), (stem(9), [d1, d2, d3]),
+    ])
+    assert len(set(g.values())) == 1
+
+
+def test_new_round_starts_when_darts_are_pulled():
+    d1, d2 = (0.5, 0.5), (0.3, 0.6)
+    g = tipdata.group_rounds([
+        (stem(0), [d1]), (stem(4), [d1, d2]),
+        (stem(20), [(0.8, 0.8)]), (stem(24), [(0.8, 0.8), (0.1, 0.1)]),
+    ])
+    assert g[stem(0)] == g[stem(4)]
+    assert g[stem(20)] == g[stem(24)]
+    assert g[stem(0)] != g[stem(20)]
+
+
+def test_same_count_different_dart_is_a_new_round():
+    g = tipdata.group_rounds([(stem(0), [(0.5, 0.5)]), (stem(5), [(0.2, 0.2)])])
+    assert g[stem(0)] != g[stem(5)]
+
+
+def test_long_gap_splits_round_even_if_darts_match():
+    d1 = (0.5, 0.5)
+    g = tipdata.group_rounds([(stem(0), [d1]), (stem(300), [d1, (0.2, 0.2)])])
+    assert g[stem(0)] != g[stem(300)]
+
+
+def test_camera_change_splits_round():
+    d1 = (0.5, 0.5)
+    g = tipdata.group_rounds([
+        (stem(0, size="674x569"), [d1]), (stem(3, size="625x576"), [d1, (0.2, 0.2)]),
+    ])
+    assert len(set(g.values())) == 2
+
+
+def test_empty_frame_joins_following_frame_only_when_close_in_time():
+    near = tipdata.group_rounds([(stem(0), []), (stem(5), [(0.5, 0.5)])])
+    far = tipdata.group_rounds([(stem(0), []), (stem(90), [(0.5, 0.5)])])
+    assert len(set(near.values())) == 1
+    assert len(set(far.values())) == 2
+
+
+def test_input_order_does_not_matter_and_legacy_stems_stand_alone():
+    d1 = (0.5, 0.5)
+    g = tipdata.group_rounds([
+        (stem(4), [d1, (0.3, 0.6)]), ("frame_00001", [d1]), (stem(0), [d1]), ("frame_00002", [d1]),
+    ])
+    assert g[stem(0)] == g[stem(4)]
+    assert len({g["frame_00001"], g["frame_00002"], g[stem(0)]}) == 3
+
+
+# --- split_by_group ---------------------------------------------------------
+
+def make_rounds(n_rounds, cls_of=lambda i: "A", day="20260419"):
+    frames, classes = [], {}
+    for i in range(n_rounds):
+        base = (0.1 + 0.8 * i / n_rounds, 0.5)
+        for k in range(3):
+            s = stem(i * 20 + k * 3, day=day)
+            frames.append((s, [base] + [(0.9, 0.1 * (j + 1)) for j in range(k)]))
+            classes[s] = {cls_of(i)}
+    return frames, classes
+
+
+def test_split_never_puts_one_round_on_both_sides():
+    frames, classes = make_rounds(60, cls_of=lambda i: "AB"[i % 2])
+    groups = tipdata.group_rounds(frames)
+    train, val, test = tipdata.split_by_group(groups, classes, val_fraction=0.2, seed=1)
+    assert test == []
+    assert tipdata.count_leaks(train, val, groups) == 0
+    assert set(train) | set(val) == set(classes)
+    assert not set(train) & set(val)
+    assert len(val) % 3 == 0  # whole rounds only
+    assert 0.1 < len(val) / len(classes) < 0.35
+
+
+def test_split_keeps_rare_class_in_both_sides():
+    frames, classes = make_rounds(40, cls_of=lambda i: "rare" if i < 3 else "common")
+    groups = tipdata.group_rounds(frames)
+    train, val, _ = tipdata.split_by_group(groups, classes, val_fraction=0.2, seed=7)
+    assert tipdata.class_round_counts(val, groups, classes)["rare"] >= 1
+    assert tipdata.class_round_counts(train, groups, classes)["rare"] >= 1
+
+
+def test_class_with_a_single_round_stays_in_train():
+    frames, classes = make_rounds(10, cls_of=lambda i: "solo" if i == 0 else "common")
+    groups = tipdata.group_rounds(frames)
+    train, val, _ = tipdata.split_by_group(groups, classes, val_fraction=0.5, seed=3)
+    assert tipdata.class_round_counts(train, groups, classes)["solo"] == 1
+    assert "solo" not in tipdata.class_round_counts(val, groups, classes)
+
+
+def test_holdout_is_excluded_from_train_and_val():
+    old, old_cls = make_rounds(20, day="20260410")
+    new, new_cls = make_rounds(5, day="20260418")
+    groups = tipdata.group_rounds(old + new)
+    train, val, test = tipdata.split_by_group(
+        groups, {**old_cls, **new_cls}, seed=1, holdout_from="20260418")
+    assert set(test) == set(new_cls)
+    assert not (set(train) | set(val)) & set(new_cls)
+
+
+def test_split_is_deterministic():
+    frames, classes = make_rounds(30)
+    groups = tipdata.group_rounds(frames)
+    assert tipdata.split_by_group(groups, classes, seed=5) == tipdata.split_by_group(groups, classes, seed=5)
+
+
+# --- labels -----------------------------------------------------------------
+
+def fields(line):
+    return [float(v) for v in line.split()]
+
+
+def test_tipbox_is_centred_on_the_tip():
+    cls, cx, cy, w, h = fields(tipdata.tipbox_line(250, 144, 500, 400, 0.05))
+    assert cls == 0
+    assert (cx, cy) == (pytest.approx(0.5), pytest.approx(0.36))
+    assert w * 500 == pytest.approx(25) and h * 400 == pytest.approx(25)
+
+
+def test_tipbox_near_edge_shrinks_but_stays_centred_and_inside():
+    _, cx, cy, w, h = fields(tipdata.tipbox_line(4, 398, 500, 400, 0.05))
+    assert cx * 500 == pytest.approx(4, abs=1e-3) and cy * 400 == pytest.approx(398, abs=1e-3)
+    assert cx - w / 2 >= -1e-6 and cy + h / 2 <= 1 + 1e-6
+    assert w > 0 and h > 0
+
+
+def test_pose_line_has_box_then_visible_keypoint():
+    v = fields(tipdata.pose_line(100, 200, 500, 400, (0.25, 0.45, 0.1, 0.2)))
+    assert v == pytest.approx([0, 0.25, 0.45, 0.1, 0.2, 0.2, 0.5, 2])
+
+
+def test_radial_box_contains_tip_and_extends_away_from_centre():
+    cx, cy, w, h = tipdata.radial_box(100, 200, 500, 400, 0.06, 0.01, 0.02)
+    x1, x2 = (cx - w / 2) * 500, (cx + w / 2) * 500
+    assert x1 <= 100 <= x2
+    assert 100 - x1 > x2 - 100  # tip is left of centre, so the dart extends left
+
+
+def test_match_boxes_pairs_each_tip_once():
+    boxes = [(0.5, 0.5, 0.1, 0.1), (0.52, 0.5, 0.1, 0.1)]
+    out = tipdata.match_boxes([(0.5, 0.5), (0.51, 0.5), (0.9, 0.9)], boxes)
+    assert out == [boxes[0], boxes[1], None]
+
+
+# --- detector helpers -------------------------------------------------------
+
+def test_is_tip_model_by_class_count():
+    assert is_tip_model({0: "dart"})
+    assert not is_tip_model({i: str(i) for i in range(62)})
+
+
+class _T:
+    def __init__(self, v):
+        self.v = v
+
+    def tolist(self):
+        return self.v
+
+    def __getitem__(self, i):
+        return _T(self.v[i]) if isinstance(self.v[i], list) else self.v[i]
+
+    def __float__(self):
+        return float(self.v)
+
+
+class _Box:
+    def __init__(self, xyxy, conf):
+        self.xyxy, self.conf = _T([xyxy]), [conf]
+
+
+class _Kpts:
+    def __init__(self, xy):
+        self.xy = _T(xy)
+
+
+class _Result:
+    def __init__(self, boxes, keypoints=None):
+        self.boxes, self.keypoints = boxes, keypoints
+
+
+def test_tips_from_result_uses_box_centre_for_detect_model():
+    r = _Result([_Box([10, 20, 30, 60], 0.9)])
+    assert tips_from_result(r) == [(20, 40, 0.9, (10, 20, 30, 60))]
+
+
+def test_tips_from_result_prefers_keypoint_for_pose_model():
+    r = _Result([_Box([10, 20, 30, 60], 0.8)], _Kpts([[[12.5, 58.0]]]))
+    assert tips_from_result(r)[0][:2] == (12.5, 58.0)
+
+
+def test_tips_from_result_handles_no_detections():
+    assert tips_from_result(_Result(None)) == []
+    assert tips_from_result(_Result([])) == []
+
+
+def test_score_tip_without_homography_is_unknown():
+    assert score_tip((10, 10), None)["segment"] == "unknown"
+
+
+def test_score_tip_with_identity_homography():
+    import numpy as np
+    from dartscorer import config
+    H = np.eye(3)
+    cx, cy = config.CANONICAL_CENTER
+    assert score_tip((cx, cy), H)["segment"] == "D_BULL"
+    top = score_tip((cx, cy - 103), H)  # triple ring, straight up = 20
+    assert (top["segment"], top["score"]) == ("T20", 60)
+    assert score_tip((cx, cy - 300), H)["segment"] == "MISS"
+    # crop offset shifts the point before the homography is applied
+    assert score_tip((cx - 5, cy - 7), H, crop_offset=(5, 7))["segment"] == "D_BULL"
+
+
+# --- annotation sources -----------------------------------------------------
+
+def _rec(name, source=None, darts=True):
+    r = {"filename": f"{name}.png"}
+    if darts:
+        r["darts"] = [{"tip_x": 1, "tip_y": 2, "segment": "S20"}]
+    if source:
+        r["source"] = source
+    return r
+
+
+def test_only_clicked_frames_are_trusted():
+    out = tipdata.latest_annotations([_rec("a", "click"), _rec("b", "model"), _rec("c")])
+    assert set(out) == {"a"}
+    assert set(tipdata.latest_annotations(
+        [_rec("a", "click"), _rec("b", "model"), _rec("c")], trusted_only=False)) == {"a", "b", "c"}
+
+
+def test_newest_record_for_a_frame_wins():
+    # model guess later re-clicked by hand -> trusted
+    assert set(tipdata.latest_annotations([_rec("a", "model"), _rec("a", "click")])) == {"a"}
+    # clicked, then replaced by an accepted model guess -> not trusted
+    assert tipdata.latest_annotations([_rec("a", "click"), _rec("a", "model")]) == {}
+    # newest record has no tips at all -> dropped
+    assert tipdata.latest_annotations([_rec("a", "click"), _rec("a", darts=False)], trusted_only=False) == {}
+
+
+def test_collector_tags_entries_and_magnifier_centres_on_cursor():
+    import numpy as np
+    from dartscorer import collect
+    e = collect.annotation_entry("f.png", [(10, 20, "T20"), (5, 6, "MISS")], collect.SOURCE_CLICK)
+    assert e["source"] == tipdata.TRUSTED_SOURCE and e["n_darts"] == 2
+    assert e["darts"][0] == {"tip_x": 10, "tip_y": 20, "segment": "T20"}
+    assert collect.SOURCE_MODEL != tipdata.TRUSTED_SOURCE
+
+    src = np.zeros((400, 500, 3), np.uint8)
+    src[100, 120] = (0, 255, 0)  # the pixel under the cursor
+    disp = src.copy()
+    collect.render_magnifier(disp, src, (120, 100))
+    size, zoom = collect.MAGNIFIER_SOURCE_PX * collect.MAGNIFIER_ZOOM, collect.MAGNIFIER_ZOOM
+    ox, oy = 500 - size - 4, 400 - size - 4  # cursor is top-left, inset goes bottom-right
+    centre = disp[oy + size // 2 + zoom // 2, ox + size // 2 + zoom // 2]
+    assert tuple(int(v) for v in centre) == (0, 255, 0)
+    assert tuple(int(v) for v in disp[100, 120]) == (0, 255, 0)  # frame under cursor untouched
+
+    edge = src.copy()
+    collect.render_magnifier(edge, src, (0, 0))       # cursor in a corner must not crash
+    collect.render_magnifier(edge, src, (999, 999))   # outside the image: no-op
+    collect.render_magnifier(edge, src, None)
+
+
+# --- camera lookup ----------------------------------------------------------
+
+def _fake_sysfs(tmp_path, nodes):
+    for n, (index, name) in nodes.items():
+        d = tmp_path / f"video{n}"
+        d.mkdir()
+        (d / "index").write_text(f"{index}\n")
+        (d / "name").write_text(f"{name}\n")
+    return str(tmp_path)
+
+
+CAMS = {0: (0, "C922 Pro Stream Webcam"), 1: (1, "C922 Pro Stream Webcam"),
+        2: (0, "OBS Virtual Camera"),
+        10: (0, "HD Webcam eMeet C950: HD Webcam"), 11: (1, "HD Webcam eMeet C950: HD Webcam")}
+
+
+def test_camera_is_found_by_name_whatever_its_number(tmp_path):
+    from dartscorer import config
+    root = _fake_sysfs(tmp_path, CAMS)
+    assert config.resolve_camera_device("C950", root, env={}) == "/dev/video10"
+    assert config.resolve_camera_device("c922", root, env={}) == "/dev/video0"
+    assert [d for d, _ in config.list_cameras(root)] == ["/dev/video0", "/dev/video2", "/dev/video10"]
+
+
+def test_camera_lookup_errors_name_what_is_present(tmp_path):
+    from dartscorer import config
+    root = _fake_sysfs(tmp_path, {0: (0, "C922 Pro Stream Webcam"), 1: (0, "OBS Virtual Camera")})
+    with pytest.raises(LookupError, match="No camera.*C922 Pro Stream Webcam"):
+        config.resolve_camera_device("C950", root, env={})
+    with pytest.raises(LookupError, match="More than one"):
+        config.resolve_camera_device("c", root, env={})
+    with pytest.raises(LookupError, match="none"):
+        config.resolve_camera_device("C950", str(tmp_path / "missing"), env={})
+
+
+def test_camera_env_override_wins(tmp_path):
+    from dartscorer import config
+    root = _fake_sysfs(tmp_path, CAMS)
+    assert config.resolve_camera_device("C950", root, env={config.CAMERA_DEVICE_ENV: "/dev/video7"}) == "/dev/video7"
+
+
+# --- dart tracker (live scoring) --------------------------------------------
+
+def _det(x, y, conf=0.9, seg="S20"):
+    return {"tip": (x, y), "yolo_confidence": conf, "segment": seg, "score": 20}
+
+
+def _run(tracker, frames):
+    out = []
+    for dets in frames:
+        out += [(d["ordinal"], d["tip"]) for d in tracker.update([dict(d) for d in dets])]
+    return out
+
+
+def _tracker():
+    from dartscorer.yolo_detector import DartTracker
+    return DartTracker(confirm_frames=4, confirm_radius=4, match_radius=12)
+
+
+def test_dart_is_scored_once_after_holding_still():
+    t = _tracker()
+    assert _run(t, [[_det(100, 100)]] * 3) == []
+    # confirmed on the 4th frame; the tip is the average of the four sightings
+    assert _run(t, [[_det(101, 100)]] * 10) == [(1, (100, 100))]
+
+
+def test_flicker_is_never_scored_and_does_not_steal_the_real_dart():
+    # What happened live: dart 1 is in, a one-frame detection appears on a
+    # flight while dart 2 is arriving, then darts 2 and 3 land for real.
+    t = _tracker()
+    d1, d2, d3, ghost = _det(300, 180), _det(370, 160), _det(320, 390), _det(400, 250)
+    frames = [[d1]] * 5 + [[d1, ghost]] * 2 + [[d1, d2]] * 5 + [[d1, d2, d3]] * 5
+    assert _run(t, frames) == [(1, (300, 180)), (2, (370, 160)), (3, (320, 390))]
+
+
+def test_interrupted_candidate_starts_over():
+    t = _tracker()
+    assert _run(t, [[_det(50, 50)]] * 3 + [[]] + [[_det(50, 50)]] * 3) == []
+    assert _run(t, [[_det(50, 50)]]) == [(1, (50, 50))]
+
+
+def test_dart_landing_beside_a_scored_dart_is_still_counted():
+    t = _tracker()
+    a, b = _det(200, 200), _det(205, 201)
+    assert _run(t, [[a]] * 4 + [[a, b]] * 4) == [(1, (200, 200)), (2, (205, 201))]
+
+
+def test_two_darts_a_few_pixels_apart_are_both_counted():
+    # Nothing in the tracker merges close detections: if the detector reports
+    # two tips, they are two darts, however close.
+    t = _tracker()
+    a, b = _det(200, 200, 0.9), _det(202, 201, 0.6)
+    assert _run(t, [[a, b]] * 8) == [(1, (200, 200)), (2, (202, 201))]
+
+
+def test_scored_dart_missed_for_a_frame_is_not_scored_again():
+    t = _tracker()
+    a = _det(200, 200)
+    assert len(_run(t, [[a]] * 4)) == 1
+    assert _run(t, [[]] * 2 + [[a]] * 8) == []
+
+
+def test_no_more_than_three_darts_and_reset_clears():
+    t = _tracker()
+    four = [_det(100, 100), _det(200, 100), _det(300, 100), _det(400, 100)]
+    assert len(_run(t, [four] * 6)) == 3 and t.count == 3
+    t.reset()
+    assert t.count == 0 and _run(t, [[_det(100, 100)]] * 4) == [(1, (100, 100))]
+
+
+# --- settled scoring and review keys ----------------------------------------
+
+def test_dart_is_scored_once_from_its_averaged_tip():
+    from dartscorer.yolo_detector import DartTracker
+    calls = []
+
+    def score_fn(tip):
+        calls.append(tip)
+        return {"segment": "T20" if tip[0] < 100.5 else "S20", "score": 60 if tip[0] < 100.5 else 20}
+
+    t = DartTracker(confirm_frames=4, confirm_radius=4, match_radius=12, score_fn=score_fn)
+    # the tip jitters across a wire at x=100.5: single frames disagree
+    xs = [100.0, 101.0, 100.0, 100.0, 101.0, 101.0, 101.0]
+    out = []
+    for x in xs:
+        out += t.update([{"tip": (int(round(x)), 50), "tip_f": (x, 50.0), "yolo_confidence": 0.9,
+                          "segment": "per-frame", "score": 0}])
+    assert len(out) == 1 and len(calls) == 1            # scored exactly once
+    assert calls[0] == pytest.approx((100.25, 50.0))    # from the mean of the first 4 frames
+    assert out[0]["segment"] == "T20" and out[0]["score"] == 60
+    assert t.confirmed[1]["segment"] == "T20"           # and it stays that way
+    for x in xs:
+        assert t.update([{"tip": (int(round(x)), 50), "tip_f": (x, 50.0), "yolo_confidence": 0.9}]) == []
+    assert t.confirmed[1]["segment"] == "T20" and len(calls) == 1
+
+
+def test_confirmed_for_finds_the_scored_dart_behind_a_detection():
+    t = _tracker()
+    _run(t, [[_det(200, 200)]] * 4)
+    assert t.confirmed_for(_det(203, 198))["ordinal"] == 1
+    assert t.confirmed_for(_det(300, 300)) is None
+
+
+def test_game_score_can_be_corrected_after_the_fact():
+    from dartscorer.scorer import GameTracker
+    g = GameTracker(101)
+    for p in (20, 60, 5):
+        g.add_score(p)
+    assert g.remaining == 16
+    assert g.replace(1, 20) == 56          # the T20 was really an S20
+    assert g.history == [20, 20, 5] and g.darts_thrown == 3
+    g.replace(0, 60)                       # 101-60-20-5
+    assert g.remaining == 16
+
+
+def test_typed_correction_rewrites_the_dart():
+    from dartscorer.scorer import apply_correction
+    det = {"segment": "S_BULL", "score": 25, "label": "x"}
+    assert apply_correction(det, "db") and (det["segment"], det["score"]) == ("D_BULL", 50)
+    assert apply_correction(det, "t20") and (det["segment"], det["score"]) == ("T20", 60)
+    assert apply_correction(det, "m") and (det["segment"], det["score"]) == ("MISS", 0)
+    assert not apply_correction(det, "t25") and det["segment"] == "MISS"   # invalid: unchanged
+
+
+def test_verdicts_are_logged_with_the_frame(tmp_path, monkeypatch):
+    import json
+    import numpy as np
+    from dartscorer import config, scorer
+    monkeypatch.setattr(config, "VERIFIED_LOG", tmp_path / "verified.jsonl")
+    monkeypatch.setattr(config, "VERIFIED_FRAMES_DIR", tmp_path / "verified")
+    frame = np.zeros((54, 64, 3), np.uint8)
+    det = {"tip": (10, 20), "tip_f": (10.4, 19.6), "segment": "S_BULL", "yolo_confidence": 0.89,
+           "confidence": 0.2, "ordinal": 3}
+    scorer.log_verdict(frame, det, "right", "S_BULL")
+    scorer.log_verdict(frame, det, "wrong", "D_BULL")
+    rows = [json.loads(l) for l in (tmp_path / "verified.jsonl").read_text().splitlines()]
+    assert [(r["scored_as"], r["verdict"], r["segment"]) for r in rows] == [
+        ("S_BULL", "right", "S_BULL"), ("S_BULL", "wrong", "D_BULL")]
+    assert rows[0]["tip_x"] == 10.4 and (tmp_path / "verified" / rows[0]["filename"]).exists()

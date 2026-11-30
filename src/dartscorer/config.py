@@ -1,0 +1,404 @@
+"""
+config.py — Tunable constants for the webcam dart scoring system.
+
+All file paths are resolved relative to the project root (the directory
+containing this file) so the project can be run from any working directory.
+"""
+
+import os
+import cv2
+from pathlib import Path
+
+# ---------------------------------------------------------------------------
+# Project root — every path below is anchored here
+# ---------------------------------------------------------------------------
+PROJECT_ROOT = Path(os.path.dirname(__file__)).parent.parent
+
+# ---------------------------------------------------------------------------
+# Camera
+# ---------------------------------------------------------------------------
+
+# The dartboard camera is found by NAME, never by /dev/videoN: device numbers
+# reshuffle whenever a camera (or the OBS virtual camera) comes or goes.
+# Any substring of the name V4L2 reports, case-insensitive.
+CAMERA_NAME = "C950"
+
+# Set DARTSCORER_CAMERA=/dev/videoN to force a specific device for one run.
+CAMERA_DEVICE_ENV = "DARTSCORER_CAMERA"
+
+
+def list_cameras(sysfs_root="/sys/class/video4linux"):
+    """Return [(device_path, name)] for V4L2 capture nodes.
+
+    Each USB camera exposes several nodes; only index 0 delivers frames.
+    """
+    out = []
+    root = Path(sysfs_root)
+    if not root.is_dir():
+        return out
+    for node in sorted(root.glob("video*"), key=lambda p: int(p.name[5:] or 0)):
+        try:
+            if (node / "index").read_text().strip() != "0":
+                continue
+            out.append((f"/dev/{node.name}", (node / "name").read_text().strip()))
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def resolve_camera_device(name=None, sysfs_root="/sys/class/video4linux", env=None):
+    """Find the dartboard camera's device path by name.
+
+    Raises:
+        LookupError: no camera, or more than one, matches. The message lists
+            the cameras that are present.
+    """
+    env = os.environ if env is None else env
+    forced = env.get(CAMERA_DEVICE_ENV)
+    if forced:
+        return forced
+    name = name or CAMERA_NAME
+    cameras = list_cameras(sysfs_root)
+    hits = [dev for dev, cam in cameras if name.lower() in cam.lower()]
+    if len(hits) == 1:
+        return hits[0]
+    present = ", ".join(f"{dev} ({cam})" for dev, cam in cameras) or "none"
+    problem = "No camera" if not hits else "More than one camera"
+    raise LookupError(
+        f"{problem} matching '{name}'. Present: {present}. "
+        f"Plug in the dartboard camera, change config.CAMERA_NAME, "
+        f"or set {CAMERA_DEVICE_ENV}=/dev/videoN.")
+
+# Capture resolution — 1024x576 MJPG is near 1:1 with YOLO's 640px input.
+# The eMeet C950 sensor upscales to 1080p with no real detail gain.
+CAMERA_WIDTH = 1024
+CAMERA_HEIGHT = 576
+
+# ---------------------------------------------------------------------------
+# Data / calibration file paths
+# ---------------------------------------------------------------------------
+
+# OpenCV camera-intrinsics (lens distortion) produced by checkerboard calibration
+LENS_PARAMS_PATH = PROJECT_ROOT / "data" / "lens_params.npz"
+
+# Homography matrix that maps the distortion-corrected frame to the canonical
+# top-down dartboard view
+BOARD_HOMOGRAPHY_PATH = PROJECT_ROOT / "data" / "board_homography.npz"
+
+# Crop region (x, y, w, h) saved by calibrate.py --crop
+# Applied before all processing to reduce frame to just the dartboard area
+CROP_ROI_PATH = PROJECT_ROOT / "data" / "crop_roi.npz"
+
+# ---------------------------------------------------------------------------
+# Training data
+# ---------------------------------------------------------------------------
+
+# Current dataset version — all collection and training uses this path.
+DATASET_VERSION = "v3"
+DATASET_DIR = PROJECT_ROOT / "data" / DATASET_VERSION
+DATASET_IMAGES_DIR = DATASET_DIR / "images"
+DATASET_LABELS_DIR = DATASET_DIR / "labels"
+DATASET_YAML_PATH = DATASET_DIR / "dataset.yaml"
+DATASET_ANNOTATIONS_PATH = DATASET_DIR / "annotations.jsonl"
+
+
+def training_frame_stem(timestamp_ms, undistorted, width, height):
+    """Build a training frame filename stem (no extension).
+
+    Format: YYYYMMDD_HHMMSS_fff_{undistort|raw}_{W}x{H}
+    Timestamps are unique — no frame counter needed.
+
+    Args:
+        timestamp_ms: time.time() * 1000 or similar epoch milliseconds.
+        undistorted: bool — whether lens undistortion was applied.
+        width: frame width in pixels.
+        height: frame height in pixels.
+
+    Returns:
+        Filename stem string, e.g. "20260325_143052_123_undistort_674x569"
+    """
+    import time as _time
+
+    t = timestamp_ms / 1000.0
+    lt = _time.localtime(t)
+    ms = int(timestamp_ms % 1000)
+    distort_tag = "undistort" if undistorted else "raw"
+    return (
+        f"{_time.strftime('%Y%m%d_%H%M%S', lt)}_{ms:03d}_{distort_tag}_{width}x{height}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Checkerboard calibration
+# ---------------------------------------------------------------------------
+
+# Number of *inner* corner intersections (columns, rows) on the calibration
+# checkerboard — not the number of squares
+CHECKERBOARD_SIZE = (9, 6)
+
+# Physical size of each checkerboard square in millimetres; used to recover
+# real-world scale for the lens-distortion model
+CHECKERBOARD_SQUARE_SIZE = 25.0  # mm
+
+# Minimum number of accepted checkerboard frames required before the
+# calibration is considered valid
+MIN_CALIBRATION_FRAMES = 20
+
+# Minimum time in seconds that must elapse between successive automatic
+# frame captures during the calibration procedure
+CALIBRATION_DELAY = 1.0  # seconds
+
+# ---------------------------------------------------------------------------
+# Dartboard geometry  (WDF standard dimensions, all in millimetres unless
+# noted)
+# ---------------------------------------------------------------------------
+
+# WDF standard ring radii — measured to wire BASE (board surface).
+INNER_BULL_RADIUS = 6.35  # mm
+OUTER_BULL_RADIUS = 15.9  # mm
+TRIPLE_INNER_RADIUS = 99.0  # mm
+TRIPLE_OUTER_RADIUS = 107.0  # mm
+DOUBLE_INNER_RADIUS = 162.0  # mm
+DOUBLE_OUTER_RADIUS = 170.0  # mm
+
+
+# Side length of the square canonical top-down image in pixels.
+# Chosen so that 1 pixel ≈ 1 mm at the board surface, giving
+# CANONICAL_DIAMETER = 2 × DOUBLE_OUTER_RADIUS = 340 px.
+CANONICAL_DIAMETER = 340  # pixels
+
+# Pixel coordinates of the bullseye in the canonical top-down view
+CANONICAL_CENTER = (170, 170)  # (x, y) pixels
+
+# ---------------------------------------------------------------------------
+# Sector order
+# ---------------------------------------------------------------------------
+
+# Standard dartboard sector sequence, listed clockwise starting from the top
+# (12 o'clock position).  There are 20 sectors; index 0 is the topmost sector.
+SECTOR_ORDER = [20, 1, 18, 4, 13, 6, 10, 15, 2, 17, 3, 19, 7, 16, 8, 11, 14, 9, 12, 5]
+
+# ---------------------------------------------------------------------------
+# Board geometry (derived constants)
+# ---------------------------------------------------------------------------
+
+# A standard dartboard has 20 sectors, each spanning 18° (360/20).
+NUM_SECTORS = 20
+SECTOR_SPAN_DEG = 360.0 / NUM_SECTORS  # 18°
+SECTOR_BOUNDARY_OFFSET = SECTOR_SPAN_DEG / 2  # 9° — half-sector for boundary alignment
+
+# ---------------------------------------------------------------------------
+# Bounding box expansion (auto_expand_bbox)
+# ---------------------------------------------------------------------------
+
+# Resolution-relative fractions for expanding a tip coordinate to a full-dart
+# bounding box. Expressed as fractions of frame width (or height for lateral),
+# calibrated at 1371x1080 where 80/15/25/60 px worked well.
+BBOX_EXPAND_AWAY_FRAC = 0.0584  # fraction of frame width (shaft + flights)
+BBOX_EXPAND_TOWARD_FRAC = 0.0109  # fraction of frame width (tip margin)
+BBOX_EXPAND_LATERAL_FRAC = 0.0231  # fraction of frame height (perpendicular)
+BBOX_MIN_SIZE_FRAC = 0.0438  # fraction of frame width (minimum box side)
+
+# ---------------------------------------------------------------------------
+# Classification confidence
+# ---------------------------------------------------------------------------
+
+# Wire proximity model — both sector and ring confidence use physical
+# distance in mm from the nearest wire.  Sector angular distance is
+# converted to arc length at the dart's radius so both axes are in the
+# same units.  Wire width is ~1.6mm (SWB standard).
+RING_MARGIN_MM = 3.0  # mm — ring boundary tolerance for candidates
+WIRE_CONF_DIVISOR_MM = 3.0  # mm — confidence = min(dist / divisor, 1.0)
+WIRE_AMBIGUITY_THRESHOLD_MM = 3.0  # mm — arc-length threshold for sector candidates
+
+# Geo-confidence thresholds used for display markers and debug color-coding.
+GEO_CONF_HIGH = 0.75  # above this: confident (green)
+GEO_CONF_MODERATE = 0.4  # above this: moderate (yellow), below: ambiguous (red)
+
+# ---------------------------------------------------------------------------
+# YOLO defaults
+# ---------------------------------------------------------------------------
+
+YOLO_DEFAULT_CONF = 0.25  # detection confidence threshold
+YOLO_DEFAULT_IOU = 0.45  # NMS IoU threshold
+
+# ---------------------------------------------------------------------------
+# Models
+# ---------------------------------------------------------------------------
+
+# Weights are named explicitly. Nothing picks "the newest file in runs/":
+# that once selected a 250-image warm-up model for live scoring.
+
+# Tip model: one class ("dart"), finds the tip; the homography scores it.
+TIP_DATASET_DIR = PROJECT_ROOT / "data" / "tip"
+TIP_RUNS_DIR = PROJECT_ROOT / "runs" / "tip"
+TIP_RUN_NAME = "darttip"
+TIP_WEIGHTS_PATH = TIP_RUNS_DIR / TIP_RUN_NAME / "weights" / "best.pt"
+
+# Segment model: 62 classes, predicts the segment directly from appearance.
+SEGMENT_WEIGHTS_PATH = PROJECT_ROOT / "runs" / "detect" / "dartscorer" / "weights" / "best.pt"
+
+# Side of the square training box centred on each tip, as a fraction of image
+# width (~31 px on a 625 px crop).
+TIP_BOX_FRAC = 0.05
+
+# NMS IoU for the tip model: two boxes overlapping more than this are one
+# dart. Measured on 91 held-out frames (181 darts):
+#   0.7 -> 170 found, 6 false (two of them a second box 4-5 px from a real tip)
+#   0.5 -> 170 found, 4 false (those two gone)
+# The price: at 0.5, two tips within about 10 px (7 mm) are reported as one.
+TIP_NMS_IOU = 0.5
+
+# ---------------------------------------------------------------------------
+# Scorer state machine
+# ---------------------------------------------------------------------------
+
+# Number of consecutive empty frames before darts are considered removed
+EMPTY_FRAME_REMOVAL_THRESHOLD = 10
+
+# A detection is only scored once it has stayed put for this many consecutive
+# frames. A dart in flight, or its flights fluttering after impact, shows up
+# for a frame or two and must not be locked in as a score.
+SCORER_CONFIRM_FRAMES = 6
+# ...moving no more than this between those frames (pixels).
+SCORER_CONFIRM_RADIUS_PX = 4.0
+# A dart already scored is assumed to be the detection within this distance
+# (pixels). Kept tight so a mis-scored dart cannot absorb a real one elsewhere.
+SCORER_MATCH_RADIUS_PX = 12.0
+# Known limit: the detector itself cannot report two tips closer than about
+# 10 px (7 mm) — its overlap suppression (TIP_NMS_IOU) merges them — so a dart
+# landing on top of another is not seen as a second dart. Measured on 305
+# clicked darts: one pair that close. Telling such darts apart needs the
+# before/after frame difference, not a smaller radius.
+
+# BGR color for each dart ordinal (1st, 2nd, 3rd)
+DART_ORDINAL_COLORS = {
+    1: (0, 255, 0),  # green
+    2: (0, 255, 255),  # yellow
+    3: (0, 0, 255),  # red
+}
+
+# ---------------------------------------------------------------------------
+# Video trigger
+# ---------------------------------------------------------------------------
+
+VIDEO_TRIGGER_THUMB_SIZE = (160, 120)  # downsampled frame size
+VIDEO_TRIGGER_CELL_THRESHOLD = 15  # per-pixel diff threshold
+VIDEO_TRIGGER_SUPPRESS_CALM = 15  # calm frames to exit PULL_DARTS
+VIDEO_TRIGGER_COOLDOWN = 1.5  # seconds between triggers
+VIDEO_TRIGGER_WARMUP = 5.0  # warmup period in seconds
+VIDEO_TRIGGER_HISTORY_MAX = 200  # rolling diff history buffer
+
+# ---------------------------------------------------------------------------
+# Homography guessing tolerances (collect.py annotation helper)
+# ---------------------------------------------------------------------------
+
+# Generous radial tolerances (mm) for segment guessing from click position.
+# Clicking precision at ring boundaries is inherently imprecise.
+GUESS_BULL_TOLERANCE = 2  # mm added to bull radii
+GUESS_TRIPLE_TOLERANCE = 5  # mm tolerance around triple ring
+GUESS_DOUBLE_TOLERANCE_INNER = 5  # mm inside double ring
+GUESS_DOUBLE_TOLERANCE_OUTER = 10  # mm outside double ring
+GUESS_MISS_TOLERANCE = 10  # mm beyond double outer = miss
+
+# ---------------------------------------------------------------------------
+# Detection constants
+# ---------------------------------------------------------------------------
+
+# Minimum per-pixel intensity difference (0–255) between the current frame
+# and the background model for a pixel to be classified as "changed".
+# Raised from 30 to reject wire reflections and camera sensor noise.
+DIFF_THRESHOLD = 51
+
+# Minimum contour area in pixels for a detected blob to be considered a
+# potential dart tip.  At 1080p a dart shaft produces a blob of ~300–2000 px²;
+# wire glints are typically < 200 px².
+MIN_BLOB_AREA = 150  # pixels²
+
+# Maximum contour area in pixels; blobs larger than this are rejected as
+# environmental noise or large motion events (e.g. a hand passing through)
+MAX_BLOB_AREA = 4500  # pixels²
+
+# Number of consecutive frames a candidate blob must appear in before it is
+# accepted as a real dart.  Wire noise can persist for a few frames due to
+# camera auto-exposure adjustments, so require more frames.
+PERSISTENCE_FRAMES = 4  # frames
+
+# Maximum distance (pixels) between blob centroids to merge them into one
+# dart.  Dart shafts and flights often appear as separate blobs; merging
+# prevents double-counting and ensures the tip is found on the shaft, not
+# the flight.
+BLOB_MERGE_DISTANCE = 150  # pixels
+
+# Gaussian blur kernel size (must be odd).  Applied to both background and
+# current frame before differencing to suppress wire detail and sensor noise.
+BLUR_KSIZE = 3
+
+# Morphological opening kernel size (must be odd).  Removes small noise
+# speckles (wire glints) from the diff mask.
+OPEN_KSIZE = 3
+
+# Morphological closing kernel size (must be odd).  Fills gaps within
+# dart-shaped blobs in the diff mask.
+CLOSE_KSIZE = 19
+
+# Number of frames kept in the rolling buffer used to compute the median
+# background image.  Larger values produce a more stable background at the
+# cost of slower adaptation to slow illumination changes.
+BACKGROUND_HISTORY = 30  # frames
+
+# Mean frame-to-frame intensity change (across all pixels) that triggers a
+# "lighting shift" event, causing the background model to be reset.
+ILLUMINATION_CHANGE_THRESHOLD = 20.0  # mean pixel intensity units (0–255)
+
+# Number of frames to ignore after a motion event before resuming background
+# model updates, preventing motion blur from corrupting the background.
+MOTION_COOLDOWN_FRAMES = 5  # frames
+
+# ---------------------------------------------------------------------------
+# ROI (Region of Interest) cropping
+# ---------------------------------------------------------------------------
+
+# Pixels of padding around the board bounding box when cropping the
+# undistorted frame to just the dartboard region.  Keeps a margin so darts
+# at the outer edge are not clipped.
+ROI_PADDING = 60  # pixels
+
+# ---------------------------------------------------------------------------
+# Game constants
+# ---------------------------------------------------------------------------
+
+# Default game mode at startup.  None means the system runs in raw-detection
+# mode without enforcing any game rules.
+DEFAULT_GAME = None
+
+# Checkout / start-score variants that the game engine supports
+SUPPORTED_GAMES = [301, 501]
+
+# ---------------------------------------------------------------------------
+# CSV logging
+# ---------------------------------------------------------------------------
+
+# Path to the CSV file where every detected dart throw is appended for
+# offline review and model training
+LOG_FILE = PROJECT_ROOT / "data" / "detections.csv"
+
+# Scores you confirmed (y) or corrected (n) in the scorer, one JSON line each,
+# with the frame saved alongside. This is the only ground truth that does not
+# come from the calibration itself.
+VERIFIED_LOG = PROJECT_ROOT / "data" / "verified.jsonl"
+VERIFIED_FRAMES_DIR = PROJECT_ROOT / "data" / "verified"
+
+# ---------------------------------------------------------------------------
+# Debug
+# ---------------------------------------------------------------------------
+
+# Set to True to enable verbose console output, intermediate frame windows,
+# and other developer aids.  Keep False in production.
+DEBUG = True
+
+# ---------------------------------------------------------------------------
+# Fonts
+# ---------------------------------------------------------------------------
+# Path to the TTF font file used for rendering text overlays on frames.
+DEFAULT_FONT = cv2.FONT_HERSHEY_SIMPLEX

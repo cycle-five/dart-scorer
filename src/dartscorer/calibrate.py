@@ -20,8 +20,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 
 import cv2
 import numpy as np
-import config
-import board
+from dartscorer import config
+from dartscorer import board
 
 
 # ---------------------------------------------------------------------------
@@ -29,19 +29,24 @@ import board
 # ---------------------------------------------------------------------------
 
 def open_camera():
-    """Open the configured camera device and set resolution.
+    """Open the dartboard camera (found by name) and set resolution.
 
     Uses the V4L2 backend explicitly to ensure resolution control works
     on Linux systems.
     """
+    try:
+        device = config.resolve_camera_device()
+    except LookupError as e:
+        print(f"ERROR: {e}")
+        sys.exit(1)
     # Use V4L2 backend for reliable resolution setting on Linux
-    cap = cv2.VideoCapture(config.CAMERA_DEVICE, cv2.CAP_V4L2)
+    cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
     if not cap.isOpened():
         # Fallback to default backend
-        cap = cv2.VideoCapture(config.CAMERA_DEVICE)
+        cap = cv2.VideoCapture(device)
     if not cap.isOpened():
-        print(f"ERROR: Could not open camera at {config.CAMERA_DEVICE}")
-        print("Check that the device exists and is not in use by another process.")
+        print(f"ERROR: Could not open camera at {device}")
+        print("Check that it is not in use by another program (OBS, Discord, a browser).")
         sys.exit(1)
     # Set FOURCC to MJPG first — many USB cameras only support high res via MJPEG
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
@@ -52,7 +57,7 @@ def open_camera():
     if actual_w != config.CAMERA_WIDTH or actual_h != config.CAMERA_HEIGHT:
         print(f"WARNING: Requested {config.CAMERA_WIDTH}x{config.CAMERA_HEIGHT} "
               f"but got {actual_w}x{actual_h}")
-    print(f"Camera opened: {config.CAMERA_DEVICE} at {actual_w}x{actual_h}")
+    print(f"Camera opened: {device} at {actual_w}x{actual_h}")
     return cap
 
 
@@ -68,7 +73,7 @@ def load_lens_params():
             f"Lens parameters not found at {path}.\n"
             "Run 'python calibrate.py --lens' to generate them."
         )
-    data = np.load(str(path))
+    data = np.load(str(path), allow_pickle=False)
     return (
         data["camera_matrix"],
         data["dist_coeffs"],
@@ -277,8 +282,8 @@ def _compute_canonical_destinations(scale_factor=1.0):
     cx, cy = config.CANONICAL_CENTER   # (170, 170)
     r = config.DOUBLE_OUTER_RADIUS     # 170
     destinations = [(float(cx), float(cy))]  # bullseye center
-    for i in range(20):
-        angle = i * 18.0  # sector midpoint (center of sector number)
+    for i in range(config.NUM_SECTORS):
+        angle = i * config.SECTOR_SPAN_DEG  # sector midpoint (center of sector number)
         x = cx + (r * scale_factor) * math.sin(math.radians(angle))
         y = cy - (r * scale_factor) * math.cos(math.radians(angle))
         destinations.append((x, y))
@@ -335,8 +340,10 @@ def calibrate_board(cap, debug=False, use_undistort=True):
 
     # --- Load crop ROI (optional) ---
     crop_roi = load_crop_roi()
+    crop_rotation = load_crop_rotation()
     if crop_roi is not None:
-        print(f"Applying crop ROI: ({crop_roi[0]}, {crop_roi[1]}) {crop_roi[2]}x{crop_roi[3]}")
+        rot_str = f" rot={crop_rotation}°" if crop_rotation else ""
+        print(f"Applying crop ROI: ({crop_roi[0]}, {crop_roi[1]}) {crop_roi[2]}x{crop_roi[3]}{rot_str}")
 
     print("\n=== Board Calibration (Manual 21-Point) ===")
     print("Position camera so the full dartboard is visible.")
@@ -357,7 +364,7 @@ def calibrate_board(cap, debug=False, use_undistort=True):
 
             if lens_params is not None:
                 frame = undistort_frame(frame, *lens_params)
-            frame = apply_crop(frame, crop_roi)
+            frame = apply_crop(frame, crop_roi, crop_rotation)
             display = frame.copy()
 
             cv2.putText(display, "Press SPACE to capture frame for calibration",
@@ -579,8 +586,116 @@ def calibrate_board(cap, debug=False, use_undistort=True):
              board_roi=board_roi)
     print(f"Board homography saved to: {save_path}")
 
+    # Tighten the click calibration against the board's own ring edges.
+    refine_saved_calibration(captured_frame)
+
     print("Board calibration complete.\n")
     return True
+
+
+def refine_saved_calibration(image_bgr):
+    """Refine the saved board calibration from an image of the EMPTY board.
+
+    Fits homography + a lens term to the red/green ring edges (see
+    boardfit.py) and rewrites the calibration file, keeping the previous one
+    as board_homography.backup.npz. Leaves the file untouched if the rings
+    cannot be found or the fit is no better.
+
+    Returns True if the calibration was updated.
+    """
+    from dartscorer import boardfit
+    from dartscorer.board import load_board_mapping
+
+    path = config.BOARD_HOMOGRAPHY_PATH
+    if not path.exists():
+        print("ERROR: No board calibration to refine. Run: uv run calibrate --board --no-undistort")
+        return False
+    data = dict(np.load(str(path), allow_pickle=False))
+    if "click_points" not in data:
+        print("ERROR: Calibration has no click points; re-run calibrate --board.")
+        return False
+    # Always restart from the plain click homography so refining twice is safe.
+    start = data.get("click_homography", data["homography"])
+    targets = np.array(_compute_canonical_destinations(float(data.get("scale_factor", 1.0))))
+    center = boardfit.lens_center_in_crop(load_crop_roi(), load_crop_rotation())
+    mapping, rep = boardfit.refine_mapping(image_bgr, start, data["click_points"], targets, center)
+    if not rep["ok"]:
+        print(f"Ring refinement skipped: {rep['reason']}")
+        return False
+
+    backup = _backup_calibration(path)
+    data.update(click_homography=np.asarray(start), homography=mapping.H,
+                lens_k1=mapping.k1, lens_center=np.array(mapping.lens_center),
+                ring_rms_mm=rep["rms_after"])
+    np.savez(str(path), **data)
+    print(f"Ring refinement: {rep['n_points']} edge points. Ring error "
+          f"{rep['rms_before']:.2f} mm -> {rep['rms_after']:.2f} mm rms "
+          f"(worst {rep['worst_before']:.1f} -> {rep['worst_after']:.1f} mm), lens k1={mapping.k1:+.4f}")
+    print(f"Saved to {path} (previous kept as {backup.name})")
+    return True
+
+
+def _backup_calibration(path):
+    """Move the current calibration aside under a timestamped name."""
+    import time
+    backup = path.with_name(f"{path.stem}.{time.strftime('%Y%m%d_%H%M%S')}.npz")
+    path.replace(backup)
+    return backup
+
+
+def auto_calibrate_board(image_bgr):
+    """Calibrate the board from an image of the EMPTY board, with no clicks.
+
+    Rings set position, tilt and the lens term; the black/cream sectors set
+    rotation (20 must be near the top of the picture). Writes the same file
+    as the click calibration and keeps any previous one under a timestamp.
+
+    Returns True on success; on failure nothing is changed.
+    """
+    from dartscorer import boardfit
+
+    center = boardfit.lens_center_in_crop(load_crop_roi(), load_crop_rotation())
+    mapping, rep = boardfit.auto_calibrate(image_bgr, center)
+    if mapping is None:
+        print(f"Automatic calibration failed: {rep['reason']}")
+        print("Fall back to clicking: uv run calibrate --board --no-undistort")
+        return False
+
+    path = config.BOARD_HOMOGRAPHY_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup = _backup_calibration(path) if path.exists() else None
+    targets = np.array(_compute_canonical_destinations(1.0))
+    outline = mapping.to_image_many(targets)  # where the bull and outer wire are in the picture
+    h, w = image_bgr.shape[:2]
+    lo = np.clip(outline.min(axis=0) - config.ROI_PADDING, 0, None)
+    hi = np.minimum(outline.max(axis=0) + config.ROI_PADDING, [w, h])
+    np.savez(str(path), homography=mapping.H, click_homography=mapping.H,
+             lens_k1=mapping.k1, lens_center=np.array(mapping.lens_center),
+             ellipse_center=outline[0], click_points=outline, scale_factor=1.0,
+             board_roi=np.array([lo[0], lo[1], hi[0], hi[1]], dtype=np.int32),
+             ring_rms_mm=rep["rms_after"], auto=True)
+    print(f"Automatic calibration: {rep['n_points']} ring edge points, ring error "
+          f"{rep['rms_after']:.2f} mm rms (worst {rep['worst_after']:.1f} mm), "
+          f"lens k1={mapping.k1:+.4f}, 20 is {rep['tilt_deg']:+.1f} degrees from straight up")
+    print(f"Saved to {path}" + (f" (previous kept as {backup.name})" if backup else ""))
+    return True
+
+
+def capture_empty_board(cap, n_frames=15, use_undistort=False):
+    """Grab a median of several frames, cropped like every other pipeline stage."""
+    lens = load_lens_params() if use_undistort and config.LENS_PARAMS_PATH.exists() else None
+    crop_roi, rotation = load_crop_roi(), load_crop_rotation()
+    frames = []
+    for _ in range(n_frames + 10):
+        ok, frame = cap.read()
+        if not ok:
+            continue
+        if lens is not None:
+            frame = undistort_frame(frame, *lens)
+        frames.append(apply_crop(frame, crop_roi, rotation))
+    if len(frames) < 3:
+        return None
+    return np.median(np.stack(frames[-n_frames:]), axis=0).astype(np.uint8)
 
 
 # ---------------------------------------------------------------------------
@@ -592,17 +707,35 @@ def load_crop_roi():
     path = config.CROP_ROI_PATH
     if not path.exists():
         return None
-    data = np.load(str(path))
+    data = np.load(str(path), allow_pickle=False)
     roi = data["crop_roi"]
     return tuple(int(v) for v in roi)
 
 
-def apply_crop(frame, crop_roi):
-    """Crop a frame to the saved ROI. Returns cropped frame."""
+def load_crop_rotation():
+    """Load and return the crop rotation (0, 90, 180, 270) or 0 if not set."""
+    path = config.CROP_ROI_PATH
+    if not path.exists():
+        return 0
+    data = np.load(str(path), allow_pickle=False)
+    if "rotation" in data:
+        return int(data["rotation"])
+    return 0
+
+
+def apply_crop(frame, crop_roi, rotation=0):
+    """Crop and optionally rotate a frame. Returns processed frame."""
     if crop_roi is None:
         return frame
     x, y, w, h = crop_roi
-    return frame[y:y+h, x:x+w].copy()
+    cropped = frame[y:y+h, x:x+w].copy()
+    if rotation == 90:
+        cropped = cv2.rotate(cropped, cv2.ROTATE_90_CLOCKWISE)
+    elif rotation == 180:
+        cropped = cv2.rotate(cropped, cv2.ROTATE_180)
+    elif rotation == 270:
+        cropped = cv2.rotate(cropped, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    return cropped
 
 
 _crop_dragging = False
@@ -636,6 +769,7 @@ def calibrate_crop(cap, debug=False):
     print("Draw a rectangle around the dartboard area.")
     print("Controls:")
     print("  Click+drag  Draw crop rectangle")
+    print("  W           Cycle rotation (0° → 90° → 180° → 270°)")
     print("  ENTER       Accept and save")
     print("  R           Reset rectangle")
     print("  Q           Abort")
@@ -648,13 +782,15 @@ def calibrate_crop(cap, debug=False):
     _crop_rect = None
     _crop_dragging = False
     _crop_start = None
+    crop_rotation = load_crop_rotation()
 
     # Load existing crop for reference
     existing_roi = load_crop_roi()
     if existing_roi is not None:
         x, y, w, h = existing_roi
         _crop_rect = (x, y, x + w, y + h)
-        print(f"Existing crop: ({x}, {y}) {w}x{h} — adjust or ENTER to keep")
+        rot_str = f" rot={crop_rotation}°" if crop_rotation else ""
+        print(f"Existing crop: ({x}, {y}) {w}x{h}{rot_str} — adjust or ENTER to keep")
 
     try:
         while True:
@@ -687,11 +823,29 @@ def calibrate_crop(cap, debug=False):
 
                 cv2.rectangle(display, (rx1, ry1), (rx2, ry2), (0, 255, 0), 2)
                 size_text = f"{rx2 - rx1}x{ry2 - ry1}"
+                if crop_rotation:
+                    size_text += f" rot={crop_rotation}\u00b0"
                 cv2.putText(display, size_text, (rx1, ry1 - 8),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
 
-            cv2.putText(display, "Draw rectangle around dartboard | ENTER=save  R=reset  Q=abort",
-                        (10, h_frame - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 200, 200), 1)
+                # Show rotation preview in corner
+                if crop_rotation:
+                    preview = frame[ry1:ry2, rx1:rx2].copy()
+                    preview = apply_crop(frame, (rx1, ry1, rx2-rx1, ry2-ry1), crop_rotation)
+                    ph, pw = preview.shape[:2]
+                    preview_max = 150
+                    if pw > preview_max or ph > preview_max:
+                        scale = preview_max / max(pw, ph)
+                        preview = cv2.resize(preview, (int(pw*scale), int(ph*scale)))
+                    ph, pw = preview.shape[:2]
+                    display[5:5+ph, w_frame-pw-5:w_frame-5] = preview
+                    cv2.putText(display, f"Preview ({crop_rotation}\u00b0)",
+                                (w_frame-pw-5, 5+ph+15),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 255, 0), 1)
+
+            rot_text = f"  W=rotate({crop_rotation}\u00b0)" if crop_rotation else "  W=rotate"
+            cv2.putText(display, f"Draw rectangle | ENTER=save  R=reset{rot_text}  Q=abort",
+                        (10, h_frame - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
 
             cv2.imshow(window, display)
             key = cv2.waitKey(30) & 0xFF
@@ -703,7 +857,12 @@ def calibrate_crop(cap, debug=False):
 
             elif key == ord('r'):
                 _crop_rect = None
+                crop_rotation = 0
                 print("  Rectangle reset")
+
+            elif key == ord('w'):
+                crop_rotation = (crop_rotation + 90) % 360
+                print(f"  Rotation: {crop_rotation}°")
 
             elif key in (13, 10):  # ENTER
                 if _crop_rect is None:
@@ -727,8 +886,10 @@ def calibrate_crop(cap, debug=False):
                 roi = np.array([rx1, ry1, crop_w, crop_h], dtype=np.int32)
                 save_path = config.CROP_ROI_PATH
                 save_path.parent.mkdir(parents=True, exist_ok=True)
-                np.savez(str(save_path), crop_roi=roi)
-                print(f"Crop ROI saved: ({rx1}, {ry1}) {crop_w}x{crop_h}")
+                np.savez(str(save_path), crop_roi=roi,
+                         rotation=np.array(crop_rotation, dtype=np.int32))
+                rot_str = f" rotation={crop_rotation}°" if crop_rotation else ""
+                print(f"Crop ROI saved: ({rx1}, {ry1}) {crop_w}x{crop_h}{rot_str}")
                 print(f"  Saved to {save_path}")
 
                 cv2.destroyWindow(window)
@@ -749,11 +910,28 @@ def main():
     parser.add_argument("--lens",  action="store_true", help="Run lens distortion calibration")
     parser.add_argument("--board", action="store_true", help="Run board homography calibration")
     parser.add_argument("--crop",  action="store_true", help="Select crop ROI (dartboard region)")
+    parser.add_argument("--auto", action="store_true",
+                        help="Calibrate the board with no clicks (board must be EMPTY, 20 at the top)")
+    parser.add_argument("--auto-from", type=str, default=None, metavar="IMAGE",
+                        help="Like --auto, but from a saved image of the empty board (no camera)")
+    parser.add_argument("--refine", action="store_true",
+                        help="Refine the saved board calibration from the ring colours (board must be EMPTY)")
+    parser.add_argument("--refine-from", type=str, default=None, metavar="IMAGE",
+                        help="Like --refine, but from a saved image of the empty board (no camera)")
     parser.add_argument("--no-undistort", action="store_true", help="Skip lens undistortion (match collection pipeline)")
     parser.add_argument("--debug", action="store_true", help="Show debug visualizations")
     args = parser.parse_args()
 
-    if not args.lens and not args.board and not args.crop:
+    for image_path, action in ((args.auto_from, auto_calibrate_board),
+                               (args.refine_from, refine_saved_calibration)):
+        if image_path:
+            image = cv2.imread(image_path)
+            if image is None:
+                print(f"ERROR: Could not read {image_path}")
+                sys.exit(1)
+            sys.exit(0 if action(image) else 1)
+
+    if not (args.lens or args.board or args.crop or args.refine or args.auto):
         parser.print_help()
         sys.exit(1)
 
@@ -771,6 +949,14 @@ def main():
         if args.board:
             calibrate_board(cap, debug=args.debug,
                             use_undistort=not getattr(args, 'no_undistort', False))
+        elif args.refine or args.auto:
+            image = capture_empty_board(cap, use_undistort=not args.no_undistort)
+            if image is None:
+                print("ERROR: Could not read frames from the camera.")
+            elif args.auto:
+                auto_calibrate_board(image)
+            else:
+                refine_saved_calibration(image)
     except KeyboardInterrupt:
         print("\nInterrupted — exiting cleanly.")
     finally:
