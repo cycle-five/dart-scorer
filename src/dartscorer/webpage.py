@@ -112,7 +112,7 @@ function pct(v) { return v === null || v === undefined ? "—" : Math.round(v * 
 function when(t) {
   return new Date(t * 1000).toLocaleString("en-GB", {
     weekday: "short", day: "numeric", month: "short",
-    hour: "2-digit", minute: "2-digit", hour12: false,
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   });
 }
 function sessionLabel(s) { return when(s.started_at) + (s.ended_at === null ? " · live" : ""); }
@@ -146,12 +146,25 @@ async function loadAll() {
     state.manual = false;
   } else if (!state.manual && list.default !== state.defaultId) {
     state.sessionId = list.default;       // a newer run started: follow it
+    state.selected = null; state.editing = null; state.adding = null;
   }
   state.defaultId = list.default;
   state.session = state.sessionId === null ? null : await api("GET", "/api/sessions/" + state.sessionId);
 }
 
-async function refresh() {
+let refreshing = null, refreshAgain = false;
+function refresh() {
+  if (refreshing) { refreshAgain = true; return refreshing; }
+  refreshing = (async () => {
+    do {
+      refreshAgain = false;
+      await refreshOnce();
+    } while (refreshAgain);
+  })().finally(() => { refreshing = null; });
+  return refreshing;
+}
+
+async function refreshOnce() {
   try {
     const v = await api("GET", "/api/version");
     await loadAll();
@@ -160,8 +173,19 @@ async function refresh() {
   } catch (e) {
     state.offline = true;
   }
+  renderUnlessPicking();
+}
+
+// A focused <select> has its popup destroyed by a re-render; wait for it.
+let deferred = false;
+function renderUnlessPicking() {
+  const a = document.activeElement;
+  if (a && a.tagName === "SELECT") { deferred = true; return; }
   render();
 }
+document.addEventListener("focusout", ev => {
+  if (deferred && ev.target.tagName === "SELECT") { deferred = false; setTimeout(render, 0); }
+});
 
 let polling = false;
 async function poll() {
@@ -248,6 +272,7 @@ function buildHeader() {
     state.sessionId = parseInt(sel.value, 10);
     state.manual = state.sessionId !== state.defaultId;
     state.selected = null; state.editing = null; state.adding = null;
+    sel.blur();
     refresh();
   });
   h.appendChild(sel);
@@ -489,6 +514,8 @@ document.addEventListener("keydown", ev => {
     state.editing = null; state.adding = null; render(); return;
   }
   if (typing()) return;
+  const tag = document.activeElement && document.activeElement.tagName;
+  if (tag === "BUTTON" && (ev.key === "Enter" || ev.key.length === 1)) return;
   const order = displayOrder();
   const i = order.indexOf(state.selected);
   const cur = state.selected === null ? null : findDart(state.selected);

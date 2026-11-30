@@ -234,18 +234,30 @@ def page_url(port: int) -> str:
     return f"http://127.0.0.1:{port}/"
 
 
-def main() -> None:
+def parse_args(argv=None):
+    """Command line -> (port, db_path, frames_dir, open_browser).
+
+    db_path and frames_dir are None (the configured record) unless --db is
+    given; then frames live in ``<db dir>/frames``.
+    """
     parser = argparse.ArgumentParser(description="Browse and edit the dart record")
     parser.add_argument("--port", type=int, default=config.WEB_PORT)
+    parser.add_argument("--db", type=Path, default=None, help="serve this database instead")
     parser.add_argument("--no-browser", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    frames = None if args.db is None else args.db.parent / "frames"
+    return args.port, args.db, frames, not args.no_browser
+
+
+def main() -> None:
+    port, db_path, frames_dir, open_browser = parse_args()
     try:
-        httpd = make_server(args.port)
+        httpd = make_server(port, db_path, frames_dir)
     except OSError as e:
-        sys.exit(f"cannot listen on port {args.port}: {e}")
+        sys.exit(f"cannot listen on port {port}: {e}")
     url = page_url(httpd.server_address[1])
     print(url, flush=True)
-    if not args.no_browser:
+    if open_browser:
         webbrowser.open(url)
     try:
         httpd.serve_forever()

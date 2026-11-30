@@ -1,12 +1,14 @@
 """Write a demo dart record to exercise the history editor page.
 
-    uv run python scripts/seed_record.py [--db PATH] [--live]
+    uv run python scripts/seed_record.py [--db PATH] [--live] [--force]
 
 Never touches the real record (default: data/demo.db). Two sessions: one
 ended, with 6 rounds covering every status and flag, and one still open.
 With --live, keeps adding one scored dart every 2 seconds to the open
-session until Ctrl-C. Serve it with:  uv run python -m dartscorer.webapp
-(pointing the server at the same db is up to the caller).
+session until Ctrl-C. Frames go in <db dir>/frames, which is what the server
+serves. --force deletes an existing demo db (and WAL/SHM files) and that
+frames directory first; it refuses to touch the real record.
+Serve it with:  uv run dartboard --db PATH --port 8799
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import argparse
 import os
 import random
+import shutil
 import time
 from pathlib import Path
 
@@ -131,12 +134,20 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--db", default=str(config.RECORD_DB_PATH.parent / "demo.db"))
     p.add_argument("--live", action="store_true")
+    p.add_argument("--force", action="store_true", help="replace an existing demo db")
     args = p.parse_args()
     db_path = Path(args.db)
-    if db_path.exists():
-        raise SystemExit(f"{db_path} already exists; delete it first")
+    if db_path.resolve() == config.RECORD_DB_PATH.resolve():
+        raise SystemExit("refusing to write the real record; pick another --db")
+    if args.force:
+        for suffix in ("", "-wal", "-shm"):
+            Path(str(db_path) + suffix).unlink(missing_ok=True)
+        shutil.rmtree(db_path.parent / "frames", ignore_errors=True)
+    elif db_path.exists():
+        raise SystemExit(f"{db_path} already exists; use --force to replace it")
     rec, live, rid, s = seed(db_path)
     print(f"seeded {db_path}: {len(rec.list_sessions())} sessions")
+    print(f"serve it with: uv run dartboard --db {db_path} --port 8799")
     if args.live:
         run_live(rec, live, rid, s)
     rec.close()

@@ -204,3 +204,13 @@ def test_page_is_self_contained(server):
     assert "/api/version" in page
     for banned in ('src="http', 'href="http', "//cdn", "@import", "innerHTML"):
         assert banned not in page, banned
+
+
+def test_parse_args_db_sets_frames_beside_it(tmp_path):
+    from dartscorer.webapp import parse_args
+
+    db = tmp_path / "demo.db"
+    assert parse_args(["--db", str(db), "--port", "8799", "--no-browser"]) == (
+        8799, db, tmp_path / "frames", False)
+    port, db_path, frames, browser = parse_args([])
+    assert (db_path, frames, browser) == (None, None, True)
