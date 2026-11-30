@@ -43,6 +43,7 @@ class SessionRecorder:
         self._mapping = mapping
         self._record = None
         self._disabled = False
+        self._read_failed = False
         self._round_id = None
         self._round_number = 0
         self.session_id = None
@@ -145,3 +146,23 @@ class SessionRecorder:
             self._record.correct(self.last_dart_id, text)
             return True
         return self._guard(go, False)
+
+    # -- reads -----------------------------------------------------------
+
+    def current_round_darts(self) -> list[dict] | None:
+        """The live darts of the round in progress ([] before the first dart of
+        a round); None when disabled or the read fails. A failed read prints one
+        line per outage and never disables writing."""
+        if self._disabled or self._record is None:
+            return None
+        if self._round_id is None:
+            return []
+        try:
+            darts = self._record.round_darts(self._round_id)
+        except Exception as e:
+            if not self._read_failed:
+                self._out(f"record: could not read the round ({e}) — scoring continues")
+            self._read_failed = True
+            return None
+        self._read_failed = False
+        return darts

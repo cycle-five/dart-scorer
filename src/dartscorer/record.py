@@ -343,6 +343,13 @@ class Record:
         row = self._db.execute("SELECT * FROM darts WHERE id = ?", (dart_id,)).fetchone()
         return None if row is None else self._dart_dict(row)
 
+    def round_darts(self, round_id: int) -> list[dict]:
+        """The live darts of a round in position order ([] for an unknown round)."""
+        rows = self._db.execute(
+            "SELECT * FROM darts WHERE round_id = ? AND status != 'deleted' "
+            "ORDER BY position IS NULL, position, id", (round_id,)).fetchall()
+        return [self._dart_dict(r) for r in rows]
+
     # -- owner edits ----------------------------------------------------
 
     @staticmethod

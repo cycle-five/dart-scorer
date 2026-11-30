@@ -248,3 +248,48 @@ def test_dart_recorded_with_null_board_when_mapping_missing(tmp_path):
     rec.end()
     dart = peek(tmp_path).get_dart(1)
     assert dart["board_x_mm"] is None and dart["board_y_mm"] is None
+
+
+def test_current_round_darts_follows_the_round(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    assert rec.current_round_darts() == []
+    rec.dart_scored(det("S9"), FRAME)
+    rec.dart_scored(det("T20"), FRAME)
+    assert [d["segment"] for d in rec.current_round_darts()] == ["S9", "T20"]
+    other = peek(tmp_path)
+    other.correct(rec.last_dart_id, "d16")
+    other.close()
+    assert [d["segment"] for d in rec.current_round_darts()] == ["S9", "D16"]
+    rec.round_over()
+    assert rec.current_round_darts() == []
+    assert out == []
+
+
+def test_current_round_darts_is_none_when_disabled(tmp_path):
+    rec = SessionRecorder(tmp_path / "no" / "x" / "r.db", tmp_path / "frames", out=lambda s: None)
+    rec._disabled = True
+    out = []
+    rec._out = out.append
+    assert rec.current_round_darts() is None
+    assert out == []
+
+
+def test_read_failure_does_not_disable_writing(tmp_path, monkeypatch):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    rec.dart_scored(det("S9"), FRAME)
+    calls = {"n": 0}
+    real = Record.round_darts
+
+    def flaky(self, round_id):
+        calls["n"] += 1
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(Record, "round_darts", flaky)
+    assert rec.current_round_darts() is None
+    assert rec.current_round_darts() is None
+    assert len([o for o in out if o.startswith("record: ")]) == 1
+    monkeypatch.setattr(Record, "round_darts", real)
+    assert rec.dart_scored(det("S5"), FRAME) is not None
+    assert [d["segment"] for d in rec.current_round_darts()] == ["S9", "S5"]
