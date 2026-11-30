@@ -125,3 +125,65 @@ def test_lens_center_follows_the_crop():
     assert boardfit.lens_center_in_crop(None) == (w / 2, h / 2)
     assert boardfit.lens_center_in_crop((92, 0, 640, 541)) == (w / 2 - 92, h / 2)
     assert boardfit.lens_center_in_crop((92, 0, 640, 541), rotation=90) == (320.0, 270.5)
+
+
+# --- automatic calibration (no clicks) --------------------------------------
+
+def _rolled(mapping, deg):
+    """The same camera view with the board turned by `deg` in its own plane."""
+    return boardfit._rotated(mapping, deg)
+
+
+def _max_error_mm(found, truth):
+    probe = np.array([[C[0] + r * np.sin(t), C[1] - r * np.cos(t)]
+                      for r in (0, 60, 103, 135, 166, 170) for t in np.radians(np.arange(0, 360, 18))])
+    return np.linalg.norm(found.to_board_many(truth.to_image_many(probe)) - probe, axis=1).max()
+
+
+@pytest.mark.parametrize("roll", [0.0, 6.0, -11.0])
+def test_auto_calibration_matches_the_true_board_without_clicks(roll):
+    truth = _rolled(true_mapping(k1=-0.10), roll)
+    found, rep = boardfit.auto_calibrate(render_board(truth), LENS_CENTER)
+    assert rep["ok"], rep["reason"]
+    assert rep["rms_after"] < 0.35
+    assert _max_error_mm(found, truth) < 0.8
+    assert found.k1 == pytest.approx(-0.10, abs=0.02)
+
+
+def test_sector_phase_reads_rotation_from_the_colours():
+    truth = true_mapping(k1=0.0)
+    img = render_board(truth)
+    delta, strength = boardfit.sector_phase(img, truth)
+    assert min(delta, 36 - delta) < 0.3 and strength > 0.8
+    delta, _ = boardfit.sector_phase(img, _rolled(truth, 5.0))
+    assert delta == pytest.approx(5.0, abs=0.3)
+
+
+def test_auto_calibration_refuses_a_badly_rotated_picture():
+    truth = _rolled(true_mapping(k1=-0.05), 18.0)   # a cream sector is now on top
+    found, rep = boardfit.auto_calibrate(render_board(truth), LENS_CENTER)
+    # 18 degrees is exactly ambiguous: it must not silently return a board
+    # that is one sector out.
+    assert found is None or _max_error_mm(found, truth) < 0.8
+
+
+def test_auto_calibration_fails_cleanly_without_a_board():
+    found, rep = boardfit.auto_calibrate(np.full((*SIZE, 3), 90, np.uint8), LENS_CENTER)
+    assert found is None and not rep["ok"] and rep["reason"]
+
+
+def test_auto_calibrate_board_writes_a_loadable_file(tmp_path, monkeypatch):
+    from dartscorer import calibrate
+    path = tmp_path / "board_homography.npz"
+    monkeypatch.setattr(config, "BOARD_HOMOGRAPHY_PATH", path)
+    monkeypatch.setattr(calibrate, "load_crop_roi", lambda: None)
+    monkeypatch.setattr(calibrate, "load_crop_rotation", lambda: 0)
+    truth = true_mapping(k1=0.0)
+    np.savez(path, homography=np.eye(3))                      # an older calibration
+    assert calibrate.auto_calibrate_board(render_board(truth))
+    assert len(list(tmp_path.glob("board_homography.2*.npz"))) == 1   # old one kept
+    assert _max_error_mm(board.load_board_mapping(path), truth) < 1.0
+    # a failed attempt must leave the file alone
+    before = path.read_bytes()
+    assert not calibrate.auto_calibrate_board(np.full((*SIZE, 3), 90, np.uint8))
+    assert path.read_bytes() == before

@@ -623,8 +623,7 @@ def refine_saved_calibration(image_bgr):
         print(f"Ring refinement skipped: {rep['reason']}")
         return False
 
-    backup = path.with_name(path.stem + ".backup.npz")
-    path.replace(backup)
+    backup = _backup_calibration(path)
     data.update(click_homography=np.asarray(start), homography=mapping.H,
                 lens_k1=mapping.k1, lens_center=np.array(mapping.lens_center),
                 ring_rms_mm=rep["rms_after"])
@@ -633,6 +632,52 @@ def refine_saved_calibration(image_bgr):
           f"{rep['rms_before']:.2f} mm -> {rep['rms_after']:.2f} mm rms "
           f"(worst {rep['worst_before']:.1f} -> {rep['worst_after']:.1f} mm), lens k1={mapping.k1:+.4f}")
     print(f"Saved to {path} (previous kept as {backup.name})")
+    return True
+
+
+def _backup_calibration(path):
+    """Move the current calibration aside under a timestamped name."""
+    import time
+    backup = path.with_name(f"{path.stem}.{time.strftime('%Y%m%d_%H%M%S')}.npz")
+    path.replace(backup)
+    return backup
+
+
+def auto_calibrate_board(image_bgr):
+    """Calibrate the board from an image of the EMPTY board, with no clicks.
+
+    Rings set position, tilt and the lens term; the black/cream sectors set
+    rotation (20 must be near the top of the picture). Writes the same file
+    as the click calibration and keeps any previous one under a timestamp.
+
+    Returns True on success; on failure nothing is changed.
+    """
+    from dartscorer import boardfit
+
+    center = boardfit.lens_center_in_crop(load_crop_roi(), load_crop_rotation())
+    mapping, rep = boardfit.auto_calibrate(image_bgr, center)
+    if mapping is None:
+        print(f"Automatic calibration failed: {rep['reason']}")
+        print("Fall back to clicking: uv run calibrate --board --no-undistort")
+        return False
+
+    path = config.BOARD_HOMOGRAPHY_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup = _backup_calibration(path) if path.exists() else None
+    targets = np.array(_compute_canonical_destinations(1.0))
+    outline = mapping.to_image_many(targets)  # where the bull and outer wire are in the picture
+    h, w = image_bgr.shape[:2]
+    lo = np.clip(outline.min(axis=0) - config.ROI_PADDING, 0, None)
+    hi = np.minimum(outline.max(axis=0) + config.ROI_PADDING, [w, h])
+    np.savez(str(path), homography=mapping.H, click_homography=mapping.H,
+             lens_k1=mapping.k1, lens_center=np.array(mapping.lens_center),
+             ellipse_center=outline[0], click_points=outline, scale_factor=1.0,
+             board_roi=np.array([lo[0], lo[1], hi[0], hi[1]], dtype=np.int32),
+             ring_rms_mm=rep["rms_after"], auto=True)
+    print(f"Automatic calibration: {rep['n_points']} ring edge points, ring error "
+          f"{rep['rms_after']:.2f} mm rms (worst {rep['worst_after']:.1f} mm), "
+          f"lens k1={mapping.k1:+.4f}, 20 is {rep['tilt_deg']:+.1f} degrees from straight up")
+    print(f"Saved to {path}" + (f" (previous kept as {backup.name})" if backup else ""))
     return True
 
 
@@ -865,6 +910,10 @@ def main():
     parser.add_argument("--lens",  action="store_true", help="Run lens distortion calibration")
     parser.add_argument("--board", action="store_true", help="Run board homography calibration")
     parser.add_argument("--crop",  action="store_true", help="Select crop ROI (dartboard region)")
+    parser.add_argument("--auto", action="store_true",
+                        help="Calibrate the board with no clicks (board must be EMPTY, 20 at the top)")
+    parser.add_argument("--auto-from", type=str, default=None, metavar="IMAGE",
+                        help="Like --auto, but from a saved image of the empty board (no camera)")
     parser.add_argument("--refine", action="store_true",
                         help="Refine the saved board calibration from the ring colours (board must be EMPTY)")
     parser.add_argument("--refine-from", type=str, default=None, metavar="IMAGE",
@@ -873,14 +922,16 @@ def main():
     parser.add_argument("--debug", action="store_true", help="Show debug visualizations")
     args = parser.parse_args()
 
-    if args.refine_from:
-        image = cv2.imread(args.refine_from)
-        if image is None:
-            print(f"ERROR: Could not read {args.refine_from}")
-            sys.exit(1)
-        sys.exit(0 if refine_saved_calibration(image) else 1)
+    for image_path, action in ((args.auto_from, auto_calibrate_board),
+                               (args.refine_from, refine_saved_calibration)):
+        if image_path:
+            image = cv2.imread(image_path)
+            if image is None:
+                print(f"ERROR: Could not read {image_path}")
+                sys.exit(1)
+            sys.exit(0 if action(image) else 1)
 
-    if not args.lens and not args.board and not args.crop and not args.refine:
+    if not (args.lens or args.board or args.crop or args.refine or args.auto):
         parser.print_help()
         sys.exit(1)
 
@@ -898,10 +949,12 @@ def main():
         if args.board:
             calibrate_board(cap, debug=args.debug,
                             use_undistort=not getattr(args, 'no_undistort', False))
-        elif args.refine:
+        elif args.refine or args.auto:
             image = capture_empty_board(cap, use_undistort=not args.no_undistort)
             if image is None:
                 print("ERROR: Could not read frames from the camera.")
+            elif args.auto:
+                auto_calibrate_board(image)
             else:
                 refine_saved_calibration(image)
     except KeyboardInterrupt:

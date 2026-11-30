@@ -61,8 +61,8 @@ test_tipdata.py     Unit tests for splits, tip labels, detector helpers
 
 ```bash
 uv run calibrate --crop                                     # Set crop region
-uv run calibrate --board --no-undistort                     # Board homography
-uv run calibrate --refine --no-undistort                    # Re-fit calibration to ring colours (EMPTY board, no clicking)
+uv run calibrate --auto --no-undistort                      # Board calibration, no clicks (EMPTY board, 20 at top)
+uv run calibrate --board --no-undistort                     # Fallback: 21-click calibration (then auto-refined)
 uv run collect collect --trigger video --no-undistort        # Full collection
 uv run collect capture --trigger video --no-undistort        # Capture-only
 uv run collect label                                        # Label previously captured frames
@@ -88,7 +88,9 @@ uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py -v   # Ru
 - All data lives under `data/` which is gitignored
 - Board homography MUST be calibrated with same undistort setting as collection (both --no-undistort or both without)
 - Board calibration is a `board.BoardMapping` (homography + one lens term), loaded with `board.load_board_mapping()`. Never load `["homography"]` from the npz directly or invert it by hand; use `apply_homography` / `image_from_board`, which accept either form
-- The 21 clicks only seed the calibration. `boardfit.py` then fits it to the red/green ring edges of the empty board (ring error 1.7 mm -> 0.4 mm). `calibrate --board` does this automatically; `--refine` redoes it without clicking
+- Preferred calibration is `calibrate --auto`: rings give position/tilt/lens, the black/cream sectors give rotation. No clicks, no checkerboard. It needs an empty board with 20 within ~17° of straight up, and refuses otherwise
+- `calibrate --lens` (checkerboard) and `data/lens_params.npz` are legacy: collection runs `--no-undistort` and the board fit estimates the lens term itself
+- In the click fallback, the 21 clicks only seed the calibration. `boardfit.py` then fits it to the red/green ring edges of the empty board (ring error 1.7 mm -> 0.4 mm). `calibrate --board` does this automatically; `--refine` redoes it without clicking
 - The calibration is in CROPPED-frame pixels. Tips never get a crop offset added
 - When classes change, run `scripts/generate_dataset_yaml.py` to update dataset.yaml
 
