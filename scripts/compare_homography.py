@@ -40,16 +40,13 @@ def _draw_homography_overlay(display, homography, crop_offset=(0, 0), alpha=0.4)
     """
     import math
 
-    H_inv = np.linalg.inv(homography)
     cx, cy = config.CANONICAL_CENTER
     ox, oy = crop_offset
 
     def canon_to_cam(px, py):
         """Transform canonical board coords to cropped camera coords."""
-        pts = np.array([[[px, py]]], dtype=np.float32)
-        transformed = cv2.perspectiveTransform(pts, H_inv)
-        cam_x = float(transformed[0][0][0]) - ox
-        cam_y = float(transformed[0][0][1]) - oy
+        ix, iy = board.image_from_board((px, py), homography)
+        cam_x, cam_y = ix - ox, iy - oy
         return int(round(cam_x)), int(round(cam_y))
 
     # Draw ring circles as polygons (circles warp to ellipses under perspective)
@@ -437,8 +434,7 @@ def main():
         print("Run 'python calibrate.py --board' first.")
         sys.exit(1)
 
-    hom_data = np.load(str(config.BOARD_HOMOGRAPHY_PATH), allow_pickle=False)
-    homography = hom_data['homography']
+    homography = board.load_board_mapping()
 
     # Crop offset: only needed if homography was calibrated on uncropped frames.
     # If calibrated with --no-undistort (matching collection pipeline), the

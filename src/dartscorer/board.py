@@ -11,19 +11,114 @@ import numpy as np
 from dartscorer import config
 
 
+LENS_SCALE_PX = 500.0  # radius unit for the lens term, keeps k1 well scaled
+
+
+class BoardMapping:
+    """Camera pixel <-> board mapping: one radial lens term, then a homography.
+
+    A bare homography assumes an ideal pinhole camera. This webcam's lens
+    bends the picture slightly, more towards the frame edges, which no
+    homography can represent: fitted alone it left the triple ring ~1.3 mm
+    one way and the outer double wire ~0.9 mm the other. One radial term
+    (k1) about the lens centre removes that.
+
+    Anything that takes a "homography" in this package accepts either a 3x3
+    array or a BoardMapping.
+    """
+
+    def __init__(self, homography, k1=0.0, lens_center=(0.0, 0.0)):
+        self.H = np.asarray(homography, dtype=np.float64)
+        self.k1 = float(k1)
+        self.lens_center = (float(lens_center[0]), float(lens_center[1]))
+        self._H_inv = np.linalg.inv(self.H)
+
+    def undistort(self, pts):
+        """Remove lens distortion from an (N, 2) array of pixel points."""
+        pts = np.asarray(pts, dtype=np.float64).reshape(-1, 2)
+        if self.k1 == 0.0:
+            return pts
+        c = np.array(self.lens_center)
+        q = (pts - c) / LENS_SCALE_PX
+        r2 = (q ** 2).sum(axis=1, keepdims=True)
+        return c + LENS_SCALE_PX * q * (1.0 + self.k1 * r2)
+
+    def distort(self, pts):
+        """Inverse of undistort (fixed-point iteration)."""
+        pts = np.asarray(pts, dtype=np.float64).reshape(-1, 2)
+        if self.k1 == 0.0:
+            return pts
+        c = np.array(self.lens_center)
+        qu = (pts - c) / LENS_SCALE_PX
+        qd = qu.copy()
+        for _ in range(20):
+            r2 = (qd ** 2).sum(axis=1, keepdims=True)
+            qd = qu / (1.0 + self.k1 * r2)
+        return c + LENS_SCALE_PX * qd
+
+    def to_board_many(self, pts):
+        """Map (N, 2) camera pixels to (N, 2) board coordinates (mm)."""
+        u = self.undistort(pts)
+        x = np.c_[u, np.ones(len(u))] @ self.H.T
+        return x[:, :2] / x[:, 2:3]
+
+    def to_image_many(self, pts):
+        """Map (N, 2) board coordinates (mm) to (N, 2) camera pixels."""
+        pts = np.asarray(pts, dtype=np.float64).reshape(-1, 2)
+        x = np.c_[pts, np.ones(len(pts))] @ self._H_inv.T
+        return self.distort(x[:, :2] / x[:, 2:3])
+
+    def to_board(self, point):
+        x, y = self.to_board_many([point])[0]
+        return float(x), float(y)
+
+    def to_image(self, point):
+        x, y = self.to_image_many([point])[0]
+        return float(x), float(y)
+
+
+def as_mapping(homography):
+    """Wrap a 3x3 array as a BoardMapping; pass a BoardMapping through."""
+    if isinstance(homography, BoardMapping):
+        return homography
+    return BoardMapping(homography)
+
+
+def load_board_mapping(path=None):
+    """Load the saved board calibration, or None if there is none.
+
+    Files written before the lens term existed load with k1 = 0, i.e. as the
+    plain homography they always were.
+    """
+    path = config.BOARD_HOMOGRAPHY_PATH if path is None else path
+    if not path.exists():
+        return None
+    data = np.load(str(path), allow_pickle=False)
+    k1 = float(data["lens_k1"]) if "lens_k1" in data.files else 0.0
+    center = data["lens_center"] if "lens_center" in data.files else (0.0, 0.0)
+    return BoardMapping(data["homography"], k1, center)
+
+
 def apply_homography(point, homography):
     """Transform a point from camera pixel space to canonical space.
 
     Args:
         point: (x, y) tuple in camera pixel coordinates.
-        homography: 3x3 homography matrix (numpy array).
+        homography: 3x3 homography matrix (numpy array) or BoardMapping.
 
     Returns:
         (x, y) tuple in canonical pixel coordinates.
     """
+    if isinstance(homography, BoardMapping):
+        return homography.to_board(point)
     pts = np.array([[[point[0], point[1]]]], dtype=np.float32)
     transformed = cv2.perspectiveTransform(pts, homography)
     return (float(transformed[0][0][0]), float(transformed[0][0][1]))
+
+
+def image_from_board(point, homography):
+    """Transform a point from canonical board space to camera pixel space."""
+    return as_mapping(homography).to_image(point)
 
 
 def pixel_to_polar(x, y):

@@ -28,7 +28,8 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds
 ```
 src/dartscorer/     Core package (installed via uv)
   config.py         All paths, constants, thresholds
-  board.py          Board geometry, scoring math
+  board.py          Board geometry, scoring math, BoardMapping
+  boardfit.py       Calibration refinement from ring colour edges
   classes_v2.py     62-class definitions (segment-only, no ordinals)
   tipdata.py        Round grouping, leak-free splits, tip label lines
   calibrate.py      Camera lens + board homography calibration
@@ -61,6 +62,7 @@ test_tipdata.py     Unit tests for splits, tip labels, detector helpers
 ```bash
 uv run calibrate --crop                                     # Set crop region
 uv run calibrate --board --no-undistort                     # Board homography
+uv run calibrate --refine --no-undistort                    # Re-fit calibration to ring colours (EMPTY board, no clicking)
 uv run collect collect --trigger video --no-undistort        # Full collection
 uv run collect capture --trigger video --no-undistort        # Capture-only
 uv run collect label                                        # Label previously captured frames
@@ -72,7 +74,7 @@ uv run train --eval                                         # Evaluate
 uv run scorer --debug                                       # Live scoring
 uv run python scripts/compare_homography.py --browse        # Compare homography vs labels
 uv run python scripts/generate_dataset_yaml.py              # Regenerate dataset.yaml
-uv run python -m pytest test_board.py test_tipdata.py -v    # Run unit tests
+uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py -v   # Run unit tests
 ```
 
 ## Important conventions
@@ -85,6 +87,9 @@ uv run python -m pytest test_board.py test_tipdata.py -v    # Run unit tests
 - Cameras are ephemeral: three are usually present (eMeet C950 = dartboard, Logitech C922 = Discord, OBS Virtual Camera) and `/dev/videoN` numbers reshuffle. The dartboard camera is found by name (`config.CAMERA_NAME`); never hard-code a device path. `DARTSCORER_CAMERA=/dev/videoN` overrides for one run
 - All data lives under `data/` which is gitignored
 - Board homography MUST be calibrated with same undistort setting as collection (both --no-undistort or both without)
+- Board calibration is a `board.BoardMapping` (homography + one lens term), loaded with `board.load_board_mapping()`. Never load `["homography"]` from the npz directly or invert it by hand; use `apply_homography` / `image_from_board`, which accept either form
+- The 21 clicks only seed the calibration. `boardfit.py` then fits it to the red/green ring edges of the empty board (ring error 1.7 mm -> 0.4 mm). `calibrate --board` does this automatically; `--refine` redoes it without clicking
+- The calibration is in CROPPED-frame pixels. Tips never get a crop offset added
 - When classes change, run `scripts/generate_dataset_yaml.py` to update dataset.yaml
 
 ## Architecture decisions to respect

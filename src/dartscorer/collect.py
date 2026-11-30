@@ -1235,17 +1235,11 @@ def collect_data(
     homography = None
     board_center = None  # board center in crop-pixel space for bbox expansion
     if config.BOARD_HOMOGRAPHY_PATH.exists():
-        hom_data = np.load(str(config.BOARD_HOMOGRAPHY_PATH), allow_pickle=False)
-        homography = hom_data["homography"]
+        homography = board.load_board_mapping()
         print("Board homography loaded — segment guess enabled")
         # Compute board center in crop-pixel space (inverse homography from canonical center)
         try:
-            H_inv = np.linalg.inv(homography)
-            cx_can, cy_can = config.CANONICAL_CENTER
-            pts = np.array([[[float(cx_can), float(cy_can)]]], dtype=np.float32)
-            transformed = cv2.perspectiveTransform(pts, H_inv)
-            bc_full_x = float(transformed[0][0][0])
-            bc_full_y = float(transformed[0][0][1])
+            bc_full_x, bc_full_y = board.image_from_board(config.CANONICAL_CENTER, homography)
             # Subtract crop offset to get crop-space coordinates
             if crop_roi is not None:
                 cx_off, cy_off, _, _ = crop_roi
@@ -2033,8 +2027,7 @@ def capture_only(
     # Load homography for geometry classification
     homography = None
     if config.BOARD_HOMOGRAPHY_PATH.exists():
-        hom_data = np.load(str(config.BOARD_HOMOGRAPHY_PATH), allow_pickle=False)
-        homography = hom_data["homography"]
+        homography = board.load_board_mapping()
         print("Board homography loaded")
 
     # Load YOLO model for prediction overlay
@@ -2364,8 +2357,7 @@ def label_offline(outdir=None, box_size=30):
     # Load homography for guessing
     homography = None
     if config.BOARD_HOMOGRAPHY_PATH.exists():
-        hom_data = np.load(str(config.BOARD_HOMOGRAPHY_PATH), allow_pickle=False)
-        homography = hom_data["homography"]
+        homography = board.load_board_mapping()
         print("Board homography loaded — segment guess enabled")
 
     crop_offset = (0, 0)  # homography calibrated in cropped space

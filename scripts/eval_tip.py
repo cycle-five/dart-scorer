@@ -36,7 +36,7 @@ import cv2
 import numpy as np
 
 from dartscorer import config
-from dartscorer.board import apply_homography
+from dartscorer.board import apply_homography, load_board_mapping
 from dartscorer.tipdata import stem_day
 from dartscorer.yolo_detector import score_tip, tips_from_result
 
@@ -89,10 +89,7 @@ def main():
     if not stems:
         sys.exit(f"No frames in {img_dir}")
 
-    H = None
-    mm_per_px = None
-    if config.BOARD_HOMOGRAPHY_PATH.exists():
-        H = np.load(str(config.BOARD_HOMOGRAPHY_PATH), allow_pickle=False)["homography"]
+    H = load_board_mapping()
 
     model = YOLO(args.weights)
     n_gt = n_found = n_false = frames_exact = 0

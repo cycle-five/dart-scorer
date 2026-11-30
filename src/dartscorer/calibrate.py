@@ -586,8 +586,71 @@ def calibrate_board(cap, debug=False, use_undistort=True):
              board_roi=board_roi)
     print(f"Board homography saved to: {save_path}")
 
+    # Tighten the click calibration against the board's own ring edges.
+    refine_saved_calibration(captured_frame)
+
     print("Board calibration complete.\n")
     return True
+
+
+def refine_saved_calibration(image_bgr):
+    """Refine the saved board calibration from an image of the EMPTY board.
+
+    Fits homography + a lens term to the red/green ring edges (see
+    boardfit.py) and rewrites the calibration file, keeping the previous one
+    as board_homography.backup.npz. Leaves the file untouched if the rings
+    cannot be found or the fit is no better.
+
+    Returns True if the calibration was updated.
+    """
+    from dartscorer import boardfit
+    from dartscorer.board import load_board_mapping
+
+    path = config.BOARD_HOMOGRAPHY_PATH
+    if not path.exists():
+        print("ERROR: No board calibration to refine. Run: uv run calibrate --board --no-undistort")
+        return False
+    data = dict(np.load(str(path), allow_pickle=False))
+    if "click_points" not in data:
+        print("ERROR: Calibration has no click points; re-run calibrate --board.")
+        return False
+    # Always restart from the plain click homography so refining twice is safe.
+    start = data.get("click_homography", data["homography"])
+    targets = np.array(_compute_canonical_destinations(float(data.get("scale_factor", 1.0))))
+    center = boardfit.lens_center_in_crop(load_crop_roi(), load_crop_rotation())
+    mapping, rep = boardfit.refine_mapping(image_bgr, start, data["click_points"], targets, center)
+    if not rep["ok"]:
+        print(f"Ring refinement skipped: {rep['reason']}")
+        return False
+
+    backup = path.with_name(path.stem + ".backup.npz")
+    path.replace(backup)
+    data.update(click_homography=np.asarray(start), homography=mapping.H,
+                lens_k1=mapping.k1, lens_center=np.array(mapping.lens_center),
+                ring_rms_mm=rep["rms_after"])
+    np.savez(str(path), **data)
+    print(f"Ring refinement: {rep['n_points']} edge points. Ring error "
+          f"{rep['rms_before']:.2f} mm -> {rep['rms_after']:.2f} mm rms "
+          f"(worst {rep['worst_before']:.1f} -> {rep['worst_after']:.1f} mm), lens k1={mapping.k1:+.4f}")
+    print(f"Saved to {path} (previous kept as {backup.name})")
+    return True
+
+
+def capture_empty_board(cap, n_frames=15, use_undistort=False):
+    """Grab a median of several frames, cropped like every other pipeline stage."""
+    lens = load_lens_params() if use_undistort and config.LENS_PARAMS_PATH.exists() else None
+    crop_roi, rotation = load_crop_roi(), load_crop_rotation()
+    frames = []
+    for _ in range(n_frames + 10):
+        ok, frame = cap.read()
+        if not ok:
+            continue
+        if lens is not None:
+            frame = undistort_frame(frame, *lens)
+        frames.append(apply_crop(frame, crop_roi, rotation))
+    if len(frames) < 3:
+        return None
+    return np.median(np.stack(frames[-n_frames:]), axis=0).astype(np.uint8)
 
 
 # ---------------------------------------------------------------------------
@@ -802,11 +865,22 @@ def main():
     parser.add_argument("--lens",  action="store_true", help="Run lens distortion calibration")
     parser.add_argument("--board", action="store_true", help="Run board homography calibration")
     parser.add_argument("--crop",  action="store_true", help="Select crop ROI (dartboard region)")
+    parser.add_argument("--refine", action="store_true",
+                        help="Refine the saved board calibration from the ring colours (board must be EMPTY)")
+    parser.add_argument("--refine-from", type=str, default=None, metavar="IMAGE",
+                        help="Like --refine, but from a saved image of the empty board (no camera)")
     parser.add_argument("--no-undistort", action="store_true", help="Skip lens undistortion (match collection pipeline)")
     parser.add_argument("--debug", action="store_true", help="Show debug visualizations")
     args = parser.parse_args()
 
-    if not args.lens and not args.board and not args.crop:
+    if args.refine_from:
+        image = cv2.imread(args.refine_from)
+        if image is None:
+            print(f"ERROR: Could not read {args.refine_from}")
+            sys.exit(1)
+        sys.exit(0 if refine_saved_calibration(image) else 1)
+
+    if not args.lens and not args.board and not args.crop and not args.refine:
         parser.print_help()
         sys.exit(1)
 
@@ -824,6 +898,12 @@ def main():
         if args.board:
             calibrate_board(cap, debug=args.debug,
                             use_undistort=not getattr(args, 'no_undistort', False))
+        elif args.refine:
+            image = capture_empty_board(cap, use_undistort=not args.no_undistort)
+            if image is None:
+                print("ERROR: Could not read frames from the camera.")
+            else:
+                refine_saved_calibration(image)
     except KeyboardInterrupt:
         print("\nInterrupted — exiting cleanly.")
     finally:

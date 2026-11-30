@@ -114,23 +114,24 @@ def main():
     args = parser.parse_args()
 
     # --- Load homography ---
-    homography = None
-    if config.BOARD_HOMOGRAPHY_PATH.exists():
-        data = np.load(str(config.BOARD_HOMOGRAPHY_PATH), allow_pickle=False)
-        homography = data["homography"]
-        print("Board homography loaded.")
+    from dartscorer.board import load_board_mapping
+    homography = load_board_mapping()
+    if homography is not None:
+        print(f"Board calibration loaded (lens k1={homography.k1:+.4f}).")
     else:
-        print("WARNING: No board homography found. Scoring will not work.")
-        print("Run: uv run python calibrate.py --board")
+        print("WARNING: No board calibration found. Scoring will not work.")
+        print("Run: uv run calibrate --board --no-undistort")
 
     # --- Crop ROI ---
     from dartscorer.calibrate import open_camera, load_crop_roi, load_crop_rotation, apply_crop
     crop_roi = load_crop_roi()
     crop_rotation = load_crop_rotation()
+    # The board calibration is made on the cropped frame, like collection,
+    # so tips need no offset. (Adding the crop origin here shifted every
+    # live score sideways whenever the crop did not start at x=0.)
     crop_offset = (0, 0)
     if crop_roi is not None:
         x, y, w, h = crop_roi
-        crop_offset = (x, y)
         rot_str = f" rot={crop_rotation}°" if crop_rotation else ""
         print(f"Crop ROI: ({x}, {y}) {w}x{h}{rot_str}")
 

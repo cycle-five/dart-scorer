@@ -20,7 +20,7 @@ import cv2
 import numpy as np
 
 from dartscorer import config
-from dartscorer.board import classify_dart, apply_homography
+from dartscorer.board import classify_dart, apply_homography, image_from_board
 from dartscorer.classes_v2 import ID_TO_CLASS, parse_class_name, NUM_CLASSES
 
 
@@ -199,12 +199,8 @@ class YOLODartDetector:
         self.board_center = None
         if homography is not None:
             try:
-                H_inv = np.linalg.inv(homography)
-                cx, cy = config.CANONICAL_CENTER
-                pts = np.array([[[cx, cy]]], dtype=np.float32)
-                transformed = cv2.perspectiveTransform(pts, H_inv)
-                bcx = float(transformed[0][0][0]) - crop_offset[0]
-                bcy = float(transformed[0][0][1]) - crop_offset[1]
+                bx, by = image_from_board(config.CANONICAL_CENTER, homography)
+                bcx, bcy = bx - crop_offset[0], by - crop_offset[1]
                 self.board_center = (bcx, bcy)
             except Exception:
                 pass
