@@ -277,7 +277,7 @@ function buildHeader() {
   });
   h.appendChild(sel);
   const s = state.session;
-  h.appendChild(el("span", "count", s ? plural(s.darts, "dart") + " · " + plural(s.rounds.length, "round") : ""));
+  h.appendChild(el("span", "count", s ? plural(s.darts, "dart") + " · " + plural(s.round_count, "round") : ""));
   h.appendChild(el("span", "grow"));
   const btn = el("button", state.onlyReview ? "on" : "", "needs review: " + (s ? s.needs_review : 0));
   btn.dataset.fk = "review";

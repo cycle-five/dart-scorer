@@ -190,23 +190,7 @@ def main():
         print("ERROR: the tip model needs a board homography to score.")
         sys.exit(1)
 
-    # --- The record: every scored dart is written to it ---
     recorder = SessionRecorder()
-    recorder.start(str(detector.weights), "tip" if detector.tip_model else "segment")
-    if not args.no_web:
-        try:
-            import webbrowser
-            from dartscorer import webapp
-            server = webapp.start_in_thread(args.port)
-            url = webapp.page_url(args.port)
-            if server is not None:
-                print(f"History: {url}")
-            else:
-                print(f"History: {url} (already being served)")
-            if not args.no_browser:
-                webbrowser.open(url)
-        except Exception as e:
-            print(f"History page not started: {e}")
 
     # --- Optional lens undistortion ---
     lens_params = None
@@ -242,6 +226,26 @@ def main():
     print("  d = toggle debug")
     print("  y = last dart was scored right   n = wrong (then type e.g. t20, d16, sb, m + ENTER)")
     print()
+
+    # --- The record: every scored dart is written to it ---
+    # Started only now that the camera is open: open_camera() exits the
+    # process on failure, which must not leave an open session behind.
+    recorder.start(str(detector.weights), "tip" if detector.tip_model else "segment")
+    if not args.no_web:
+        try:
+            import webbrowser
+            from dartscorer import webapp
+            server = webapp.start_in_thread(args.port)
+            port = args.port if server is None else server.server_address[1]
+            url = webapp.page_url(port)
+            if server is not None:
+                print(f"History: {url}")
+            else:
+                print(f"History: {url} (not started here — port {port} in use?)")
+            if not args.no_browser:
+                webbrowser.open(url)
+        except Exception as e:
+            print(f"History page not started: {e}")
 
     try:
         while True:

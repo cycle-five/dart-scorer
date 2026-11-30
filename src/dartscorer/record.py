@@ -99,6 +99,10 @@ _EXACT_SEGMENTS = (
 )
 
 
+def is_segment(segment) -> bool:
+    return segment in _EXACT_SEGMENTS
+
+
 def parse_segment(text: str) -> str:
     """Owner-typed segment ('t20', 'S_BULL', 'm') -> canonical name."""
     cleaned = text.strip()
@@ -198,6 +202,8 @@ class Record:
         geo_agrees: bool,
         frame_path: str | None = None,
     ) -> dict:
+        if not is_segment(segment):
+            raise RecordError(f"'{segment}' is not a segment")
         tip_x, tip_y = (float(tip[0]), float(tip[1]))
         with self._write() as db:
             if db.execute("SELECT 1 FROM rounds WHERE id = ?", (round_id,)).fetchone() is None:
@@ -430,5 +436,6 @@ class Record:
                     "darts": darts,
                 }
             )
+        out["round_count"] = out["rounds"]  # same rule as list_sessions
         out["rounds"] = rounds
         return out

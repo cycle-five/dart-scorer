@@ -418,3 +418,49 @@ def test_refused_edit_changes_nothing(tmp_path):
     assert rec.version() == v
     assert rec.get_dart(d["id"]) == before
     assert rec.get_session(sid) == session
+
+
+def test_unknown_segment_is_refused_before_any_write(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    sid, rid = new_round(rec)
+    v = rec.version()
+    with pytest.raises(RecordError):
+        scored(rec, rid, "unknown")
+    assert rec.version() == v
+    assert rec.get_session(sid)["rounds"][0]["darts"] == []
+
+
+def test_session_round_count_ignores_rounds_without_live_darts(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    sid, rid = new_round(rec)
+    d = scored(rec, rid)
+    rid2 = rec.start_round(sid)
+    scored(rec, rid2)
+    rec.delete(d["id"])  # round 1 now has only a deleted dart
+    rec.start_round(sid)  # round 3 is empty
+    session = rec.get_session(sid)
+    assert len(session["rounds"]) == 3
+    assert session["round_count"] == 1
+    assert session["round_count"] == rec.list_sessions()[0]["rounds"]
+
+
+def test_restore_returns_added_and_corrected_darts_to_previous_status(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    sid, rid = new_round(rec)
+    a = rec.add_missed_dart(rid, "t20")
+    c = scored(rec, rid, "S9")
+    rec.correct(c["id"], "s12")
+    for d, status in ((a, "added"), (c, "corrected")):
+        rec.delete(d["id"])
+        assert rec.restore(d["id"])["status"] == status
+
+
+def test_restore_position_is_clamped_to_last_live_position(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    sid, rid = new_round(rec)
+    ds = [scored(rec, rid, s) for s in ("S1", "S2", "S3")]
+    rec.delete(ds[2]["id"])  # was position 3
+    rec.delete(ds[0]["id"])  # S2 is now position 1
+    restored = rec.restore(ds[2]["id"])
+    assert restored["position"] == 2
+    assert live(rec, sid) == [("S2", 1), ("S3", 2)]

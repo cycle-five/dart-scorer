@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 import cv2
 
 from dartscorer import config
-from dartscorer.record import Record, RecordError
+from dartscorer.record import Record, RecordError, is_segment
 
 
 class SessionRecorder:
@@ -91,6 +91,9 @@ class SessionRecorder:
         def go():
             if self._record is None or self.session_id is None:
                 return None
+            if not is_segment(det["segment"]):
+                self.last_dart_id = None
+                raise RecordError(f"'{det['segment']}' is not a segment; dart not recorded")
             if self._round_id is None:
                 self._round_id = self._record.start_round(self.session_id)
                 self._round_number += 1

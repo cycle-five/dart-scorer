@@ -179,3 +179,26 @@ def test_scorer_no_longer_has_log_verdict():
     assert not hasattr(scorer, "log_verdict")
     assert not hasattr(config, "VERIFIED_LOG")
     assert not hasattr(config, "VERIFIED_FRAMES_DIR")
+
+
+def test_unscoreable_dart_is_refused_without_side_effects(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    assert rec.dart_scored(det("unknown"), FRAME) is None
+    assert len(out) == 1 and out[0].startswith("record: ")
+    assert rec.last_dart_id is None
+    db = peek(tmp_path)
+    assert db.get_session(rec.session_id)["rounds"] == []
+    assert rec.dart_scored(det("S9"), FRAME) is not None
+    assert len(out) == 1
+    session = peek(tmp_path).get_session(rec.session_id)
+    assert [r["number"] for r in session["rounds"]] == [1]
+
+
+def test_confirm_after_refused_dart_does_not_touch_previous_dart(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    first = rec.dart_scored(det("S9"), FRAME)
+    rec.dart_scored(det("unknown"), FRAME)
+    assert rec.confirm_last() is False
+    assert peek(tmp_path).get_dart(first)["status"] == "unreviewed"
