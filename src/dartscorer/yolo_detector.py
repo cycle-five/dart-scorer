@@ -452,6 +452,36 @@ class YOLODartDetector:
         """Reset for a new round (darts pulled from board)."""
         self.tracker.reset()
 
+    def _draw_tip_model(self, out, detections):
+        """Debug overlay for the tip model.
+
+        Scored darts are drawn from what was locked in when they were scored
+        (position, segment, confidence), so nothing moves or changes between
+        frames. Detections that are not scored darts are shown in grey, and
+        only while the round still has room for another dart.
+        """
+        half = max(6, int(round(config.TIP_BOX_FRAC * out.shape[1] / 2)))
+        for ordinal, dart in self.tracker.confirmed.items():
+            tx, ty = dart["tip"]
+            geo_conf = dart["confidence"]
+            color = (0, 255, 0) if geo_conf > config.GEO_CONF_MODERATE else (0, 255, 255)
+            cv2.rectangle(out, (tx - half, ty - half), (tx + half, ty + half), color, 2)
+            cv2.circle(out, (tx, ty), 3, color, -1)
+            cv2.putText(out, f"{ordinal}: {dart['segment']}", (tx - half, ty - half - 8),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+            ring = config.DART_ORDINAL_COLORS.get(ordinal, (255, 255, 255))
+            cv2.circle(out, (tx, ty), 8, ring, 2)
+
+        if self.tracker.count < self.tracker.max_darts:
+            for det in detections:
+                if self.tracker.confirmed_for(det) is not None:
+                    continue
+                tx, ty = det["tip"]
+                cv2.rectangle(out, (tx - half, ty - half), (tx + half, ty + half), (160, 160, 160), 1)
+                cv2.putText(out, "settling...", (tx - half, ty - half - 8),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (160, 160, 160), 1)
+        return out
+
     def get_debug_frame(self, frame, detections):
         """Annotate frame with detection boxes, tips, and classifications."""
         out = frame.copy()
@@ -462,18 +492,13 @@ class YOLODartDetector:
             cv2.drawMarker(out, (bcx, bcy), (255, 0, 255),
                           cv2.MARKER_CROSS, 20, 1)
 
+        if self.tip_model:
+            return self._draw_tip_model(out, detections)
+
         for det in detections:
             x1, y1, x2, y2 = det["bbox"]
             conf = det["yolo_confidence"]
-            # A scored dart keeps the label it was scored with. Re-reading the
-            # segment every frame made the label flicker for darts on a wire.
-            scored = self.tracker.confirmed_for(det)
-            if scored is None and self.tip_model:
-                cv2.rectangle(out, (x1, y1), (x2, y2), (160, 160, 160), 1)
-                cv2.putText(out, "settling...", (x1, y1 - 8),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (160, 160, 160), 1)
-                continue
-            shown = scored or det
+            shown = det
             geo_conf = shown["confidence"]
             segment = shown["segment"]
             geo_agrees = shown.get("geo_agrees", True)

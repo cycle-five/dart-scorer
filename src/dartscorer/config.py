@@ -242,9 +242,12 @@ SEGMENT_WEIGHTS_PATH = PROJECT_ROOT / "runs" / "detect" / "dartscorer" / "weight
 # width (~31 px on a 625 px crop).
 TIP_BOX_FRAC = 0.05
 
-# NMS IoU for the tip model. Tips in a tight group have heavily overlapping
-# boxes, so this is looser than YOLO_DEFAULT_IOU to keep both darts.
-TIP_NMS_IOU = 0.7
+# NMS IoU for the tip model: two boxes overlapping more than this are one
+# dart. Measured on 91 held-out frames (181 darts):
+#   0.7 -> 170 found, 6 false (two of them a second box 4-5 px from a real tip)
+#   0.5 -> 170 found, 4 false (those two gone)
+# The price: at 0.5, two tips within about 10 px (7 mm) are reported as one.
+TIP_NMS_IOU = 0.5
 
 # ---------------------------------------------------------------------------
 # Scorer state machine
@@ -263,7 +266,7 @@ SCORER_CONFIRM_RADIUS_PX = 4.0
 # (pixels). Kept tight so a mis-scored dart cannot absorb a real one elsewhere.
 SCORER_MATCH_RADIUS_PX = 12.0
 # Known limit: the detector itself cannot report two tips closer than about
-# 6 px (4 mm) — its overlap suppression (TIP_NMS_IOU) merges them — so a dart
+# 10 px (7 mm) — its overlap suppression (TIP_NMS_IOU) merges them — so a dart
 # landing on top of another is not seen as a second dart. Measured on 305
 # clicked darts: one pair that close. Telling such darts apart needs the
 # before/after frame difference, not a smaller radius.
