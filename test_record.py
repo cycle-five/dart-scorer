@@ -7,7 +7,9 @@ import pytest
 from dartscorer.record import (
     NotFound,
     Record,
+    RecordError,
     flag_for,
+    parse_segment,
     segment_name,
     segment_score,
 )
@@ -201,3 +203,218 @@ def test_segment_helpers():
     assert segment_name("MISS") == "Miss"
     assert segment_score("D16") == 32
     assert segment_score("MISS") == 0
+
+
+# -- owner edits ---------------------------------------------------------
+
+
+def live(rec, sid):
+    """(segment, position) of the first round's live darts, in order."""
+    darts = rec.get_session(sid)["rounds"][0]["darts"]
+    return [(d["segment"], d["position"]) for d in darts if d["status"] != "deleted"]
+
+
+def test_parse_segment_accepts_names_and_shorthand():
+    assert parse_segment("  T20 ") == "T20"
+    assert parse_segment("d16") == "D16"
+    assert parse_segment("sb") == "S_BULL"
+    assert parse_segment("S_BULL") == "S_BULL"
+    assert parse_segment("db") == "D_BULL"
+    assert parse_segment("m") == "MISS"
+    assert parse_segment("miss") == "MISS"
+
+
+@pytest.mark.parametrize("text", ["", "s25", "t0", "x5", "20", "tt"])
+def test_parse_segment_refuses_nonsense(text):
+    with pytest.raises(RecordError, match="is not a segment"):
+        parse_segment(text)
+
+
+def test_confirm_marks_confirmed(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    _, rid = new_round(rec)
+    d = scored(rec, rid)
+    out = rec.confirm(d["id"])
+    assert out["status"] == "confirmed"
+    assert out["reviewed_at"] is not None
+    assert out["segment"] == out["model_segment"] == "S9"
+    assert rec.confirm(d["id"])["status"] == "confirmed"
+
+
+def test_correct_changes_segment_and_keeps_model_call(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    _, rid = new_round(rec)
+    d = scored(rec, rid, "S9")
+    out = rec.correct(d["id"], "s12")
+    assert out["segment"] == "S12"
+    assert out["score"] == 12
+    assert out["model_segment"] == "S9"
+    assert out["status"] == "corrected"
+    assert out["reviewed_at"] is not None
+
+
+def test_correct_to_model_segment_is_a_confirm(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    _, rid = new_round(rec)
+    a = scored(rec, rid, "S9")
+    b = scored(rec, rid, "S9")
+    assert rec.correct(a["id"], "s9")["status"] == "confirmed"
+    rec.correct(b["id"], "s12")
+    out = rec.correct(b["id"], "s9")
+    assert out["status"] == "confirmed"
+    assert out["segment"] == "S9" and out["score"] == 9
+
+
+def test_confirm_refused_on_corrected(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    _, rid = new_round(rec)
+    d = scored(rec, rid, "S9")
+    rec.correct(d["id"], "s12")
+    with pytest.raises(RecordError, match="already corrected to Single 12; correct it again"):
+        rec.confirm(d["id"])
+
+
+def test_delete_is_soft_and_renumbers(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    sid, rid = new_round(rec)
+    a, b, c = (scored(rec, rid, s) for s in ("S1", "S2", "S3"))
+    out = rec.delete(b["id"])
+    assert out["status"] == "deleted"
+    assert out["position"] is None
+    assert out["prev_status"] == "unreviewed" and out["prev_position"] == 2
+    assert live(rec, sid) == [("S1", 1), ("S3", 2)]
+    rnd = rec.get_session(sid)["rounds"][0]
+    assert rnd["total"] == 4
+    assert [d["id"] for d in rnd["darts"]] == [a["id"], c["id"], b["id"]]
+
+
+def test_restore_returns_to_old_position_and_status(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    sid, rid = new_round(rec)
+    scored(rec, rid, "S1")
+    b = scored(rec, rid, "S2")
+    scored(rec, rid, "S3")
+    rec.confirm(b["id"])
+    rec.delete(b["id"])
+    out = rec.restore(b["id"])
+    assert out["status"] == "confirmed"
+    assert out["position"] == 2
+    assert out["prev_status"] is None and out["prev_position"] is None
+    assert live(rec, sid) == [("S1", 1), ("S2", 2), ("S3", 3)]
+
+
+def test_restore_refused_into_full_round(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    _, rid = new_round(rec)
+    a = scored(rec, rid, "S1")
+    scored(rec, rid, "S2")
+    scored(rec, rid, "S3")
+    rec.delete(a["id"])
+    rec.add_missed_dart(rid, "m")
+    with pytest.raises(RecordError, match="round is full"):
+        rec.restore(a["id"])
+    with pytest.raises(RecordError, match="dart is not deleted"):
+        rec.restore(rec.get_session(1)["rounds"][0]["darts"][0]["id"])
+
+
+def test_edits_refused_on_deleted(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    _, rid = new_round(rec)
+    d = scored(rec, rid)
+    rec.delete(d["id"])
+    with pytest.raises(RecordError, match="dart is deleted; restore it first"):
+        rec.confirm(d["id"])
+    with pytest.raises(RecordError, match="dart is deleted; restore it first"):
+        rec.correct(d["id"], "s1")
+    with pytest.raises(RecordError, match="dart is already deleted"):
+        rec.delete(d["id"])
+
+
+def test_add_missed_dart_default_last_and_at_position(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    sid, rid = new_round(rec)
+    scored(rec, rid, "S1")
+    scored(rec, rid, "S2")
+    last = rec.add_missed_dart(rid, "t20")
+    assert last["position"] == 3 and last["status"] == "added"
+    assert last["segment"] == "T20" and last["score"] == 60
+    for k in ("model_segment", "tip_x", "tip_y", "yolo_confidence",
+              "geo_confidence", "geo_agrees", "frame_path"):
+        assert last[k] is None
+    assert last["reviewed_at"] is not None
+    rec.delete(last["id"])
+    first = rec.add_missed_dart(rid, "d1", position=1)
+    assert first["position"] == 1
+    assert live(rec, sid) == [("D1", 1), ("S1", 2), ("S2", 3)]
+
+
+def test_add_refused_when_full_or_bad_position(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    _, rid = new_round(rec)
+    scored(rec, rid, "S1")
+    with pytest.raises(RecordError, match="position must be 1 to 2"):
+        rec.add_missed_dart(rid, "s2", position=0)
+    with pytest.raises(RecordError, match="position must be 1 to 2"):
+        rec.add_missed_dart(rid, "s2", position=3)
+    with pytest.raises(RecordError, match="is not a segment"):
+        rec.add_missed_dart(rid, "zz")
+    scored(rec, rid, "S2")
+    scored(rec, rid, "S3")
+    with pytest.raises(RecordError, match=r"round is full \(3 darts\); delete one first"):
+        rec.add_missed_dart(rid, "s4")
+    with pytest.raises(NotFound):
+        rec.add_missed_dart(999, "s4")
+
+
+def test_correct_added_dart_stays_added(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    _, rid = new_round(rec)
+    d = rec.add_missed_dart(rid, "s5")
+    out = rec.correct(d["id"], "t5")
+    assert out["status"] == "added"
+    assert out["segment"] == "T5" and out["score"] == 15
+    assert out["model_segment"] is None
+    assert rec.confirm(d["id"])["status"] == "added"
+
+
+def test_scored_dart_accepted_into_round_filled_by_adds(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    _, rid = new_round(rec)
+    for t in ("s1", "s2", "s3"):
+        rec.add_missed_dart(rid, t)
+    assert scored(rec, rid, "S4")["position"] == 4
+
+
+def test_edits_bump_version_and_unknown_ids_raise_notfound(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    _, rid = new_round(rec)
+    d = scored(rec, rid)
+    v = rec.version()
+    for call in (
+        lambda: rec.confirm(d["id"]),
+        lambda: rec.correct(d["id"], "s2"),
+        lambda: rec.delete(d["id"]),
+        lambda: rec.restore(d["id"]),
+        lambda: rec.add_missed_dart(rid, "m"),
+    ):
+        call()
+        v += 1
+        assert rec.version() == v
+    for call in (rec.confirm, rec.delete, rec.restore, lambda i: rec.correct(i, "s1")):
+        with pytest.raises(NotFound):
+            call(9999)
+
+
+def test_refused_edit_changes_nothing(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    sid, rid = new_round(rec)
+    d = scored(rec, rid, "S9")
+    rec.correct(d["id"], "s12")
+    v, before, session = rec.version(), rec.get_dart(d["id"]), rec.get_session(sid)
+    with pytest.raises(RecordError):
+        rec.confirm(d["id"])
+    with pytest.raises(RecordError):
+        rec.correct(d["id"], "nonsense")
+    assert rec.version() == v
+    assert rec.get_dart(d["id"]) == before
+    assert rec.get_session(sid) == session

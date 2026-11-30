@@ -9,9 +9,10 @@ from __future__ import annotations
 import sqlite3
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 from . import config
-from .classes_v2 import parse_class_name
+from .classes_v2 import parse_class_name, segment_shorthand
 
 MAX_ROUND_DARTS = 3
 
@@ -93,11 +94,28 @@ CREATE INDEX IF NOT EXISTS rounds_session ON rounds(session_id);
 """
 
 
+_EXACT_SEGMENTS = (
+    {f"{ring}{n}" for ring in "SDT" for n in range(1, 21)} | {"S_BULL", "D_BULL", "MISS"}
+)
+
+
+def parse_segment(text: str) -> str:
+    """Owner-typed segment ('t20', 'S_BULL', 'm') -> canonical name."""
+    cleaned = text.strip()
+    if cleaned.upper() in _EXACT_SEGMENTS:
+        return cleaned.upper()
+    seg = segment_shorthand(cleaned)
+    if seg is None or (seg not in _EXACT_SEGMENTS):
+        raise RecordError(f"'{text}' is not a segment (try t20, d16, s5, sb, db, m)")
+    return seg
+
+
+_FULL = f"round is full ({MAX_ROUND_DARTS} darts); delete one first"
+
+
 class Record:
     def __init__(self, path=None):
         path = config.RECORD_DB_PATH if path is None else path
-        from pathlib import Path
-
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         # isolation_level=None: transactions are explicit (see _write).
         self._db = sqlite3.connect(str(path), timeout=5.0, isolation_level=None)
@@ -116,10 +134,10 @@ class Record:
         try:
             yield self._db
             self._db.execute("UPDATE meta SET version = version + 1")
+            self._db.execute("COMMIT")
         except BaseException:
             self._db.execute("ROLLBACK")
             raise
-        self._db.execute("COMMIT")
 
     def version(self) -> int:
         return self._db.execute("SELECT version FROM meta").fetchone()[0]
@@ -227,6 +245,130 @@ class Record:
     def get_dart(self, dart_id: int) -> dict | None:
         row = self._db.execute("SELECT * FROM darts WHERE id = ?", (dart_id,)).fetchone()
         return None if row is None else self._dart_dict(row)
+
+    # -- owner edits ----------------------------------------------------
+
+    @staticmethod
+    def _need_dart(db, dart_id: int) -> sqlite3.Row:
+        row = db.execute("SELECT * FROM darts WHERE id = ?", (dart_id,)).fetchone()
+        if row is None:
+            raise NotFound(f"No dart {dart_id}")
+        return row
+
+    @staticmethod
+    def _live_count(db, round_id: int) -> int:
+        return db.execute(
+            "SELECT COUNT(*) FROM darts WHERE round_id = ? AND status != 'deleted'",
+            (round_id,),
+        ).fetchone()[0]
+
+    @staticmethod
+    def _renumber(db, round_id: int) -> None:
+        ids = db.execute(
+            "SELECT id FROM darts WHERE round_id = ? AND status != 'deleted' "
+            "ORDER BY position, id",
+            (round_id,),
+        ).fetchall()
+        for pos, r in enumerate(ids, start=1):
+            db.execute("UPDATE darts SET position = ? WHERE id = ?", (pos, r["id"]))
+
+    @staticmethod
+    def _open_slot(db, round_id: int, position: int) -> None:
+        """Shift live darts at or after ``position`` one place later."""
+        db.execute(
+            "UPDATE darts SET position = position + 1 "
+            "WHERE round_id = ? AND status != 'deleted' AND position >= ?",
+            (round_id, position),
+        )
+
+    def confirm(self, dart_id: int) -> dict:
+        with self._write() as db:
+            row = self._need_dart(db, dart_id)
+            if row["status"] == "deleted":
+                raise RecordError("dart is deleted; restore it first")
+            if row["status"] == "corrected":
+                raise RecordError(
+                    f"already corrected to {segment_name(row['segment'])}; "
+                    "correct it again to change it"
+                )
+            status = "added" if row["status"] == "added" else "confirmed"
+            db.execute(
+                "UPDATE darts SET status = ?, reviewed_at = ? WHERE id = ?",
+                (status, time.time(), dart_id),
+            )
+        return self.get_dart(dart_id)
+
+    def correct(self, dart_id: int, text: str) -> dict:
+        with self._write() as db:
+            row = self._need_dart(db, dart_id)
+            if row["status"] == "deleted":
+                raise RecordError("dart is deleted; restore it first")
+            segment = parse_segment(text)
+            if row["status"] == "added":
+                status = "added"
+            elif segment == row["model_segment"]:
+                status = "confirmed"
+            else:
+                status = "corrected"
+            db.execute(
+                "UPDATE darts SET segment = ?, score = ?, status = ?, reviewed_at = ? "
+                "WHERE id = ?",
+                (segment, segment_score(segment), status, time.time(), dart_id),
+            )
+        return self.get_dart(dart_id)
+
+    def delete(self, dart_id: int) -> dict:
+        with self._write() as db:
+            row = self._need_dart(db, dart_id)
+            if row["status"] == "deleted":
+                raise RecordError("dart is already deleted")
+            db.execute(
+                "UPDATE darts SET prev_status = status, prev_position = position, "
+                "status = 'deleted', position = NULL WHERE id = ?",
+                (dart_id,),
+            )
+            self._renumber(db, row["round_id"])
+        return self.get_dart(dart_id)
+
+    def restore(self, dart_id: int) -> dict:
+        with self._write() as db:
+            row = self._need_dart(db, dart_id)
+            if row["status"] != "deleted":
+                raise RecordError("dart is not deleted")
+            live = self._live_count(db, row["round_id"])
+            if live >= MAX_ROUND_DARTS:
+                raise RecordError(_FULL)
+            position = min(row["prev_position"] or live + 1, live + 1)
+            self._open_slot(db, row["round_id"], position)
+            db.execute(
+                "UPDATE darts SET status = prev_status, position = ?, "
+                "prev_status = NULL, prev_position = NULL WHERE id = ?",
+                (position, dart_id),
+            )
+        return self.get_dart(dart_id)
+
+    def add_missed_dart(self, round_id: int, text: str, position: int | None = None) -> dict:
+        with self._write() as db:
+            if db.execute("SELECT 1 FROM rounds WHERE id = ?", (round_id,)).fetchone() is None:
+                raise NotFound(f"No round {round_id}")
+            live = self._live_count(db, round_id)
+            if live >= MAX_ROUND_DARTS:
+                raise RecordError(_FULL)
+            segment = parse_segment(text)
+            if position is None:
+                position = live + 1
+            elif not 1 <= position <= live + 1:
+                raise RecordError(f"position must be 1 to {live + 1}")
+            self._open_slot(db, round_id, position)
+            now = time.time()
+            cur = db.execute(
+                """INSERT INTO darts (round_id, position, created_at, segment, score,
+                       status, reviewed_at)
+                   VALUES (?, ?, ?, ?, ?, 'added', ?)""",
+                (round_id, position, now, segment, segment_score(segment), now),
+            )
+            dart_id = cur.lastrowid
+        return self.get_dart(dart_id)
 
     # -- reads ----------------------------------------------------------
 
