@@ -1,30 +1,40 @@
 # Statistics — design proposal
 
 Date: 2026-11-30
-Status: **proposal, not approved.** Three questions for the owner are at the
-top; everything else is the designer's proposal and can be corrected.
+Status: **approved by the owner 2026-11-30**, with the answers below.
 Depends on: part 1 (the dart record, `docs/superpowers/specs/2026-11-29-dart-record-history-editor-design.md`).
 
 This is part 2 of 3. Part 3 is games (X01, cricket, around the world).
 
-## Questions for the owner
+## The owner's answers
 
-These change what gets built. Everything else below I can settle myself.
+1. **What the numbers lead with:** tonight's session first, long-term trend
+   second. Agreed as proposed.
+2. **Declaring a target:** yes, wanted, and it belongs to part 3 (games), not
+   here. This part has no targets and no accuracy-against-a-target.
+3. **Scorer accuracy panel:** yes.
 
-1. **What do you want the numbers to tell you?** "Am I getting better over
-   the months", "how did tonight go", and "something fun to show in VC" lead
-   to different front pages. The proposal below leads with tonight's session
-   and puts the long-term trend second; say if that is backwards.
-2. **Do you want to say what you are aiming at?** Free throwing has no
-   target, so the record can say *where darts land* but not *how accurate you
-   are*. A one-key "I'm on T20" / "I'm on bull" practice target would make
-   hit-rate and grouping numbers possible. Without it, accuracy only exists
-   inside games that define a target (around the world, cricket, checkouts).
-   My proposal: leave it out of this part and let part 3 add targets.
-3. **Should the scorer's own accuracy be on this page?** Every confirm and
-   correction you make is a measurement of the model. I propose a small
-   separate panel for it (it is how we will know whether a retrain or a
-   recalibration helped), but it is about the machine, not your darts.
+The owner also mentioned "there will maybe be an audience thing" (people
+watching in voice chat or on stream). Nothing here is built for it; it is
+noted so part 3 and the overlay can ask about it.
+
+## Changes made while planning (designer's calls)
+
+- **No automatic backfill inside the migration.** The migration only adds the
+  two board-position columns. A separate script,
+  `scripts/backfill_board_positions.py`, fills in darts that have a pixel tip
+  but no board position, using the current calibration, and only for sessions
+  that started after the calibration file was last written. The record module
+  stays free of calibration code.
+- **Schema version lives in SQLite's `PRAGMA user_version`**, not a `meta`
+  column. Opening a database that is already current does no writes, which
+  also removes the schema script that part 1 ran on every web request.
+- **`list_sessions` counts move into SQL** (deferred from part 1's review).
+- **Round bands, best round and round streaks use full rounds only** (exactly
+  three live darts). Short and over-full rounds are skipped by them.
+- **Day scope is by round start time**, in the machine's local time zone.
+- **The board picture shows at most the 3000 most recent darts** of a scope.
+- **A bull counts as number 25 for the same-number streak**; a miss ends it.
 
 ## Intent and why
 
@@ -49,7 +59,7 @@ part turns that record into numbers, at three scopes, on the same page.
 
 - Game logic, players, turns, checkouts (part 3). This part only makes sure
   its functions can be pointed at "the darts of one game" later.
-- Declared practice targets and accuracy against a target (question 2).
+- Declared practice targets and accuracy against a target (part 3).
 - The OBS overlay and animations. Streaks are *counted* here because part 3
   and the overlay will want them; nothing is animated.
 - Exporting, sharing, comparing with other players.
@@ -124,12 +134,10 @@ the calibration in force when it was scored). Two new columns, added by a
 schema migration; added and older darts have none and are simply not
 plotted. The by-segment counts above do not depend on this.
 
-Darts recorded between part 1 shipping and this part will have no board
-position. They can be filled in from their pixel tip only if the calibration
-has not changed since; the migration does that when it can prove it (same
-calibration file timestamp) and otherwise leaves them empty.
+Darts recorded before this part have no board position until the backfill
+script is run (see "Changes made while planning").
 
-### Scorer accuracy panel (question 3)
+### Scorer accuracy panel
 
 From `status`, `model_segment`, the flag and the session's `model`:
 of reviewed darts, the share confirmed; the same split by flag (`[?]`,
@@ -153,7 +161,7 @@ darts say anything.
 - Charts are drawn by hand in SVG (trend line, ring bars, the board with
   dots). No chart library; the page still has no dependencies.
 - Schema changes go through a numbered migration in `record.py`
-  (`meta.schema_version`), which part 3 will need too.
+  (`PRAGMA user_version`), which part 3 will need too.
 
 ### What the owner sees (session scope)
 
