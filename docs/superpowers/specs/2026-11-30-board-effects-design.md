@@ -1,7 +1,7 @@
 # Board effects — design
 
 Date: 2026-11-30
-Status: **proposal, awaiting the owner's go.** A small change; this is the
+Status: **approved by the owner 2026-11-30.** A small change; this is the
 short form.
 
 ## What the owner asked for
