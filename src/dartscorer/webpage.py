@@ -93,7 +93,13 @@ select:disabled { opacity: 0.4; }
 .stats .caveat { color: var(--amber); padding: 0.1rem 0; }
 .stats .caveat button { margin-left: 1ch; }
 .stats .boardwrap svg, .stats .trend svg { display: block; max-width: 100%; height: auto; }
-.stats .boardwrap svg { width: 360px; }
+.stats .boardwrap svg { width: 440px; }
+.stats .legend { display: flex; flex-wrap: wrap; gap: 0.2rem 1.5rem; color: var(--dim); font-size: 0.8em; padding-top: 0.3rem; }
+.stats .legend .sw { display: inline-block; width: 1.4em; height: 3px; margin-right: 0.5ch; vertical-align: middle; }
+.stats .numhead { margin-top: 0.7rem; font-size: 0.8em; }
+.stats .numgrid { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; max-width: 36rem; }
+.stats .numcell { display: flex; flex-direction: column; align-items: center; padding: 0.15rem 0; border-radius: 3px; line-height: 1.25; }
+.stats .numcell .k { color: var(--dim); font-size: 0.75em; }
 .stats .trend svg { width: 100%; max-width: 600px; }
 .stats .accuracy { color: var(--dim); font-size: 0.85em; }
 .stats .error { color: var(--red); padding: 1rem 0; }
@@ -124,6 +130,8 @@ const state = {
   scope: "session",              // session | day | all
   stats: null, statsFor: null,   // last good result and the scope string it answers
   statsError: null, statsErrorFor: null,
+  scrollTop: false,              // next render starts at the top (a view switch)
+  jump: null,                    // {session, round}: scroll this round into view once loaded
 };
 const frames = new Map();        // dart id -> {status, img}
 const root = document.getElementById("root");
@@ -177,14 +185,16 @@ function statsScope() {
 }
 async function loadStats() {
   const sc = statsScope();
-  if (sc === null) { state.stats = null; state.statsFor = null; state.statsError = null; return; }
+  if (sc === null) { state.stats = null; state.statsFor = null; state.statsError = null; return true; }
   try {
     state.stats = await api("GET", "/api/stats?scope=" + encodeURIComponent(sc));
     state.statsFor = sc;
     state.statsError = null;
+    return true;
   } catch (e) {
     state.stats = null; state.statsFor = null;
     state.statsError = e.message; state.statsErrorFor = sc;
+    return false;
   }
 }
 
@@ -219,8 +229,9 @@ async function refreshOnce() {
   try {
     const v = await api("GET", "/api/version");
     await loadAll();
-    if (state.view === "stats") await loadStats();
-    state.version = v.version;
+    // The version only advances when everything fetched, so a failure is retried by the next poll.
+    const ok = state.view === "stats" ? await loadStats() : true;
+    if (ok) state.version = v.version;
     state.offline = false;
   } catch (e) {
     state.offline = true;
@@ -312,8 +323,24 @@ function findDart(id) {
 function setView(v) {
   if (state.view === v) return;
   state.view = v;
+  state.scrollTop = true;
   try { history.replaceState(null, "", v === "stats" ? "#stats" : location.pathname + location.search); }
   catch (e) { /* hash is only a convenience */ }
+  render();
+  refresh();
+}
+// Show one round of one session in History (the Stats links use this).
+function openRound(sessionId, roundNumber) {
+  state.view = "history";
+  state.scrollTop = true;
+  state.onlyReview = false;
+  if (state.sessionId !== sessionId) {
+    state.sessionId = sessionId;
+    state.manual = sessionId !== state.defaultId;
+    state.selected = null; state.editing = null; state.adding = null;
+  }
+  state.jump = roundNumber === null ? null : { session: sessionId, round: roundNumber };
+  try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { /* ignore */ }
   render();
   refresh();
 }
@@ -324,14 +351,6 @@ function setScope(sc) {
   refresh();
 }
 window.addEventListener("hashchange", () => setView(location.hash === "#stats" ? "stats" : "history"));
-
-function sessionAverage() {
-  let pts = 0, n = 0;
-  if (state.session) for (const r of state.session.rounds) for (const d of r.darts) {
-    if (d.status !== "deleted") { pts += d.score; n += 1; }
-  }
-  return n ? (pts / n * 3).toFixed(1) : null;
-}
 
 function buildHeader() {
   const h = el("header");
@@ -355,7 +374,7 @@ function buildHeader() {
   sel.addEventListener("change", () => {
     state.sessionId = parseInt(sel.value, 10);
     state.manual = state.sessionId !== state.defaultId;
-    state.selected = null; state.editing = null; state.adding = null;
+    state.selected = null; state.editing = null; state.adding = null; state.jump = null;
     sel.blur();
     refresh();
   });
@@ -372,7 +391,7 @@ function buildHeader() {
     h.appendChild(el("span", "grow"));
     return h;
   }
-  const avg = sessionAverage();
+  const avg = s && s.three_dart_average !== null ? s.three_dart_average.toFixed(1) : null;
   h.appendChild(el("span", "count", s
     ? plural(s.darts, "dart") + " · " + plural(s.round_count, "round") + (avg === null ? "" : " · avg " + avg)
     : ""));
@@ -552,6 +571,7 @@ function buildAddBox(round) {
 function buildRound(v) {
   const r = v.round;
   const sec = el("section", "round");
+  sec.dataset.round = String(r.number);
   const head = el("div", "round-head");
   head.appendChild(el("span", null, "Round " + r.number));
   head.appendChild(el("span", "total", "total " + r.total));
@@ -590,6 +610,7 @@ function duration(sec) {
   if (m < 60) return m + " min";
   return Math.floor(m / 60) + " h " + String(m % 60).padStart(2, "0") + " min";
 }
+function numLabel(n) { return n === 25 ? "bulls" : n + "s"; }
 function share(n, total) { return total > 0 ? Math.round(n / total * 100) : 0; }
 function dayLabel(t) {
   return new Date(t * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
@@ -614,27 +635,32 @@ function barRow(label, count, pctOfDarts, fraction) {
 }
 
 function buildBoard(st) {
-  const svg = svgEl("svg", { viewBox: "-190 -190 380 380", role: "img", "aria-label": "where the darts landed" });
+  const svg = svgEl("svg", { viewBox: "-196 -196 392 392", role: "img", "aria-label": "where the darts landed" });
+  // tinted bands: doubles (162-170 mm), triples (99-107 mm), bull (0-15.9 mm)
+  for (const [r, w, c] of [[166, 8, "rgba(255,90,90,0.22)"], [103, 8, "rgba(76,210,122,0.22)"]]) {
+    svg.appendChild(svgEl("circle", { cx: 0, cy: 0, r, fill: "none", stroke: c, "stroke-width": w }));
+  }
+  svg.appendChild(svgEl("circle", { cx: 0, cy: 0, r: 15.9, fill: "rgba(255,90,90,0.18)", stroke: "none" }));
   for (const r of [170, 162, 107, 99, 15.9, 6.35]) {
-    svg.appendChild(svgEl("circle", { cx: 0, cy: 0, r, fill: "none", stroke: "#2b3040", "stroke-width": 1 }));
+    svg.appendChild(svgEl("circle", { cx: 0, cy: 0, r, fill: "none", stroke: "#5b6580", "stroke-width": 1.3 }));
   }
   for (let k = 0; k < 20; k++) {
     const a = (9 + 18 * k) * Math.PI / 180;
     svg.appendChild(svgEl("line", {
       x1: (15.9 * Math.sin(a)).toFixed(2), y1: (-15.9 * Math.cos(a)).toFixed(2),
       x2: (170 * Math.sin(a)).toFixed(2), y2: (-170 * Math.cos(a)).toFixed(2),
-      stroke: "#2b3040", "stroke-width": 1,
+      stroke: "#5b6580", "stroke-width": 1,
     }));
   }
   SECTOR_ORDER.forEach((n, k) => {
     const a = 18 * k * Math.PI / 180;
     svg.appendChild(svgEl("text", {
-      x: (182 * Math.sin(a)).toFixed(2), y: (-182 * Math.cos(a)).toFixed(2),
-      "text-anchor": "middle", "dominant-baseline": "central", "font-size": 11, fill: "#7f8696",
+      x: (184 * Math.sin(a)).toFixed(2), y: (-184 * Math.cos(a)).toFixed(2),
+      "text-anchor": "middle", "dominant-baseline": "central", "font-size": 12, fill: "#9aa3b8",
     }, String(n)));
   });
   for (const p of st.positions) {
-    svg.appendChild(svgEl("circle", { cx: p[0], cy: p[1], r: 3, fill: "#ffb52e", "fill-opacity": 0.4 }));
+    svg.appendChild(svgEl("circle", { cx: p[0], cy: p[1], r: 3, fill: "#ffb52e", "fill-opacity": 0.75 }));
   }
   return svg;
 }
@@ -643,25 +669,42 @@ function buildTrend(st) {
   const ss = st.sessions;
   const box = el("div", "trend");
   if (ss.length < 2) { box.appendChild(el("div", "dim", "not enough sessions yet")); return box; }
-  const W = 600, H = 200, L = 36, R = 12, T = 10, B = 28;
+  const W = 600, H = 200, L = 36, R = 40, T = 10, B = 28;
   let max = 0;
   for (const s of ss) max = Math.max(max, s.three_dart_average);
   const top = max > 0 ? Math.ceil(max / 10) * 10 : 10;
   const x = i => L + (W - L - R) * i / (ss.length - 1);
   const y = v => T + (H - T - B) * (1 - v / top);
-  const svg = svgEl("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "three-dart average per session" });
+  const yShare = v => T + (H - T - B) * (1 - v);
+  const svg = svgEl("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "three-dart average, triple share and miss share per session" });
   for (const v of [0, top]) {
     svg.appendChild(svgEl("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "#2b3040", "stroke-width": 1 }));
     svg.appendChild(svgEl("text", { x: L - 6, y: y(v), "text-anchor": "end", "dominant-baseline": "central", "font-size": 12, fill: "#7f8696" }, String(v)));
   }
-  svg.appendChild(svgEl("polyline", {
-    points: ss.map((s, i) => x(i).toFixed(1) + "," + y(s.three_dart_average).toFixed(1)).join(" "),
-    fill: "none", stroke: "#6cb4ff", "stroke-width": 2,
+  for (const [v, label] of [[0, "0%"], [1, "100%"]]) {
+    svg.appendChild(svgEl("text", { x: W - R + 6, y: yShare(v), "text-anchor": "start", "dominant-baseline": "central", "font-size": 12, fill: "#7f8696" }, label));
+  }
+  const line = (get, scale, color, width) => svg.appendChild(svgEl("polyline", {
+    points: ss.map((s, i) => x(i).toFixed(1) + "," + scale(get(s)).toFixed(1)).join(" "),
+    fill: "none", stroke: color, "stroke-width": width,
   }));
+  line(s => s.triple_share, yShare, "#4cd27a", 1.2);
+  line(s => s.miss_share, yShare, "#ff5a5a", 1.2);
+  line(s => s.three_dart_average, y, "#6cb4ff", 2);
   ss.forEach((s, i) => svg.appendChild(svgEl("circle", { cx: x(i), cy: y(s.three_dart_average), r: 3.5, fill: "#6cb4ff" })));
   svg.appendChild(svgEl("text", { x: L, y: H - 8, "text-anchor": "start", "font-size": 12, fill: "#7f8696" }, dayLabel(ss[0].started_at)));
   svg.appendChild(svgEl("text", { x: W - R, y: H - 8, "text-anchor": "end", "font-size": 12, fill: "#7f8696" }, dayLabel(ss[ss.length - 1].started_at)));
   box.appendChild(svg);
+  const legend = el("div", "legend");
+  for (const [color, label] of [["#6cb4ff", "average (left scale)"], ["#4cd27a", "triples (right, %)"], ["#ff5a5a", "misses (right, %)"]]) {
+    const item = el("span", "key");
+    const sw = el("span", "sw");
+    sw.style.background = color;
+    item.appendChild(sw);
+    item.appendChild(document.createTextNode(label));
+    legend.appendChild(item);
+  }
+  box.appendChild(legend);
   return box;
 }
 
@@ -688,17 +731,26 @@ function buildAccuracy(st) {
         m.confirmed + " of " + m.reviewed + " right (" + share(m.confirmed, m.reviewed) + "%)"));
     }
   }
-  sec.appendChild(el("div", "line", "missed by the camera: " + a.added));
-  sec.appendChild(el("div", "line", "phantoms removed: " + a.deleted));
+  const per100 = n => a.scored > 0 ? " (" + (n / a.scored * 100).toFixed(1) + " per 100 scored)" : "";
+  sec.appendChild(el("div", "line", "missed by the camera: " + a.added + per100(a.added)));
+  sec.appendChild(el("div", "line", "phantoms removed: " + a.deleted + per100(a.deleted)));
   for (const c of a.top_corrections) {
     sec.appendChild(el("div", "line", segName(c.from) + " → " + segName(c.to) + " ×" + c.count));
   }
   return sec;
 }
 
+function viewSession(sessionId, roundNumber) {
+  const b = el("button", null, "view session");
+  b.style.marginLeft = "1ch";
+  b.addEventListener("click", () => openRound(sessionId, roundNumber));
+  return b;
+}
+
 function reviewThem() {
   state.onlyReview = true;
   state.view = "history";
+  state.scrollTop = true;
   try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { /* ignore */ }
   render();
   refresh();
@@ -758,6 +810,18 @@ function buildStats() {
     const n = st.rings[k];
     land.appendChild(barRow(label, n, share(n, v.darts), v.darts > 0 ? n / v.darts : 0));
   }
+  const nmax = Math.max(0, ...Object.values(st.numbers));
+  const grid = el("div", "numgrid");
+  for (let n = 1; n <= 20; n++) {
+    const c = st.numbers[String(n)];
+    const cell = el("div", "numcell");
+    cell.style.background = "rgba(108,180,255," + (nmax > 0 ? (0.04 + 0.5 * c / nmax).toFixed(2) : "0.04") + ")";
+    cell.appendChild(el("span", "k", String(n)));
+    cell.appendChild(el("span", "c", String(c)));
+    grid.appendChild(cell);
+  }
+  land.appendChild(el("div", "dim numhead", "count per number"));
+  land.appendChild(grid);
   if (st.top_segments.length) {
     const top = el("div", "line");
     top.style.marginTop = "0.6rem";
@@ -775,8 +839,8 @@ function buildStats() {
   stk.appendChild(el("div", "line", "60+ rounds: best " + sk.rounds_60.best + (now ? ", now " + sk.rounds_60.current : "")));
   stk.appendChild(el("div", "line", "100+ rounds: best " + sk.rounds_100.best + (now ? ", now " + sk.rounds_100.current : "")));
   stk.appendChild(el("div", "line", "same number: best " + same.best +
-    (same.best_number === null ? "" : " (" + same.best_number + "s)") +
-    (now ? ", now " + same.current + (same.current_number === null ? "" : " (" + same.current_number + "s)") : "")));
+    (same.best_number === null ? "" : " (" + numLabel(same.best_number) + ")") +
+    (now ? ", now " + same.current + (same.current_number === null ? "" : " (" + numLabel(same.current_number) + ")") : "")));
   wrap.appendChild(stk);
 
   // caveats
@@ -798,6 +862,14 @@ function buildStats() {
       sec.appendChild(el("div", "caveat", o === 1
         ? "1 round needs sorting out (more than 3 darts)"
         : o + " rounds need sorting out (more than 3 darts)"));
+      for (const r of cv.overfull_rounds) {
+        const line = el("div", "caveat");
+        const b = el("button", null, "round " + r.round_number + " of the " + dayLabel(r.session_started_at) + " session");
+        b.addEventListener("click", () => openRound(r.session_id, r.round_number));
+        line.appendChild(b);
+        line.appendChild(document.createTextNode(" " + r.darts + " darts"));
+        sec.appendChild(line);
+      }
     }
     wrap.appendChild(sec);
   }
@@ -821,13 +893,17 @@ function buildStats() {
   if (state.scope === "all") {
     const pb = statsSection("personal bests");
     const b = st.bests.round;
-    pb.appendChild(el("div", "line", b
+    const bl = el("div", "line", b
       ? "best round " + b.total + " (" + b.segments.join(" ") + ") · " + dayLabel(b.started_at)
-      : "best round: no full round yet"));
+      : "best round: no full round yet");
+    if (b) bl.appendChild(viewSession(b.session_id, b.round_number));
+    pb.appendChild(bl);
     const sa = st.bests.session_average;
-    pb.appendChild(el("div", "line", sa
+    const sl = el("div", "line", sa
       ? "best session average " + sa.average.toFixed(1) + " · " + dayLabel(sa.started_at) + " · " + plural(sa.darts, "dart")
-      : "best session average: no session with 30 darts yet"));
+      : "best session average: no session with 30 darts yet");
+    if (sa) sl.appendChild(viewSession(sa.session_id, null));
+    pb.appendChild(sl);
     wrap.appendChild(pb);
   }
 
@@ -853,7 +929,8 @@ function buildAll() {
 }
 
 function render() {
-  const y = window.scrollY;
+  const y = state.scrollTop ? 0 : window.scrollY;
+  state.scrollTop = false;
   const active = document.activeElement;
   let fk = state.focusKey, selStart = null, selEnd = null;
   if (!fk && active && active.dataset && active.dataset.fk) {
@@ -870,6 +947,11 @@ function render() {
     }
   }
   window.scrollTo(0, y);
+  if (state.jump && state.view === "history" && state.session && state.session.id === state.jump.session) {
+    const target = root.querySelector('[data-round="' + state.jump.round + '"]');
+    state.jump = null;
+    if (target) target.scrollIntoView({ block: "start" });
+  }
 }
 
 // ---- keyboard ----------------------------------------------------------
