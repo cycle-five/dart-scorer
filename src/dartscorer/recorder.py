@@ -1,0 +1,127 @@
+"""The scorer's write-only view of the dart record.
+
+No method raises: a refused edit prints one line and carries on; any other
+failure (sqlite, disk) prints one line and turns the recorder into a no-op so
+the camera loop is never disturbed. Create it, and call everything, on the
+scorer's main thread: the underlying ``Record`` is opened lazily in ``start``.
+"""
+
+import os
+import time
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
+
+import cv2
+
+from dartscorer import config
+from dartscorer.record import Record, RecordError
+
+
+class SessionRecorder:
+    """Writes sessions, rounds and darts; confirms or corrects the last dart."""
+
+    def __init__(self, db_path=None, frames_dir=None, out=print):
+        self._db_path = config.RECORD_DB_PATH if db_path is None else Path(db_path)
+        self._frames_dir = Path(config.RECORD_FRAMES_DIR if frames_dir is None else frames_dir)
+        self._out = out
+        self._record = None
+        self._disabled = False
+        self._round_id = None
+        self._round_number = 0
+        self.session_id = None
+        self.last_dart_id = None
+
+    # -- failure handling ------------------------------------------------
+
+    def _guard(self, fn, failed=None):
+        """Run fn; map a refusal to a printed line and any other error to disabled."""
+        if self._disabled:
+            return failed
+        try:
+            return fn()
+        except RecordError as e:
+            self._out(f"record: {e}")
+        except Exception as e:
+            self._disabled = True
+            self._out(f"record: disabled ({e}) — scoring continues")
+        return failed
+
+    # -- session ---------------------------------------------------------
+
+    def start(self, model: str, model_kind: str):
+        def go():
+            self._record = Record(self._db_path)
+            self._record.close_stale_sessions()
+            self.session_id = self._record.start_session(model, model_kind)
+            return self.session_id
+        return self._guard(go)
+
+    def end(self) -> None:
+        def go():
+            if self._record is None:
+                return
+            try:
+                if self.session_id is not None:
+                    self._record.end_session(self.session_id)
+            finally:
+                record, self._record = self._record, None
+                record.close()
+        self._guard(go)
+
+    # -- darts -----------------------------------------------------------
+
+    def round_over(self) -> None:
+        self._round_id = None
+
+    def _save_frame(self, frame) -> str | None:
+        if frame is None:
+            return None
+        try:
+            folder = self._frames_dir / str(self.session_id)
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"r{self._round_number}_{int(time.time() * 1000)}.jpg"
+            if not cv2.imwrite(str(path), frame, [cv2.IMWRITE_JPEG_QUALITY, 92]):
+                return None
+            return path.relative_to(self._frames_dir.parent).as_posix()
+        except Exception:
+            return None
+
+    def dart_scored(self, det: dict, frame):
+        def go():
+            if self._record is None or self.session_id is None:
+                return None
+            if self._round_id is None:
+                self._round_id = self._record.start_round(self.session_id)
+                self._round_number += 1
+            tip = det.get("tip_f", det["tip"])
+            dart = self._record.add_scored_dart(
+                self._round_id,
+                segment=det["segment"],
+                tip=tip,
+                yolo_confidence=float(det["yolo_confidence"]),
+                geo_confidence=float(det["confidence"]),
+                geo_agrees=det.get("geo_agrees", True),
+                frame_path=self._save_frame(frame),
+            )
+            self.last_dart_id = dart["id"]
+            return self.last_dart_id
+        return self._guard(go)
+
+    # -- y / n -----------------------------------------------------------
+
+    def confirm_last(self) -> bool:
+        if self.last_dart_id is None or self._record is None:
+            return False
+        def go():
+            self._record.confirm(self.last_dart_id)
+            return True
+        return self._guard(go, False)
+
+    def correct_last(self, text: str) -> bool:
+        if self.last_dart_id is None or self._record is None:
+            return False
+        def go():
+            self._record.correct(self.last_dart_id, text)
+            return True
+        return self._guard(go, False)
