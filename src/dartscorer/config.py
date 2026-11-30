@@ -279,6 +279,24 @@ DART_ORDINAL_COLORS = {
 }
 
 # ---------------------------------------------------------------------------
+# Board effects (overlay drawn on the live picture)
+# ---------------------------------------------------------------------------
+
+# BGR fill colour per cell kind: warm for the valuable beds, calmer for singles.
+FX_RING_COLORS = {
+    "triple": (40, 90, 255),
+    "bull": (40, 60, 255),
+    "outer_bull": (40, 170, 255),
+    "double": (200, 80, 255),
+    "inner_single": (220, 200, 60),
+    "outer_single": (220, 200, 60),
+}
+FX_HIT_ALPHAS = (0.30, 0.55, 0.80)  # 1, 2, 3+ darts in one cell
+FX_PULSE_SECONDS = 0.45  # a new dart's extra glow fades over this long
+FX_PULSE_EXTRA_ALPHA = 0.30
+FX_REFRESH_SECONDS = 0.3  # how often the scorer re-reads the round
+
+# ---------------------------------------------------------------------------
 # Video trigger
 # ---------------------------------------------------------------------------
 
