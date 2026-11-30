@@ -291,3 +291,218 @@ def test_lights_are_cached_not_rebuilt_per_frame(monkeypatch):
     for _ in range(10):
         fx.draw(frame())
     assert len(calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# Round-total flash
+# ---------------------------------------------------------------------------
+
+def three(total_scores=(60, 20, 5), ids=(1, 2, 3)):
+    segs = [("T20", (0, -103)), ("S20", (0, -135)), ("S5", (-42.0, -128.0))]
+    return [dart(i, s, xy=xy, score=sc) for i, sc, (s, xy) in zip(ids, total_scores, segs)]
+
+
+def box(img):
+    return img[140:200, 100:240].astype(np.int32)
+
+
+def flash_energy(fx, clock, t):
+    clock.t = t
+    return int(np.abs(box(fx.draw(frame()))).sum())
+
+
+def test_tier_boundaries():
+    for total, tier in [(0, "low"), (59, "low"), (60, "good"), (99, "good"), (100, "ton"),
+                        (139, "ton"), (140, "high"), (179, "high"), (180, "max")]:
+        assert boardfx.tier_for(total) == tier
+
+
+def test_render_text_is_bgra_with_visible_pixels():
+    img = boardfx.render_text("85", 60, (120, 230, 120))
+    assert img.ndim == 3 and img.shape[2] == 4 and img.dtype == np.uint8
+    assert img[..., 3].max() == 255
+    assert 0.9 * 60 <= img.shape[0] <= 1.9 * 60
+
+
+def test_render_text_without_any_font_path(monkeypatch):
+    monkeypatch.setattr(boardfx, "find_font_path", lambda: None)
+    assert boardfx.render_text("180!", 50, (60, 60, 255)).shape[2] == 4
+    img = boardfx.render_text("85", 50, (60, 60, 255), font_path="/nonexistent/font.ttf")
+    assert img.shape[2] == 4 and img[..., 3].max() == 255
+
+
+def test_find_font_path_survives_missing_fc_match(monkeypatch):
+    monkeypatch.setattr(config, "FX_FONT_PATH", None)
+
+    def boom(*a, **k):
+        raise FileNotFoundError("fc-match")
+
+    monkeypatch.setattr(boardfx.subprocess, "run", boom)
+    assert boardfx.find_font_path() is None
+
+
+def test_find_font_path_config_override(monkeypatch):
+    monkeypatch.setattr(config, "FX_FONT_PATH", "/some/font.ttf")
+    assert boardfx.find_font_path() == "/some/font.ttf"
+
+
+def test_flash_starts_on_third_dart_with_the_total():
+    fx, clock, _ = make()
+    fx.set_round(three()[:2])
+    assert fx.flash is None
+    fx.set_round(three())
+    assert fx.flash["text"] == "85" and fx.flash["tier"] == "good"
+    assert fx.flash["started"] == clock.t
+
+
+def test_180_is_special():
+    fx, clock, _ = make()
+    fx.set_round(three((60, 60, 60)))
+    assert fx.flash["text"] == "180!" and fx.flash["tier"] == "max"
+
+
+def test_flash_draws_then_ends():
+    fx, clock, _ = make()
+    t0 = clock.t
+    fx.set_round(three())
+    assert flash_energy(fx, clock, t0 + 1.0) > 0
+    assert flash_energy(fx, clock, t0 + config.FX_FLASH_SECONDS + 0.1) == 0
+    assert fx.flash is None
+
+
+def test_flash_scales_in_and_fades_out():
+    fx, clock, _ = make()
+    t0 = clock.t
+    fx.set_round(three())
+
+    def text_pixels(t):
+        clock.t = t
+        return int((box(fx.draw(frame())).sum(axis=2) > 0).sum())
+
+    assert text_pixels(t0 + 0.05) < text_pixels(t0 + 1.0)
+    held = flash_energy(fx, clock, t0 + 1.0)
+    assert flash_energy(fx, clock, t0 + config.FX_FLASH_SECONDS - 0.1) < held
+
+
+def test_same_total_does_not_restart_but_new_total_does():
+    fx, clock, _ = make()
+    fx.set_round(three())
+    started = fx.flash["started"]
+    clock.t += 0.3
+    fx.set_round(three())
+    assert fx.flash["started"] == started
+    clock.t += 0.3
+    fx.set_round(three((60, 20, 1)))  # correction
+    assert fx.flash["text"] == "81" and fx.flash["started"] == clock.t
+    clock.t += 0.3
+    fourth = three((60, 20, 1)) + [dart(4, "S1", xy=(0, -60), score=1)]
+    fx.set_round(fourth)
+    assert fx.flash["text"] == "82" and fx.flash["started"] == clock.t
+    clock.t += 0.3
+    fx.set_round(three((60, 20, 1)))  # fourth deleted
+    assert fx.flash["text"] == "81" and fx.flash["started"] == clock.t
+    # a changed total restarts even after the old flash has ended
+    clock.t += 10.0
+    fx.set_round(three((60, 20, 5)))
+    assert fx.flash["text"] == "85" and fx.flash["started"] == clock.t
+
+
+def test_short_round_flashes_smaller_when_darts_are_pulled(monkeypatch):
+    heights = []
+    real = boardfx.render_text
+
+    def spy(text, height_px, *a, **k):
+        heights.append((text, height_px))
+        return real(text, height_px, *a, **k)
+
+    monkeypatch.setattr(boardfx, "render_text", spy)
+    fx, clock, _ = make()
+    fx.set_round(three()[:2])
+    fx.round_ended()
+    assert fx.flash["text"] == "80" and fx.flash["tier"] == "good"
+    clock.t += 1.0
+    img = fx.draw(frame())
+    assert not lit(img, 0, -103)  # lights gone
+    assert box(img).sum() > 0
+    frac = config.FX_TIERS["good"][0]
+    assert heights[-1] == ("80", int(round(0.7 * frac * 340)))
+
+
+def test_round_ended_after_a_full_round_clears_lights_but_not_the_flash():
+    fx, clock, _ = make()
+    t0 = clock.t
+    fx.set_round(three())
+    started = fx.flash["started"]
+    clock.t = t0 + 1.0
+    fx.round_ended()
+    assert fx.flash is not None and fx.flash["started"] == started
+    img = fx.draw(frame())
+    assert not lit(img, 0, -103)
+    assert box(img).sum() > 0
+
+
+def test_round_ended_with_no_darts_does_nothing():
+    fx, clock, _ = make()
+    fx.round_ended()
+    assert fx.flash is None
+    fx.set_round([])
+    fx.round_ended()
+    assert fx.flash is None
+
+
+def test_new_round_is_recognised_by_new_ids():
+    fx, clock, _ = make()
+    fx.set_round(three())
+    clock.t += 5.0
+    fx.round_ended()
+    new = three((60, 20, 5), ids=(11, 12, 13))
+    clock.t += 0.1
+    fx.set_round(new[:1])
+    assert not lit(fx.draw(frame()), 0, -135)  # old lights are gone
+    # same total as the previous round, but a new round: it flashes
+    clock.t += 10.0
+    fx.set_round(new)
+    assert fx.flash["started"] == clock.t
+
+    # without round_ended: all-new ids also start fresh
+    fx, clock, _ = make()
+    fx.set_round(three())
+    clock.t += 10.0
+    fx.set_round(three(ids=(21, 22, 23)))
+    assert fx.flash["started"] == clock.t
+    # and a short new round is not blocked by the old round's flash
+    fx, clock, _ = make()
+    fx.set_round(three())
+    fx.set_round(three(ids=(31, 32, 33))[:2])
+    fx.round_ended()
+    assert fx.flash["text"] == "80"
+
+
+def test_flash_never_exceeds_frame_width_or_raises_off_frame():
+    m = np.array([[1.0, 0, 5000], [0, 1.0, 5000], [0, 0, 1.0]])  # board centre far off frame
+    fx = BoardFX(m, clock=FakeClock(), out=lambda s: None)
+    fx.set_round(three((60, 60, 60)))
+    small = np.zeros((90, 120, 3), np.uint8)
+    for t in (100.0, 100.1, 101.0, 102.5):
+        fx._clock.t = t
+        out = fx.draw(small.copy())
+        assert out.shape == (90, 120, 3)
+    fx._clock.t = 101.0
+    out = fx.draw(small.copy())
+    ys, xs = np.nonzero(out.sum(axis=2))
+    assert len(xs) and fx.enabled
+    assert xs.min() >= 0 and xs.max() < 120
+    assert abs((xs.min() + xs.max()) / 2 - 60) < 4  # drawn at the frame centre
+
+
+def test_text_is_rendered_once_per_flash(monkeypatch):
+    calls = []
+    real = boardfx.render_text
+    monkeypatch.setattr(boardfx, "render_text", lambda *a, **k: calls.append(a) or real(*a, **k))
+    fx, clock, _ = make()
+    t0 = clock.t
+    fx.set_round(three())
+    for i in range(30):
+        clock.t = t0 + 0.05 + i * 0.05
+        fx.draw(frame())
+    assert len(calls) == 1

@@ -10,10 +10,14 @@ is printed and the object becomes a no-op.
 """
 
 import math
+import os
+import subprocess
 import time
 
 import cv2
 import numpy as np
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from . import config
 from .board import as_mapping
@@ -100,6 +104,111 @@ def cell_polygon_px(mapping, ring, number):
     return np.round(pts).astype(np.int32)
 
 
+def tier_for(total):
+    if total >= 180:
+        return "max"
+    if total >= 140:
+        return "high"
+    if total >= 100:
+        return "ton"
+    if total >= 60:
+        return "good"
+    return "low"
+
+
+def find_font_path():
+    """A heavy sans font: the config override, else fontconfig's black then
+    bold weight. Any failure gives None (Pillow's default font is used)."""
+    if config.FX_FONT_PATH:
+        return config.FX_FONT_PATH
+    for pattern in ("sans:weight=black", "sans:bold"):
+        try:
+            res = subprocess.run(["fc-match", "-f", "%{file}", pattern], capture_output=True,
+                                 text=True, timeout=2, check=True)
+            path = res.stdout.strip()
+            if path and os.path.exists(path):
+                return path
+        except Exception:  # noqa: BLE001 - fc-match is optional
+            continue
+    return None
+
+
+def _load_font(font_path, size):
+    if font_path:
+        try:
+            return ImageFont.truetype(font_path, size)
+        except Exception:  # noqa: BLE001 - fall back to the built-in font
+            pass
+    return ImageFont.load_default(size=size)
+
+
+def _shade(rgb, k):
+    """Move a colour toward white (k > 0) or black (k < 0)."""
+    a = np.array(rgb, np.float32)
+    a = a + (255.0 - a) * k if k > 0 else a * (1.0 + k)
+    return tuple(int(v) for v in np.clip(a, 0, 255))
+
+
+def render_text(text, height_px, fill_bgr, font_path=None):
+    """The text as a tightly cropped BGRA image about ``height_px`` tall: a
+    top-lit gradient fill, a dark outline (~6% of the height), a soft drop
+    shadow and a glow in the fill colour."""
+    height_px = max(8, int(height_px))
+    font = _load_font(font_path, height_px)
+    left, top, right, bottom = font.getbbox(text)
+    if bottom - top > 0:  # make the ink (not the em box) about height_px tall
+        font = _load_font(font_path, max(6, int(round(height_px * height_px / (bottom - top)))))
+        left, top, right, bottom = font.getbbox(text)
+    outline = max(2, int(round(0.06 * height_px)))
+    pad = int(0.3 * height_px) + outline
+    tw, th = right - left, bottom - top
+    size = (tw + 2 * pad, th + 2 * pad)
+    origin = (pad - left, pad - top)
+
+    ink = Image.new("L", size, 0)
+    ImageDraw.Draw(ink).text(origin, text, font=font, fill=255)
+    rim = Image.new("L", size, 0)
+    ImageDraw.Draw(rim).text(origin, text, font=font, fill=255, stroke_width=outline)
+
+    rgb = (fill_bgr[2], fill_bgr[1], fill_bgr[0])
+    canvas = Image.new("RGBA", size, rgb + (0,))
+    glow = rim.filter(ImageFilter.GaussianBlur(0.10 * height_px)).point(lambda v: min(255, int(v * 1.6)))
+    canvas.alpha_composite(Image.merge("RGBA", [Image.new("L", size, c) for c in rgb] + [glow.point(lambda v: v * 3 // 4)]))
+    shadow = rim.filter(ImageFilter.GaussianBlur(0.03 * height_px)).point(lambda v: int(v * 0.7))
+    shifted = Image.new("L", size, 0)
+    shifted.paste(shadow, (0, int(0.04 * height_px)))
+    canvas.alpha_composite(Image.merge("RGBA", [Image.new("L", size, 0)] * 3 + [shifted]))
+    canvas.alpha_composite(Image.merge("RGBA", [Image.new("L", size, 15)] * 3 + [rim]))
+    grad = np.linspace(0.0, 1.0, size[1], dtype=np.float32)[:, None, None]
+    top_rgb = np.array(_shade(rgb, 0.22), np.float32)
+    bot_rgb = np.array(_shade(rgb, -0.28), np.float32)
+    body = (top_rgb * (1 - grad) + bot_rgb * grad) * np.ones((1, size[0], 1), np.float32)
+    body_img = Image.fromarray(np.clip(body, 0, 255).astype(np.uint8), "RGB").convert("RGBA")
+    body_img.putalpha(ink)
+    canvas.alpha_composite(body_img)
+
+    arr = np.asarray(canvas)
+    ys, xs = np.nonzero(arr[..., 3] > 3)
+    if len(xs):
+        arr = arr[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    return np.ascontiguousarray(arr[..., [2, 1, 0, 3]])
+
+
+def _blend_bgra(frame, img, cx, cy, opacity):
+    """Alpha-blend a BGRA image centred on (cx, cy), clipped to the frame."""
+    h, w = frame.shape[:2]
+    ih, iw = img.shape[:2]
+    x0, y0 = int(round(cx - iw / 2)), int(round(cy - ih / 2))
+    fx0, fy0, fx1, fy1 = max(x0, 0), max(y0, 0), min(x0 + iw, w), min(y0 + ih, h)
+    if fx1 <= fx0 or fy1 <= fy0:
+        return
+    part = img[fy0 - y0:fy1 - y0, fx0 - x0:fx1 - x0]
+    a = part[..., 3:4].astype(np.float32) * (opacity / 255.0)
+    region = frame[fy0:fy1, fx0:fx1]
+    out = region + (part[..., :3].astype(np.float32) - region) * a
+    region[:] = np.clip(out + 0.5, 0, 255).astype(np.uint8)
+
+
 class BoardFX:
     def __init__(self, mapping, clock=time.monotonic, out=print):
         self._clock = clock
@@ -112,6 +221,13 @@ class BoardFX:
         self._first_seen = {}
         self.enabled = False
         self._announced = False
+        self.flash = None
+        self._flash_scale = 1.0
+        self._texts = {}
+        self._font = None
+        self._font_found = False
+        self._ids = set()
+        self._total = None
         if mapping is None:
             return
         try:
@@ -135,13 +251,44 @@ class BoardFX:
         try:
             now = self._clock()
             live = [d for d in darts]
-            ids = set()
+            ids = {d["id"] for d in live}
+            if ids and self._ids and ids.isdisjoint(self._ids):
+                self._total = None  # a new round
             for d in live:
-                ids.add(d["id"])
                 self._first_seen.setdefault(d["id"], now)
             for gone in set(self._first_seen) - ids:
                 del self._first_seen[gone]
             self._darts = live
+            if ids:
+                self._ids = ids
+            if len(live) >= 3:
+                total = self._total_of(live)
+                if total != self._total:
+                    self._total = total
+                    self._start_flash(total, 1.0, now)
+        except Exception as e:  # noqa: BLE001
+            self._disable(e)
+
+    @staticmethod
+    def _total_of(darts):
+        return int(sum(d.get("score") or 0 for d in darts))
+
+    def _start_flash(self, total, scale, now):
+        tier = tier_for(total)
+        self.flash = {"text": f"{total}!" if tier == "max" else str(total), "tier": tier, "started": now}
+        self._flash_scale = scale
+
+    def round_ended(self):
+        """The darts were pulled: flash a short round's total, clear the lights."""
+        if not self.enabled:
+            return
+        try:
+            if 1 <= len(self._darts) < 3 and self._total is None:
+                self._start_flash(self._total_of(self._darts), 0.7, self._clock())
+            self._darts = []
+            self._first_seen = {}
+            self._ids = set()
+            self._total = None
         except Exception as e:  # noqa: BLE001
             self._disable(e)
 
@@ -217,6 +364,7 @@ class BoardFX:
             return frame
         try:
             self._draw(frame)
+            self._draw_flash(frame)
         except Exception as e:  # noqa: BLE001
             self._disable(e)
         return frame
@@ -260,3 +408,47 @@ class BoardFX:
         for tx, ty in misses:
             cv2.putText(frame, "miss", (int(round(tx)) + 6, int(round(ty)) + 4),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+
+    def _text_image(self, text, height_px, fill):
+        key = (text, height_px, fill)
+        img = self._texts.get(key)
+        if img is None:
+            if not self._font_found:
+                self._font, self._font_found = find_font_path(), True
+            img = render_text(text, height_px, fill, self._font)
+            if len(self._texts) > 16:
+                self._texts.clear()
+            self._texts[key] = img
+        return img
+
+    def _flash_center(self, frame):
+        h, w = frame.shape[:2]
+        try:
+            x, y = np.asarray(self._mapping.to_image_many(
+                np.array([config.CANONICAL_CENTER], np.float64)), np.float64).reshape(-1, 2)[0]
+            if math.isfinite(x) and math.isfinite(y) and 0 <= x < w and 0 <= y < h:
+                return x, y
+        except Exception:  # noqa: BLE001 - fall back to the frame centre
+            pass
+        return w / 2.0, h / 2.0
+
+    def _draw_flash(self, frame):
+        if self.flash is None:
+            return
+        age = self._clock() - self.flash["started"]
+        if age >= config.FX_FLASH_SECONDS:
+            self.flash = None
+            return
+        h, w = frame.shape[:2]
+        frac, fill = config.FX_TIERS[self.flash["tier"]]
+        img = self._text_image(self.flash["text"], int(round(frac * h * self._flash_scale)), tuple(fill))
+        x = min(1.0, max(0.0, age / config.FX_FLASH_IN_SECONDS))
+        scale = 0.6 + 0.4 * (1.0 - (1.0 - x) ** 3)
+        scale = min(scale, 0.9 * w / img.shape[1])
+        if abs(scale - 1.0) > 1e-3:
+            size = (max(1, int(round(img.shape[1] * scale))), max(1, int(round(img.shape[0] * scale))))
+            img = cv2.resize(img, size, interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
+        left = config.FX_FLASH_SECONDS - age
+        opacity = 1.0 if left >= config.FX_FLASH_OUT_SECONDS else max(0.0, left / config.FX_FLASH_OUT_SECONDS)
+        cx, cy = self._flash_center(frame)
+        _blend_bgra(frame, img, cx, cy, opacity)
