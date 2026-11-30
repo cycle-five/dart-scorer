@@ -279,6 +279,42 @@ DART_ORDINAL_COLORS = {
 }
 
 # ---------------------------------------------------------------------------
+# Board effects (overlay drawn on the live picture)
+# ---------------------------------------------------------------------------
+
+# BGR fill colour per cell kind: warm for the valuable beds, calmer for singles.
+FX_RING_COLORS = {
+    "triple": (0, 70, 255),
+    "bull": (0, 30, 255),
+    "outer_bull": (0, 160, 255),
+    "double": (230, 40, 255),
+    "inner_single": (255, 140, 0),
+    "outer_single": (255, 140, 0),
+}
+FX_HIT_ALPHAS = (0.62, 0.80, 0.94)  # 1, 2, 3+ darts in one cell
+FX_HALO_MM = 2.5  # soft glow spilling past the wires (blur sigma)
+FX_HALO_STRENGTH = 0.8  # halo opacity relative to the fill
+FX_OUTLINE_PX = 2
+FX_OUTLINE_ALPHA = 0.95
+FX_OUTLINE_LIGHTEN = 0.55  # outline colour: the fill colour this far toward white
+FX_PULSE_SECONDS = 0.45  # a new dart's extra glow fades over this long
+FX_PULSE_EXTRA_ALPHA = 0.30
+FX_REFRESH_SECONDS = 0.3  # how often the scorer re-reads the round
+
+# Round-total flash
+FX_FLASH_SECONDS = 2.6  # total time on screen
+FX_FLASH_IN_SECONDS = 0.25  # scale-in
+FX_FLASH_OUT_SECONDS = 0.5  # fade-out at the end
+FX_FONT_PATH = None  # set to a .ttf/.otf path to force a font
+FX_TIERS = {  # name: (fraction of frame height for the text, BGR fill)
+    "low": (0.22, (235, 235, 235)),  # under 60
+    "good": (0.26, (120, 230, 120)),  # 60-99
+    "ton": (0.30, (60, 200, 255)),  # 100-139
+    "high": (0.34, (60, 130, 255)),  # 140-179
+    "max": (0.40, (60, 60, 255)),  # 180
+}
+
+# ---------------------------------------------------------------------------
 # Video trigger
 # ---------------------------------------------------------------------------
 

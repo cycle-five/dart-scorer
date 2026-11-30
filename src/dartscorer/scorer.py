@@ -18,6 +18,7 @@ import argparse
 import csv
 import os
 import sys
+import time
 from datetime import datetime
 from enum import Enum, auto
 
@@ -143,6 +144,8 @@ def main():
                        help="Serve the history page but do not open a browser tab")
     parser.add_argument("--port", type=int, default=config.WEB_PORT,
                        help=f"Port for the history page (default: {config.WEB_PORT})")
+    parser.add_argument("--no-fx", action="store_true",
+                       help="Do not draw the board effects")
     args = parser.parse_args()
 
     # --- Load homography ---
@@ -191,6 +194,12 @@ def main():
         sys.exit(1)
 
     recorder = SessionRecorder(mapping=homography)
+    fx = None
+    if not args.no_fx:
+        from dartscorer.boardfx import BoardFX
+        fx = BoardFX(homography)
+    fx_dirty = True
+    fx_refreshed = float("-inf")
 
     # --- Optional lens undistortion ---
     lens_params = None
@@ -307,6 +316,7 @@ def main():
                                   f"{game.darts_thrown} darts! ***\n")
 
                     recorder.dart_scored(det, frame)
+                    fx_dirty = True
                     log_detection(det, game_mode,
                                  game.remaining if game else None)
 
@@ -318,6 +328,8 @@ def main():
                     if empty_frames >= REMOVAL_THRESHOLD:
                         print("  (Darts removed — new round)\n")
                         detector.reset()
+                        if fx is not None:
+                            fx.round_ended()
                         recorder.round_over()
                         review = typing = None
                         state = State.WAITING
@@ -332,6 +344,8 @@ def main():
                     if empty_frames >= REMOVAL_THRESHOLD:
                         print("  (Darts removed — ready for next round)\n")
                         detector.reset()
+                        if fx is not None:
+                            fx.round_ended()
                         recorder.round_over()
                         review = typing = None
                         state = State.WAITING
@@ -340,7 +354,19 @@ def main():
                 else:
                     empty_frames = 0
 
+            # --- Board effects: lit from the record's current round ---
+            if fx is not None:
+                now = time.monotonic()
+                if fx_dirty or now - fx_refreshed >= config.FX_REFRESH_SECONDS:
+                    fx.set_round(recorder.current_round_darts())
+                    fx_refreshed = now
+                    fx_dirty = False
+
             # --- Draw HUD ---
+            # Effects first: the debug frame is a copy drawn on top, so tip dots,
+            # ordinal rings and HUD text are never washed out by a lit cell or flash.
+            if fx is not None:
+                fx.draw(display)
             if args.debug:
                 display = detector.get_debug_frame(display, detections)
 
@@ -390,6 +416,7 @@ def main():
                     if apply_correction(det, typing):
                         det["scored_as_before_correction"] = was
                         recorder.correct_last(typing)
+                        fx_dirty = True
                         ordinal = det.get("ordinal", "?")
                         last_score_label = f"dart {ordinal}: {det['label']} [fixed]".replace(" → ", " = ")
                         review["status"] = f"corrected {was} to {det['segment']}"
@@ -411,6 +438,7 @@ def main():
             if key == ord('y') and review is not None and not review["status"]:
                 det = review["det"]
                 recorder.confirm_last()
+                fx_dirty = True
                 review["status"] = "confirmed"
                 last_score_label = f"dart {det.get('ordinal', '?')}: {det['label']} [ok]".replace(" → ", " = ")
                 print(f"    confirmed dart {det.get('ordinal', '?')}: {det['segment']}")
@@ -425,6 +453,8 @@ def main():
                     print(f"\n=== Game Reset — {game_mode} ===")
                     print(f"Remaining: {game.remaining}\n")
                 detector.reset()
+                if fx is not None:
+                    fx.round_ended(flash=False)  # a reset clears the lights, no flash
                 recorder.round_over()
                 state = State.WAITING
                 last_score_label = None

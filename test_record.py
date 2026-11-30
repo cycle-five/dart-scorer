@@ -824,3 +824,13 @@ def test_darts_missing_board_lists_only_unpositioned_scored_darts(tmp_path):
     rec.set_board_position(a["id"], (1.0, 2.0))
     assert rec.darts_missing_board() == []
     assert b["id"] not in [r["id"] for r in rec.darts_missing_board()]
+
+
+def test_round_darts_are_live_in_position_order(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    _, rid = new_round(rec)
+    a, b, c = (scored(rec, rid, s)["id"] for s in ("S1", "S2", "S3"))
+    rec.delete(b)
+    m = rec.add_missed_dart(rid, "m", position=1)["id"]
+    assert [d["id"] for d in rec.round_darts(rid)] == [m, a, c]
+    assert rec.round_darts(rid + 99) == []

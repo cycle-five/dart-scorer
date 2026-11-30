@@ -29,6 +29,8 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds
 - `data/verified.jsonl` is retired; `y`/`n` in the scorer now edit the record.
 - Frames for the history page live in `data/frames/`. A dart with no frame shows "no frame".
 - The server binds loopback only, checks the Host header, and takes POSTs as `application/json` only. A record or web failure must never raise into the camera loop.
+- The board effects are drawn from the record's current round: the scorer's only read of the record, every `config.FX_REFRESH_SECONDS` (and right after a dart, `y` or a correction). They are drawn on the display copy, never on the frame saved to the record.
+- `BoardFX` never raises: on its first internal failure it prints one `board effects: disabled (...)` line and becomes a no-op; a failed record read prints one `record: ...` line and does not stop writing.
 - Statistics (`stats.py`, `GET /api/stats?scope=all|session:<id>|day:YYYY-MM-DD`, the page's Stats view) are computed per request from the record and never stored.
 - Schema version is `PRAGMA user_version`; migrations live in `record.py`. Board positions (`board_x_mm`, `board_y_mm`) are millimetres from the board centre, y down. `uv run python scripts/backfill_board_positions.py [--dry-run] [--db PATH]` fills them for darts recorded before 0.4.0 (only sessions started after the calibration file was last written). Never run it bare in tests: its default target is the real record.
 - Demo data: `scripts/seed_record.py` writes `data/demo/demo.db` (refuses the real record). Try it with `seed_record.py --live` plus `dartboard --db data/demo/demo.db --port 8799`.
@@ -54,12 +56,14 @@ src/dartscorer/     Core package (installed via uv)
   webapp.py         Stdlib HTTP server + JSON API (`dartboard`)
   webpage.py        The history page (History + Stats views), one inline HTML document
   stats.py          Pure statistics over the record (no HTTP, no OpenCV)
+  boardfx.py        Board effects: lights the cell each dart landed in, flashes the round total
 
 scripts/            Ad-hoc utilities (run with uv run python scripts/...)
   analyze_data.py        Training data distribution heatmap
   analyze_resolution.py  Image quality analysis
   compare_homography.py  Homography vs label comparison
   find_mislabels.py      Model-vs-label disagreement finder
+  preview_fx.py          Render the board effects on a saved frame (no camera, no database)
   generate_dataset_yaml.py  Regenerate YOLO dataset.yaml
   label_analyzer.py      Web-based label debugger (port 8765)
   split_dataset.py       Round-grouped train/val split for the 62-class data
@@ -72,7 +76,7 @@ docs/               Documentation (ARCHITECTURE.md, V2_PLAN.md, prompt.md)
 old/                Legacy/migration code (v1 classes, converters, classical CV)
 test_board.py       Unit tests (root level)
 test_tipdata.py     Unit tests for splits, tip labels, detector helpers
-test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py
+test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py
 ```
 
 ## Key commands
@@ -89,11 +93,11 @@ uv run train --tip --epochs 100                             # Train the tip mode
 uv run python scripts/eval_tip.py                           # Honest accuracy on held-out frames
 uv run train --epochs 100                                   # Train the 62-class segment model
 uv run train --eval                                         # Evaluate
-uv run scorer --debug                                       # Live scoring (serves history page; --no-web, --no-browser, --port 8766)
+uv run scorer --debug                                       # Live scoring (serves history page; --no-web, --no-browser, --port 8766; --no-fx drops the board effects)
 uv run dartboard [--db PATH] [--port N] [--no-browser]      # Browse/edit the dart record without the scorer
 uv run python scripts/compare_homography.py --browse        # Compare homography vs labels
 uv run python scripts/generate_dataset_yaml.py              # Regenerate dataset.yaml
-uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
+uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
 ```
 
 ## Important conventions
