@@ -2,7 +2,7 @@
 
     uv run python scripts/seed_record.py [--db PATH] [--live] [--force]
 
-Never touches the real record (default: data/demo.db). Two sessions: one
+Never touches the real record (default: data/demo/demo.db). Two sessions: one
 ended, with 6 rounds covering every status and flag, and one still open.
 With --live, keeps adding one scored dart every 2 seconds to the open
 session until Ctrl-C. Frames go in <db dir>/frames, which is what the server
@@ -130,19 +130,41 @@ def run_live(rec: Record, sid: int, rid: int, s: Seeder) -> None:
         pass
 
 
+def check_safe_target(db_path) -> str | None:
+    """A refusal message when seeding here could touch the real record, else None."""
+    db = Path(db_path).resolve()
+    frames = db.parent / "frames"
+    real_db = config.RECORD_DB_PATH.resolve()
+    real_frames = config.RECORD_FRAMES_DIR.resolve()
+    if db == real_db:
+        return "refusing to write the real record; pick another --db"
+    if db.parent == real_db.parent:
+        return f"refusing: {db.parent} holds the real record; use a directory of its own"
+    if frames == real_frames or real_frames in frames.parents or frames in real_frames.parents:
+        return f"refusing: {frames} overlaps the real frames directory {real_frames}"
+    return None
+
+
+def reset_target(db_path) -> None:
+    """--force: delete the db, its WAL/SHM files and <db dir>/frames. Nothing else."""
+    db = Path(db_path)
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(db) + suffix).unlink(missing_ok=True)
+    shutil.rmtree(db.parent / "frames", ignore_errors=True)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--db", default=str(config.RECORD_DB_PATH.parent / "demo.db"))
+    p.add_argument("--db", default=str(config.RECORD_DB_PATH.parent / "demo" / "demo.db"))
     p.add_argument("--live", action="store_true")
     p.add_argument("--force", action="store_true", help="replace an existing demo db")
     args = p.parse_args()
     db_path = Path(args.db)
-    if db_path.resolve() == config.RECORD_DB_PATH.resolve():
-        raise SystemExit("refusing to write the real record; pick another --db")
+    refusal = check_safe_target(db_path)
+    if refusal:
+        raise SystemExit(refusal)
     if args.force:
-        for suffix in ("", "-wal", "-shm"):
-            Path(str(db_path) + suffix).unlink(missing_ok=True)
-        shutil.rmtree(db_path.parent / "frames", ignore_errors=True)
+        reset_target(db_path)
     elif db_path.exists():
         raise SystemExit(f"{db_path} already exists; use --force to replace it")
     rec, live, rid, s = seed(db_path)
