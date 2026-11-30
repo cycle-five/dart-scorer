@@ -15,16 +15,30 @@ os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 import cv2
 
 from dartscorer import config
+from dartscorer.board import apply_homography
 from dartscorer.record import Record, RecordError, is_segment
+
+
+def board_position(tip, mapping) -> tuple[float, float] | None:
+    """(x, y) in mm from the board centre, y down; None without a usable mapping."""
+    if mapping is None:
+        return None
+    try:
+        x, y = apply_homography((float(tip[0]), float(tip[1])), mapping)
+        cx, cy = config.CANONICAL_CENTER
+        return (float(x) - cx, float(y) - cy)
+    except Exception:
+        return None
 
 
 class SessionRecorder:
     """Writes sessions, rounds and darts; confirms or corrects the last dart."""
 
-    def __init__(self, db_path=None, frames_dir=None, out=print):
+    def __init__(self, db_path=None, frames_dir=None, out=print, mapping=None):
         self._db_path = config.RECORD_DB_PATH if db_path is None else Path(db_path)
         self._frames_dir = Path(config.RECORD_FRAMES_DIR if frames_dir is None else frames_dir)
         self._out = out
+        self._mapping = mapping
         self._record = None
         self._disabled = False
         self._round_id = None
@@ -106,6 +120,7 @@ class SessionRecorder:
                 geo_confidence=float(det["confidence"]),
                 geo_agrees=det.get("geo_agrees", True),
                 frame_path=self._save_frame(frame),
+                board=board_position(tip, self._mapping),
             )
             self.last_dart_id = dart["id"]
             return self.last_dart_id

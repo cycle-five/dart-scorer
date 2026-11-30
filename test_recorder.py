@@ -202,3 +202,40 @@ def test_confirm_after_refused_dart_does_not_touch_previous_dart(tmp_path):
     rec.dart_scored(det("unknown"), FRAME)
     assert rec.confirm_last() is False
     assert peek(tmp_path).get_dart(first)["status"] == "unreviewed"
+
+
+# -- board position -----------------------------------------------------------
+
+from dartscorer.recorder import board_position  # noqa: E402
+
+
+def test_board_position_from_mapping():
+    cx, cy = config.CANONICAL_CENTER
+    assert board_position((cx + 10, cy - 103), np.eye(3)) == (10.0, -103.0)
+
+
+def test_board_position_none_without_mapping_or_on_error():
+    class Broken:
+        def to_board(self, point):
+            raise RuntimeError("boom")
+    assert board_position((1, 2), None) is None
+    assert board_position((1, 2), Broken()) is None
+
+
+def test_dart_scored_stores_board_position(tmp_path):
+    cx, cy = config.CANONICAL_CENTER
+    rec, _ = make(tmp_path, mapping=np.eye(3))
+    rec.start("w.pt", "tip")
+    rec.dart_scored(det(tip=(cx + 10.0, cy - 103.0)), FRAME)
+    rec.end()
+    dart = peek(tmp_path).get_dart(1)
+    assert (dart["board_x_mm"], dart["board_y_mm"]) == (10.0, -103.0)
+
+
+def test_dart_recorded_with_null_board_when_mapping_missing(tmp_path):
+    rec, _ = make(tmp_path)
+    rec.start("w.pt", "tip")
+    rec.dart_scored(det(), FRAME)
+    rec.end()
+    dart = peek(tmp_path).get_dart(1)
+    assert dart["board_x_mm"] is None and dart["board_y_mm"] is None

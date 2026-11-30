@@ -190,7 +190,7 @@ def main():
         print("ERROR: the tip model needs a board homography to score.")
         sys.exit(1)
 
-    recorder = SessionRecorder()
+    recorder = SessionRecorder(mapping=homography)
 
     # --- Optional lens undistortion ---
     lens_params = None

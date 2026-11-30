@@ -309,6 +309,17 @@ class Record:
                 (board_x, board_y, dart_id),
             )
 
+    def darts_missing_board(self) -> list[dict]:
+        """Scored darts with a tip but no board position, with their session's start."""
+        rows = self._db.execute(
+            """SELECT d.id, d.tip_x, d.tip_y, s.started_at AS session_started_at
+                 FROM darts d JOIN rounds r ON r.id = d.round_id
+                 JOIN sessions s ON s.id = r.session_id
+                WHERE d.tip_x IS NOT NULL AND d.board_x_mm IS NULL
+                ORDER BY d.id"""
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     @staticmethod
     def _dart_dict(row: sqlite3.Row) -> dict:
         d = dict(row)

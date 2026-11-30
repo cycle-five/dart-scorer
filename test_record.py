@@ -775,3 +775,20 @@ def test_list_sessions_uses_one_query_per_call(tmp_path):
     rec._db.set_trace_callback(None)
     assert len(rows) == 5
     assert len(selects) <= 2
+
+
+def test_darts_missing_board_lists_only_unpositioned_scored_darts(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    sid = rec.start_session("w.pt", "tip")
+    rid = rec.start_round(sid)
+    a = scored(rec, rid)
+    b = rec.add_scored_dart(
+        rid, segment="S9", tip=(1, 2), yolo_confidence=0.9, geo_confidence=1.0,
+        geo_agrees=True, board=(3.0, 4.0))
+    rec.add_missed_dart(rid, "m")
+    rows = rec.darts_missing_board()
+    assert [r["id"] for r in rows] == [a["id"]]
+    assert set(rows[0]) == {"id", "tip_x", "tip_y", "session_started_at"}
+    rec.set_board_position(a["id"], (1.0, 2.0))
+    assert rec.darts_missing_board() == []
+    assert b["id"] not in [r["id"] for r in rec.darts_missing_board()]
