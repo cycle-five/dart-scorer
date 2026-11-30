@@ -214,3 +214,69 @@ def test_parse_args_db_sets_frames_beside_it(tmp_path):
         8799, db, tmp_path / "frames", False)
     port, db_path, frames, browser = parse_args([])
     assert (db_path, frames, browser) == (None, None, True)
+
+
+def _raw(server, method, path, headers, body=b""):
+    import http.client
+    port = server.httpd.server_address[1]
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.putrequest(method, path, skip_host=True)
+    for k, v in headers.items():
+        conn.putheader(k, v)
+    conn.endheaders(body)
+    resp = conn.getresponse()
+    data = resp.read()
+    conn.close()
+    return resp.status, data
+
+
+def _dart_id(server):
+    rec = Record(server.db)
+    try:
+        return rec.get_session(rec.default_session_id())["rounds"][0]["darts"][0]["id"]
+    finally:
+        rec.close()
+
+
+def test_foreign_host_is_forbidden(server):
+    did = _dart_id(server)
+    status, data = _raw(server, "GET", "/api/version", {"Host": "evil.example"})
+    assert status == 403 and json.loads(data) == {"error": "forbidden host"}
+    body = b'{"segment": "t20"}'
+    status, data = _raw(server, "POST", f"/api/darts/{did}/correct", {
+        "Host": "evil.example", "Content-Type": "application/json",
+        "Content-Length": str(len(body))}, body)
+    assert status == 403 and json.loads(data) == {"error": "forbidden host"}
+    rec = Record(server.db)
+    assert rec.get_dart(did)["status"] == "unreviewed"
+    rec.close()
+
+
+def test_local_host_names_are_accepted(server):
+    port = server.httpd.server_address[1]
+    for host in (f"localhost:{port}", f"127.0.0.1:{port}"):
+        status, _ = _raw(server, "GET", "/api/version", {"Host": host})
+        assert status == 200, host
+    status, _ = _raw(server, "GET", "/api/version", {"Host": f"localhost:{port + 1}"})
+    assert status == 403
+
+
+def test_oversized_body_is_refused_unread(server):
+    did = _dart_id(server)
+    status, data = _raw(server, "POST", f"/api/darts/{did}/correct", {
+        "Host": f"127.0.0.1:{server.httpd.server_address[1]}",
+        "Content-Type": "application/json", "Content-Length": "65537"})
+    assert status == 413 and json.loads(data) == {"error": "request too large"}
+
+
+def test_bad_content_length_is_400(server):
+    did = _dart_id(server)
+    host = f"127.0.0.1:{server.httpd.server_address[1]}"
+    for bad in ("abc", "-5"):
+        status, _ = _raw(server, "POST", f"/api/darts/{did}/confirm", {
+            "Host": host, "Content-Type": "application/json", "Content-Length": bad})
+        assert status == 400, bad
+
+
+def test_start_in_thread_never_raises():
+    assert start_in_thread(70000) is None

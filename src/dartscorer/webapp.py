@@ -24,6 +24,11 @@ _SESSION = re.compile(r"/api/sessions/(\d+)")
 _FRAME = re.compile(r"/api/darts/(\d+)/frame")
 _DART_ACTION = re.compile(r"/api/darts/(\d+)/(confirm|correct|delete|restore)")
 _ROUND_DARTS = re.compile(r"/api/rounds/(\d+)/darts")
+MAX_BODY = 65536
+
+
+class _TooLarge(Exception):
+    pass
 
 
 class _BadRequest(RecordError):
@@ -68,13 +73,17 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(status, {"error": message})
 
     def _read_object(self, allow_empty: bool) -> dict:
-        ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
-        if ctype != "application/json":
-            raise _UnsupportedType
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             raise _BadRequest("bad Content-Length") from None
+        if length < 0:
+            raise _BadRequest("bad Content-Length")
+        if length > MAX_BODY:
+            raise _TooLarge
+        ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            raise _UnsupportedType
         raw = self.rfile.read(length) if length > 0 else b""
         if not raw.strip():
             if allow_empty:
@@ -88,9 +97,25 @@ class _Handler(BaseHTTPRequestHandler):
             raise _BadRequest("request body must be a JSON object")
         return body
 
+    def _host_allowed(self) -> bool:
+        """Only our own loopback names: a page on another origin that rebinds
+        its DNS to 127.0.0.1 still sends its own name in Host."""
+        port = self.server.server_address[1]
+        allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if port == 80:
+            allowed |= {"127.0.0.1", "localhost"}
+        return self.headers.get("Host", "") in allowed
+
     def _dispatch(self, fn) -> None:
         try:
+            if not self._host_allowed():
+                self.close_connection = True
+                self._error(403, "forbidden host")
+                return
             fn()
+        except _TooLarge:
+            self.close_connection = True
+            self._error(413, "request too large")
         except _UnsupportedType:
             self._error(415, "Content-Type must be application/json")
         except NotFound as e:
@@ -221,10 +246,10 @@ def make_server(port: int = config.WEB_PORT, db_path=None, frames_dir=None) -> T
 
 
 def start_in_thread(port: int = config.WEB_PORT, db_path=None, frames_dir=None):
-    """Serve in a daemon thread; None (silently) if the port is taken."""
+    """Serve in a daemon thread; None (silently) if the server cannot be created."""
     try:
         httpd = make_server(port, db_path, frames_dir)
-    except OSError:
+    except Exception:  # a bad port must never raise into the scorer
         return None
     threading.Thread(target=httpd.serve_forever, name="dartboard-web", daemon=True).start()
     return httpd
