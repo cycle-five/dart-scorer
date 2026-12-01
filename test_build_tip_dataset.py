@@ -187,3 +187,45 @@ def test_main_with_no_source_writes_nothing(tmp_path, monkeypatch, capsys):
     tip = _run_main(monkeypatch, tmp_path, tmp_path / "missing.jsonl")
     assert "No frames" in capsys.readouterr().out
     assert not tip.exists()
+
+
+def test_a_frame_path_outside_the_record_directory_is_skipped(tmp_path):
+    inside = tmp_path / "rec"
+    path = write_play(inside, [line(), line(dart_id=2, taken_at=1796082570.0)])
+    outside = tmp_path / "outside.jpg"
+    cv2.imwrite(str(outside), np.full((6, 8, 3), 90, np.uint8))
+    lines = [line(), line(dart_id=2, taken_at=1796082570.0) | {"frame": "../outside.jpg"},
+             line(dart_id=3, taken_at=1796082571.0) | {"frame": str(outside)}]
+    path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    frames, skipped = build.collect_play_frames(path)
+    assert len(frames) == 1 and skipped["frame outside the record directory"] == 2
+
+
+def test_what_the_label_store_writes_is_what_the_builder_reads(tmp_path):
+    from dartscorer import playlabels
+    from dartscorer.record import Record
+
+    write_play(tmp_path, [])
+    cv2.imwrite(str(tmp_path / "frames" / "1" / "b.jpg"), np.full((6, 8, 3), 90, np.uint8))
+    rec = Record(tmp_path / "r.db")
+    rid = rec.start_round(rec.start_session("w.pt", "tip"))
+    d1 = rec.add_scored_dart(rid, segment="S20", tip=(2, 3), yolo_confidence=0.9, geo_confidence=1.0,
+                             geo_agrees=True, frame_path="frames/1/r1_1.jpg")
+    d2 = rec.add_scored_dart(rid, segment="S5", tip=(5, 1), yolo_confidence=0.9, geo_confidence=1.0,
+                             geo_agrees=True, frame_path="frames/1/b.jpg")
+    rec.confirm(d1["id"])
+    rec._db.execute("UPDATE darts SET created_at = created_at + id * 5")   # real darts are seconds apart
+    rec._db.commit()
+    path = tmp_path / "play_labels.jsonl"
+    r = rec.label_round(rid)
+    first, second = (d["id"] for d in r["darts"])
+    playlabels.save(path, r, first, {"state": "labelled", "tips": [[2, 3]], "width": 8, "height": 6})
+    playlabels.save(path, r, second, {"state": "labelled", "tips": [[2, 3], [5, 1]], "width": 8, "height": 6})
+    frames, skipped = build.collect_play_frames(path)
+    assert not skipped and len(frames) == 2
+    by_tips = sorted(frames.values(), key=lambda f: len(f["darts"]))
+    assert by_tips[0]["darts"] == [{"tip_x": 2, "tip_y": 3, "segment": "S20"}]
+    assert by_tips[1]["darts"] == [{"tip_x": 2, "tip_y": 3, "segment": "S20"},
+                                   {"tip_x": 5, "tip_y": 1, "segment": None}]
+    assert {f["round"] for f in frames.values()} == {rid}
+    assert len(set(build.round_groups(frames).values())) == 1

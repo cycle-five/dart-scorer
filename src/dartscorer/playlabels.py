@@ -47,7 +47,18 @@ def _line_is_usable(line: dict) -> bool:
         for k in ("width", "height"):
             if not _is_int(line.get(k)) or line[k] < 1:
                 return False
+        if not isinstance(line.get("frame"), str) or not line["frame"]:
+            return False
+        if not _is_number(line.get("taken_at")) or not _is_int(line.get("round_id")):
+            return False
     return True
+
+
+def _for_picture(line: dict | None, frame_path) -> dict | None:
+    """A label belongs to one picture: a line written for another file is not this dart's."""
+    if line is not None and line.get("frame") == frame_path:
+        return line
+    return None
 
 
 def read_labels(path) -> dict[int, dict]:
@@ -129,7 +140,7 @@ def queue(rows: list[dict], labels: dict[int, dict], filter_name: str) -> dict:
             g["hit"] = True
         if row["has_frame"]:
             g["frames"] += 1
-            if labels.get(row["id"], {}).get("state") in DONE_STATES:
+            if (_for_picture(labels.get(row["id"]), row.get("frame_path")) or {}).get("state") in DONE_STATES:
                 g["done"] += 1
     counts = {"rounds": 0, "frames": 0, "labelled": 0, "excluded": 0}
     out = []
@@ -142,7 +153,7 @@ def queue(rows: list[dict], labels: dict[int, dict], filter_name: str) -> dict:
     listed = {g["id"] for g in out}
     for row in rows:
         if row["round_id"] in listed and row["has_frame"]:
-            state = labels.get(row["id"], {}).get("state")
+            state = (_for_picture(labels.get(row["id"]), row.get("frame_path")) or {}).get("state")
             if state in DONE_STATES:
                 counts[state] += 1
     return {"filter": filter_name, "rounds": out, "counts": counts}
@@ -308,7 +319,7 @@ def round_view(round_: dict, labels: dict[int, dict], mapping=None,
     calibrated = _is_calibrated(round_, mapping, calibrated_at)
     used = mapping if calibrated else None
     darts = round_["darts"]
-    frames = [_frame_entry(d, labels.get(d["id"]), darts, used)
+    frames = [_frame_entry(d, _for_picture(labels.get(d["id"]), d.get("frame_path")), darts, used)
               for d in darts if d.get("frame_path")]
     frameless = [{"dart_id": d["id"], "position": d["position"], "name": d["name"],
                   "status": d["status"]}

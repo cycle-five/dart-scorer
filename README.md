@@ -170,13 +170,13 @@ Normal play saves a picture for every scored dart, but those pictures are not tr
 
    The session picker limits the list to one session. "To do only" hides rounds where every frame is already labelled or skipped; it is on by default.
 3. Click the tip of every dart in the picture: where the steel point enters the board, not the end of the barrel. The lens beside the picture shows the area under the pointer at six times. You are shown the whole round, not one dart, because every tip in a picture has to be clicked, including darts thrown earlier in the round. A frame you have not labelled starts with the tips from the nearest earlier labelled frame of the round; nothing is saved until you save.
-4. Save with Enter or Space. After saving, the model's tips are drawn in amber with a line to your click, and the frame's row says how far off it was, and warns when your click lands in a different bed than the record says, when a dart has no click near it, or when the number of tips differs from what the record expects. The model's tip is not shown for a frame until you have saved it. After the last frame of a round the page stays so you can read the check; press Enter again for the next round.
+4. Save with Enter or Space (a frame with no tips at all asks for a second Enter; holding a key does nothing). After saving, the model's tips are drawn in amber with a line to your click, and the frame's row says how far off it was, and warns when your click lands in a different bed than the record says, when a dart has no click near it, or when the number of tips differs from what the record expects. The model's tip is not shown for a frame until you have saved it. After the last frame of a round the page stays so you can read the check; press Enter again for the next round.
 
 | Key | Action |
 |-----|--------|
 | Click | Add a tip |
 | Right-click | Remove the nearest tip |
-| Z | Remove the last tip you added |
+| Z | Remove the tip you added most recently on this frame (does nothing when only carried or saved tips remain) |
 | Enter / Space | Save the frame and go on |
 | X | Skip the frame (hand in shot, dart half out) and go on |
 | U | Clear the frame's label |
@@ -190,6 +190,8 @@ The check shows pixels always. It shows millimetres and beds only for sessions t
 Labels are written to `data/play_labels.jsonl`, beside the record (beside the database when you run `dartboard --db`). The file is append-only and the newest line for a frame wins. Delete it to start over. The label page never changes the dart record.
 
 `uv run python scripts/build_tip_dataset.py` includes the clicked play frames by default when the file exists. `--no-play` leaves them out, and `--labels PATH` reads a different file.
+
+`scripts/eval_tip.py` judges play frames from every session against the current calibration, so use `--from YYYYMMDD` to keep to sessions recorded since the last calibration.
 
 ## Live Scoring
 

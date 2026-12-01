@@ -1,7 +1,6 @@
 """Tests for the play-frame label store, filters, queue and check."""
 
 import json
-import math
 
 import numpy as np
 import pytest
@@ -39,7 +38,8 @@ def test_read_labels_newest_wins_and_cleared_drops(tmp_path):
 
 def test_read_labels_skips_bad_lines(tmp_path):
     p = tmp_path / "l.jsonl"
-    p.write_text('{"dart_id": 1, "state": "labelled", "tips": [], "width": 10, "height": 8}\nnot json\n'
+    p.write_text('{"dart_id": 1, "state": "labelled", "tips": [], "width": 10, "height": 8, '
+                 '"frame": "f.jpg", "taken_at": 1.5, "round_id": 1}\nnot json\n'
                  '{"no": "id"}\n{"dart_id": 2, "sta')
     assert set(playlabels.read_labels(p)) == {1}
 
@@ -99,10 +99,16 @@ def test_queue_lists_whole_rounds_that_hold_a_match():
     q = playlabels.queue(rows, {}, "wrong")
     assert q["filter"] == "wrong"
     assert q["rounds"] == [{"id": 1, "session_id": 1, "number": 1, "frames": 2, "done": 0}]
-    labels = {2: {"state": "labelled"}, 1: {"state": "excluded"}}
+    f = "frames/1/a.jpg"
+    labels = {2: {"state": "labelled", "frame": f}, 1: {"state": "excluded", "frame": f}}
     q = playlabels.queue(rows, labels, "wrong")
     assert q["rounds"][0]["done"] == 2
     assert q["counts"] == {"rounds": 1, "frames": 2, "labelled": 1, "excluded": 1}
+    # a line written for another picture does not count, in the list or the counts
+    stale = {2: {"state": "labelled", "frame": "frames/9/old.jpg"}, 1: {"state": "excluded", "frame": f}}
+    q = playlabels.queue(rows, stale, "wrong")
+    assert q["rounds"][0]["done"] == 1
+    assert q["counts"] == {"rounds": 1, "frames": 2, "labelled": 0, "excluded": 1}
     assert [r["id"] for r in playlabels.queue(rows, {}, "all")["rounds"]] == [2, 1]
     with pytest.raises(LabelError):
         playlabels.queue([], {}, "nope")
@@ -226,15 +232,22 @@ def test_round_view_calibrated_only_for_sessions_after_the_calibration():
 
 def test_round_view_attaches_a_label_with_a_check_only_when_labelled():
     r = round_of(dart(id=1, tip_x=10, tip_y=10), dart(id=2, position=2, tip_x=50, tip_y=50))
-    labels = {1: {"dart_id": 1, "state": "labelled", "width": 100, "height": 100, "timestamp": 9.0,
+    labels = {1: {"dart_id": 1, "state": "labelled", "frame": "frames/1/a.jpg", "width": 100, "height": 100, "timestamp": 9.0,
                   "tips": [{"x": 11, "y": 10, "segment": None}]},
-              2: {"dart_id": 2, "state": "excluded", "width": None, "height": None,
+              2: {"dart_id": 2, "state": "excluded", "frame": "frames/1/a.jpg", "width": None, "height": None,
                   "timestamp": 9.5, "tips": []}}
     v = playlabels.round_view(r, labels)
     a, b = v["frames"]
     assert a["label"]["state"] == "labelled" and a["label"]["tips"] == [[11, 10]]
     assert a["label"]["timestamp"] == 9.0 and a["label"]["check"]["tips"] == 1
     assert b["label"]["state"] == "excluded" and b["label"]["check"] is None
+
+
+def test_round_view_ignores_a_line_for_another_picture():
+    r = round_of(dart(id=1, tip_x=10, tip_y=10))
+    labels = {1: {"dart_id": 1, "state": "labelled", "frame": "frames/7/other.jpg", "width": 100,
+                  "height": 100, "timestamp": 9.0, "tips": [{"x": 11, "y": 10, "segment": None}]}}
+    assert playlabels.round_view(r, labels)["frames"][0]["label"] is None
 
 
 # -- save -------------------------------------------------------------
@@ -309,12 +322,16 @@ def test_load_calibration_never_raises(monkeypatch, tmp_path):
 
 def test_read_labels_skips_mangled_lines_and_round_view_survives(tmp_path):
     p = tmp_path / "l.jsonl"
-    good = {"dart_id": 1, "state": "labelled", "width": 100, "height": 100,
-            "tips": [{"x": 5, "y": 6, "segment": None}], "timestamp": 1.0}
+    good = {"dart_id": 1, "state": "labelled", "width": 100, "height": 100, "frame": "frames/1/a.jpg",
+            "taken_at": 500.0, "round_id": 1, "tips": [{"x": 5, "y": 6, "segment": None}], "timestamp": 1.0}
     lines = [good,
              {**good, "tips": [{"x": "a"}], "timestamp": 2.0},
              {**good, "dart_id": 2, "width": None},
-             {**good, "dart_id": 2, "tips": "x"}]
+             {**good, "dart_id": 2, "tips": "x"},
+             {**good, "dart_id": 3, "frame": None},
+             {**good, "dart_id": 4, "taken_at": "soon"},
+             {**good, "dart_id": 5, "round_id": 1.5},
+             {k: v for k, v in {**good, "dart_id": 6}.items() if k != "round_id"}]
     p.write_text("".join(json.dumps(x) + "\n" for x in lines))
     labels = playlabels.read_labels(p)
     assert set(labels) == {1} and labels[1]["timestamp"] == 1.0

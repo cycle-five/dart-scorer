@@ -110,6 +110,11 @@ def collect_play_frames(labels_path):
             skipped["excluded by hand"] += 1
             continue
         img = labels_path.parent / line["frame"]
+        try:
+            img.resolve().relative_to(labels_path.parent.resolve())
+        except ValueError:
+            skipped["frame outside the record directory"] += 1
+            continue
         if not img.is_file():
             skipped["image missing"] += 1
             continue

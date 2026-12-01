@@ -564,7 +564,8 @@ class Record:
         """
         sql = """SELECT d.id, d.round_id, r.session_id, r.number AS round_number,
                         d.status, d.position, d.geo_confidence, d.geo_agrees,
-                        (d.frame_path IS NOT NULL AND d.frame_path != '') AS has_frame
+                        (d.frame_path IS NOT NULL AND d.frame_path != '') AS has_frame,
+                        d.frame_path
                    FROM darts d JOIN rounds r ON r.id = d.round_id"""
         args: list = []
         if session_id is not None:
