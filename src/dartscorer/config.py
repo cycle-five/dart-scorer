@@ -435,6 +435,10 @@ LOG_FILE = PROJECT_ROOT / "data" / "detections.csv"
 # Dart record (SQLite) and the page that edits it
 RECORD_DB_PATH = PROJECT_ROOT / "data" / "dartscorer.db"
 RECORD_FRAMES_DIR = PROJECT_ROOT / "data" / "frames"
+RECORD_LABELS_NAME = "play_labels.jsonl"
+RECORD_LABELS_PATH = RECORD_DB_PATH.parent / RECORD_LABELS_NAME
+LABEL_MATCH_MAX_FRAC = 0.06  # of the picture width: a click pairs with a model tip this close
+LABEL_MAX_TIPS = 12
 WEB_PORT = 8766
 
 # ---------------------------------------------------------------------------
