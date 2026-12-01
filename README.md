@@ -206,14 +206,14 @@ Why local files and not the URL: a source pointed straight at `http://127.0.0.1:
 
 Chromium allows six connections to one host. Each board source holds two (the picture and the events) and each scoreboard source holds one. OBS browser sources most likely share that allowance, so add each page once and reuse it in other scenes with "Add Existing" instead of creating new sources. If a source stays blank or the average stops updating after you add more, check that first. Whether the sources really share the allowance has not been confirmed in OBS.
 
-The picture is cut to the board's rim, so the wall in the corners is transparent; `mask=off` turns that off, and the rim and its soft edge are `OVERLAY_BOARD_EDGE_MM` and `OVERLAY_EDGE_FEATHER_MM` in `config.py`.
+The picture is cut a little inside the board's rim, so the wall in the corners is transparent; `mask=off` turns that off, and the cut and its soft edge are `OVERLAY_BOARD_EDGE_MM` and `OVERLAY_EDGE_FEATHER_MM` in `config.py`.
 
 The board page takes URL parameters, which go on the page's URL: `http://127.0.0.1:8766/overlay?total=off`. OBS's "Local file" option takes a plain path, so it cannot carry a parameter. To use one with the shell file, untick "Local file" and enter the file as a URL, `file:///full/path/to/obs/board.html?total=off`; the shell passes its query string on to the page. This has not been tried inside OBS either.
 
 - `total=off`: no round total on the board (the scoreboard carries it)
 - `points=off`: no per-dart points pop
 - `video=off`: lights only, transparent, for a native capture underneath
-- `mask=off`: show the whole picture instead of cutting it to the board's rim
+- `mask=off`: show the whole picture instead of cutting it to the board
 
 To arrange the scene without throwing darts, stop the scorer and run the preview on the port the files look at:
 

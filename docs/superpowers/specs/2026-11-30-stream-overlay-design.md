@@ -294,11 +294,13 @@ transparent?"
 The picture is masked to the board's own edge, so the wall in the corners
 is transparent and whatever is behind the source in OBS shows through.
 
-- The edge is the board's physical rim, a circle of
-  `config.OVERLAY_BOARD_EDGE_MM` (225.5: a standard board is 451 mm across)
+- The edge is a circle of `config.OVERLAY_BOARD_EDGE_MM` (219.0, about 6 mm
+  inside the 225.5 mm rim of a standard 451 mm board; at 225.5 the owner's
+  frame was exact on the right but showed 4 to 7 mm of wall on the left and
+  bottom-left),
   about the board centre, projected through the calibration like every
   other outline. The calibration is fitted on the rings out to the double
-  wire (170 mm), so the rim is an extrapolation of it.
+  wire (170 mm), so the cut is an extrapolation of it.
 - The geometry carries it as `edge` (an SVG path in picture pixels, which
   may run past the picture where the board is cut off by the frame) and
   `feather` (the width of the soft edge in picture pixels, from

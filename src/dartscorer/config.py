@@ -321,7 +321,10 @@ FX_TIERS = {  # name: (fraction of frame height for the text, BGR fill)
 OVERLAY_JPEG_QUALITY = 85
 OVERLAY_HEARTBEAT_SECONDS = 10.0  # state stream keep-alive interval
 OVERLAY_ARC_STEP_DEG = 1.5  # arc resolution of the cell outlines sent to the page
-OVERLAY_BOARD_EDGE_MM = 225.5  # the board's rim: a standard board is 451 mm across
+# Where the picture is cut: about 6 mm inside the rim of a standard board (451 mm across, rim at 225.5),
+# because the calibration is fitted out to the double wire and is a few mm out this far from it; a sliver
+# of wall shows more than a few mm of black border lost. Raise it to cut looser, lower it to cut tighter.
+OVERLAY_BOARD_EDGE_MM = 219.0
 OVERLAY_EDGE_FEATHER_MM = 2.0  # width of the soft edge of the picture's mask
 
 # ---------------------------------------------------------------------------
