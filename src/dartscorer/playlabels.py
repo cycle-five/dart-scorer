@@ -35,6 +35,21 @@ def labels_path_for(db_path) -> Path:
     return Path(db_path).parent / config.RECORD_LABELS_NAME
 
 
+def _line_is_usable(line: dict) -> bool:
+    """False for a line the label view could not draw (hand-edited, damaged)."""
+    tips = line.get("tips", [])
+    if not isinstance(tips, list):
+        return False
+    for t in tips:
+        if not isinstance(t, dict) or not _is_number(t.get("x")) or not _is_number(t.get("y")):
+            return False
+    if line["state"] == "labelled":
+        for k in ("width", "height"):
+            if not _is_int(line.get(k)) or line[k] < 1:
+                return False
+    return True
+
+
 def read_labels(path) -> dict[int, dict]:
     """Newest line per dart id; cleared ones dropped; bad lines skipped."""
     path = Path(path)
@@ -53,7 +68,7 @@ def read_labels(path) -> dict[int, dict]:
         dart_id = line.get("dart_id")
         if isinstance(dart_id, bool) or not isinstance(dart_id, int):
             continue
-        if line.get("state") not in STATES:
+        if line.get("state") not in STATES or not _line_is_usable(line):
             continue
         newest[dart_id] = line
     return {k: v for k, v in newest.items() if v["state"] != "cleared"}
@@ -236,6 +251,7 @@ def check(frame_dart: dict, round_darts: list[dict], tips: list, width: int, map
     calibrated = False
     if mapping is not None:
         try:
+            _segment_at(config.CANONICAL_CENTER, mapping)  # does the mapping work at all?
             solved = []
             for ci, d in enumerate(cands):
                 if ci not in paired:

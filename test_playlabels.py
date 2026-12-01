@@ -39,7 +39,7 @@ def test_read_labels_newest_wins_and_cleared_drops(tmp_path):
 
 def test_read_labels_skips_bad_lines(tmp_path):
     p = tmp_path / "l.jsonl"
-    p.write_text('{"dart_id": 1, "state": "labelled", "tips": []}\nnot json\n'
+    p.write_text('{"dart_id": 1, "state": "labelled", "tips": [], "width": 10, "height": 8}\nnot json\n'
                  '{"no": "id"}\n{"dart_id": 2, "sta')
     assert set(playlabels.read_labels(p)) == {1}
 
@@ -305,3 +305,25 @@ def test_load_calibration_never_raises(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "BOARD_HOMOGRAPHY_PATH", good)
     mapping, mtime = playlabels.load_calibration()
     assert mapping is not None and mtime == good.stat().st_mtime
+
+
+def test_read_labels_skips_mangled_lines_and_round_view_survives(tmp_path):
+    p = tmp_path / "l.jsonl"
+    good = {"dart_id": 1, "state": "labelled", "width": 100, "height": 100,
+            "tips": [{"x": 5, "y": 6, "segment": None}], "timestamp": 1.0}
+    lines = [good,
+             {**good, "tips": [{"x": "a"}], "timestamp": 2.0},
+             {**good, "dart_id": 2, "width": None},
+             {**good, "dart_id": 2, "tips": "x"}]
+    p.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    labels = playlabels.read_labels(p)
+    assert set(labels) == {1} and labels[1]["timestamp"] == 1.0
+    r = round_of(dart(id=1, tip_x=5, tip_y=6), dart(id=2, position=2))
+    v = playlabels.round_view(r, labels)
+    assert v["frames"][0]["label"]["tips"] == [[5, 6]] and v["frames"][1]["label"] is None
+
+
+def test_check_with_a_broken_mapping_and_no_pairs_is_not_calibrated():
+    d = dart(id=1, tip_x=100, tip_y=100)
+    assert playlabels.check(d, [d], [], 1000, mapping=object())["calibrated"] is False
+    assert playlabels.check(d, [d], [(900, 900)], 1000, mapping=object())["calibrated"] is False
