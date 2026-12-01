@@ -1,21 +1,432 @@
-"""The stream overlay pages (placeholders until the real pages replace them).
+"""The stream overlay pages.
 
-``BOARD_PAGE`` is the picture-and-lights page; ``SCORE_PAGE`` is the scoreboard.
-Each is one inline HTML document: nothing is fetched from anywhere but the scorer.
+``BOARD_PAGE`` is the picture-and-lights page; ``SCORE_PAGE`` is the scoreboard
+(a placeholder until its own task). Each is one inline HTML document: nothing is
+fetched from anywhere but the scorer. The pieces are named strings so that both
+pages share ``COMMON_JS``.
 """
 
-BOARD_PAGE = """<!doctype html>
+COMMON_JS = r"""
+const PARAMS = new URLSearchParams(location.search);
+const STILL = PARAMS.has("still") ? Number(PARAMS.get("still")) : null;
+
+function connect(onState, onDown) {
+  let firstBuild = null;
+  function open() {
+    const es = new EventSource("/api/overlay/events");
+    let first = true;
+    let failed = false;
+    es.addEventListener("state", function (ev) {
+      let state;
+      try { state = JSON.parse(ev.data); } catch (e) { return; }
+      if (firstBuild === null) firstBuild = state.build;
+      else if (state.build !== firstBuild) { location.reload(); return; }
+      const wasFirst = first;
+      first = false;
+      onState(state, wasFirst);
+    });
+    es.onerror = function () {
+      if (failed) return;
+      failed = true;
+      es.close();
+      onDown();
+      setTimeout(open, 1000);
+    };
+  }
+  open();
+}
+
+function diffState(prev, next, opts) {
+  const first = !!(opts && opts.first), still = !!(opts && opts.still);
+  const out = [];
+  const prevDarts = prev ? prev.round.darts : [];
+  const nextDarts = next.round.darts;
+  const before = new Map(prevDarts.map(function (d) { return [d.id, d]; }));
+  const after = new Set(nextDarts.map(function (d) { return d.id; }));
+  nextDarts.forEach(function (d) {
+    if (first) out.push({kind: still ? "land" : "steady", dart: d});
+    else if (!before.has(d.id)) out.push({kind: "land", dart: d});
+    else {
+      const o = before.get(d.id);
+      if (o.label !== d.label || JSON.stringify(o.cells) !== JSON.stringify(d.cells)) out.push({kind: "move", dart: d});
+    }
+  });
+  if (!first) {
+    prevDarts.forEach(function (d) {
+      if (!after.has(d.id) && (nextDarts.length > 0 || next.ended === null)) out.push({kind: "gone", id: d.id});
+    });
+  }
+  const ended = next.ended;
+  if (!first && prevDarts.length > 0 && nextDarts.length === 0 && ended) out.push({kind: "clear", how: ended.how});
+  const shortPull = ended && ended.how === "pulled" && (ended.darts === 1 || ended.darts === 2);
+  if (nextDarts.length >= 3) {
+    const prevTotal = prev ? prev.round.total : null;
+    if (!(first && !still) && (prevDarts.length < 3 || prevTotal !== next.round.total))
+      out.push({kind: "total", value: next.round.total, tier: next.round.tier, small: false});
+  } else if (nextDarts.length === 0 && shortPull) {
+    if ((!first && prevDarts.length > 0) || (first && still))
+      out.push({kind: "total", value: ended.total, tier: ended.tier, small: true});
+  }
+  return out;
+}
+
+function freezeAt(ms) {
+  document.getAnimations().forEach(function (a) { a.pause(); a.currentTime = ms; });
+}
+"""
+
+BOARD_CSS = r"""
+:root {
+  /* colour */
+  --sisal: #ecd9a8;
+  --cold: #59d8ff;
+  --hot: #ffb21f;
+  --ink: #0a0a0a;
+  /* timing */
+  --t-ring: 600ms;
+  --t-flash: 600ms;
+  --t-pop: 1400ms;
+  --t-total: 2600ms;
+  --t-count: 700ms;
+  --t-clear: 450ms;
+  /* light strength by level (1, 2, 3 darts in a bed): opacity of each stacked layer */
+  --tint-1: 0.85; --tint-2: 0.95; --tint-3: 1;
+  --glow-1: 1; --glow-2: 1; --glow-3: 1;
+  --boost-1: 0;   --boost-2: 0.55; --boost-3: 0.85;
+  --core-1: 0;    --core-2: 0.25; --core-3: 0.7;
+  --bloom-1: 0.40; --bloom-2: 0.60; --bloom-3: 0.85;
+  --rim-1: 0.70;  --rim-2: 0.85;  --rim-3: 1;
+  --cream: 0.4;   /* screen strength on cream beds, relative to black ones */
+  --rim-width: 1.6px;
+  --bloom-width: 7px;
+  --bloom-blur: 4px;
+  --font: "Fira Sans Compressed", "Fira Sans Condensed", "Roboto Condensed", sans-serif;
+}
+@property --n { syntax: "<integer>"; inherits: false; initial-value: 0; }
+html, body { margin: 0; background: transparent; overflow: hidden; }
+#stage { position: relative; width: 100vw; container-type: inline-size; visibility: hidden; }
+#stage.ready { visibility: visible; }
+#stage > * { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+#pic.off { visibility: hidden; }
+#tint { mix-blend-mode: multiply; }
+#glow { mix-blend-mode: screen; }
+svg { overflow: hidden; pointer-events: none; }
+path { fill-rule: evenodd; }
+.cell.hot { --c: var(--hot); }
+.cell.cold { --c: var(--cold); }
+.cell.crm { --k: var(--cream); }
+.cell[data-level="1"] { --a-tint: var(--tint-1); --a-glow: var(--glow-1); --a-boost: var(--boost-1); --a-core: var(--core-1); --a-bloom: var(--bloom-1); --a-rim: var(--rim-1); }
+.cell[data-level="2"] { --a-tint: var(--tint-2); --a-glow: var(--glow-2); --a-boost: var(--boost-2); --a-core: var(--core-2); --a-bloom: var(--bloom-2); --a-rim: var(--rim-2); }
+.cell[data-level="3"] { --a-tint: var(--tint-3); --a-glow: var(--glow-3); --a-boost: var(--boost-3); --a-core: var(--core-3); --a-bloom: var(--bloom-3); --a-rim: var(--rim-3); }
+.tint { fill: var(--c); --o: var(--a-tint); opacity: var(--o); }
+.glow { fill: url(#g-cold); --o: calc(var(--a-glow) * var(--k, 1)); opacity: var(--o); }
+.glow.hot { fill: url(#g-hot); }
+.boost { fill: url(#g-cold); --o: calc(var(--a-boost) * var(--k, 1)); opacity: var(--o); }
+.boost.hot { fill: url(#g-hot); }
+.core { fill: #fff; --o: calc(var(--a-core) * var(--k, 1)); opacity: var(--o); }
+.bloom { fill: none; stroke: var(--c); stroke-width: var(--bloom-width); stroke-linejoin: round;
+  filter: blur(var(--bloom-blur)); --o: var(--a-bloom); opacity: var(--o); }
+.rim { fill: none; stroke: color-mix(in srgb, var(--c) 35%, white); stroke-width: var(--rim-width);
+  stroke-linejoin: round; --o: var(--a-rim); opacity: var(--o); }
+.flash { animation: flash var(--t-flash) ease-out; }
+.out { animation: out var(--t-clear) ease-in forwards; }
+@keyframes flash { 0%, 30% { opacity: 1; } 100% { opacity: var(--o); } }
+@keyframes out { to { opacity: 0; } }
+.ring { fill: none; stroke-width: 3; opacity: 0; animation: ring var(--t-ring) ease-out forwards;
+  filter: drop-shadow(0 0 3px var(--c)); }
+.ring.hot { --c: var(--hot); stroke: var(--hot); }
+.ring.cold { --c: var(--cold); stroke: var(--cold); }
+@keyframes ring { 0% { r: 3px; opacity: 1; stroke-width: 4px; } 100% { r: 58px; opacity: 0; stroke-width: 1px; } }
+.pop { font: 800 24px var(--font); font-variant-numeric: tabular-nums; fill: var(--sisal);
+  stroke: var(--ink); stroke-width: 3px; paint-order: stroke; stroke-linejoin: round; opacity: 0;
+  animation: pop var(--t-pop) ease-out forwards; }
+.pop.miss { font-size: 18px; }
+@keyframes pop {
+  0% { opacity: 0; transform: translateY(6px); }
+  12% { opacity: 1; transform: translateY(0); }
+  60% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-30px); }
+}
+#totals { pointer-events: none; }
+.total { position: absolute; left: 0; width: 100%; bottom: 7cqw; text-align: center; opacity: 0;
+  font-family: var(--font); font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1;
+  font-size: var(--size); --col: var(--sisal);
+  animation: total var(--t-total) ease-out forwards; }
+.total.small { --size-k: 0.62; }
+.total.low { --size: calc(15cqw * var(--size-k, 1)); }
+.total.good { --size: calc(18cqw * var(--size-k, 1)); --col: #f4e3b4; }
+.total.ton { --size: calc(21cqw * var(--size-k, 1)); --col: #ffd27a; }
+.total.high { --size: calc(24cqw * var(--size-k, 1)); --col: #ffb21f; }
+.total.max { --size: calc(25cqw * var(--size-k, 1)); --col: #ffb21f; }
+.total .num { display: inline-block; counter-reset: n var(--n); color: transparent;
+  -webkit-text-stroke: max(1.5px, 0.55cqw) var(--col);
+  filter: drop-shadow(0 0 0.8cqw color-mix(in srgb, var(--col) 70%, transparent))
+          drop-shadow(0 0 2.4cqw color-mix(in srgb, var(--col) 40%, transparent));
+  animation: count var(--t-total) linear both; }
+.total.max .num { color: color-mix(in srgb, var(--col) 62%, transparent); }
+.total .num::after { content: counter(n); }
+@keyframes total {
+  0% { opacity: 0; transform: scale(0.9); }
+  8% { opacity: 1; transform: scale(1); }
+  80% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1); }
+}
+@keyframes count {
+  from { --n: 0; animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1); }
+  27% { --n: var(--to); }
+  to { --n: var(--to); }
+}
+"""
+
+BOARD_JS = r"""
+const SVGNS = "http://www.w3.org/2000/svg";
+const NO_TOTAL = PARAMS.get("total") === "off";
+const NO_POINTS = PARAMS.get("points") === "off";
+const NO_VIDEO = PARAMS.get("video") === "off";
+const stage = document.getElementById("stage");
+const pic = document.getElementById("pic");
+const layers = {
+  tint: document.getElementById("tint"),
+  glow: document.getElementById("glow"),
+  top: document.getElementById("top"),
+};
+const totals = document.getElementById("totals");
+
+let geo = null;
+let prev = null;
+let session = 0;
+let chain = Promise.resolve();
+const lights = new Map();   // dart id -> cell keys
+const cells = new Map();    // cell key -> {level, els}
+
+function svgEl(name, cls) {
+  const e = document.createElementNS(SVGNS, name);
+  if (cls) e.setAttribute("class", cls);
+  return e;
+}
+
+function retire(el) {
+  el.classList.remove("flash");
+  el.classList.add("out");
+  el.addEventListener("animationend", function () { el.remove(); }, {once: true});
+}
+
+function restart(el, cls) {
+  el.classList.remove(cls);
+  void el.getBoundingClientRect();
+  el.classList.add(cls);
+}
+
+function levelOf(key) {
+  let n = 0;
+  lights.forEach(function (c) { if (c.indexOf(key) >= 0) n++; });
+  return Math.min(3, n);
+}
+
+const ORDER = [20, 1, 18, 4, 13, 6, 10, 15, 2, 17, 3, 19, 7, 16, 8, 11, 14, 9, 12, 5];
+
+function isCream(key) {
+  // singles alternate black and cream round the board; 20 is black
+  const m = /^(inner_single|outer_single):(\d+)$/.exec(key);
+  return !!m && ORDER.indexOf(Number(m[2])) % 2 === 1;
+}
+
+function makeCell(key) {
+  const hot = !/^(inner_single|outer_single)/.test(key);
+  const cream = isCream(key);
+  const d = geo.cells[key];
+  const spec = [["tint", "tint"], ["glow", "glow"], ["glow", "boost"], ["glow", "core"], ["glow", "bloom"], ["top", "rim"]];
+  const els = spec.map(function (s) {
+    const p = svgEl("path", "cell " + s[1] + (hot ? " hot" : " cold") + (cream ? " crm" : ""));
+    p.setAttribute("d", d);
+    p.dataset.cell = key;
+    layers[s[0]].appendChild(p);
+    return p;
+  });
+  return {level: 0, els: els};
+}
+
+function sync(flashKeys) {
+  const wanted = new Set();
+  lights.forEach(function (c) { c.forEach(function (k) { wanted.add(k); }); });
+  cells.forEach(function (rec, key) {
+    if (!wanted.has(key)) { cells.delete(key); rec.els.forEach(retire); }
+  });
+  wanted.forEach(function (key) {
+    if (!geo || !geo.cells[key]) return;
+    let rec = cells.get(key);
+    let fresh = false;
+    if (!rec) { rec = makeCell(key); cells.set(key, rec); fresh = true; }
+    const level = levelOf(key);
+    const changed = rec.level !== level;
+    if (changed) {
+      rec.level = level;
+      rec.els.forEach(function (e) { e.dataset.level = String(level); });
+    }
+    if (flashKeys && flashKeys.indexOf(key) >= 0 && (fresh || changed)) {
+      rec.els.forEach(function (e) { restart(e, "flash"); });
+    }
+  });
+}
+
+function landDecor(dart) {
+  if (!dart.tip) return;
+  const x = dart.tip[0], y = dart.tip[1];
+  const hot = dart.ring !== "single";
+  const ring = svgEl("circle", "ring " + (hot ? "hot" : "cold"));
+  ring.setAttribute("cx", x);
+  ring.setAttribute("cy", y);
+  ring.addEventListener("animationend", function () { ring.remove(); }, {once: true});
+  layers.top.appendChild(ring);
+  if (!NO_POINTS) {
+    const t = svgEl("text", "pop" + (dart.miss ? " miss" : ""));
+    t.setAttribute("x", Math.max(8, Math.min(geo.width - 60, x + 10)));
+    t.setAttribute("y", Math.max(28, y - 8));
+    t.textContent = dart.miss ? "miss" : String(dart.score);
+    t.addEventListener("animationend", function () { t.remove(); }, {once: true});
+    layers.top.appendChild(t);
+  }
+}
+
+function showTotal(a) {
+  if (NO_TOTAL) return;
+  const box = document.createElement("div");
+  box.className = "total " + a.tier + (a.small ? " small" : "");
+  box.style.setProperty("--to", String(a.value));
+  const num = document.createElement("span");
+  num.className = "num";
+  box.appendChild(num);
+  box.addEventListener("animationend", function (ev) {
+    if (ev.target === box) box.remove();
+  });
+  totals.appendChild(box);
+}
+
+function apply(state, first) {
+  const actions = diffState(prev, state, {first: first, still: STILL !== null});
+  prev = state;
+  actions.forEach(function (a) {
+    if (a.kind === "land" || a.kind === "steady") {
+      const cs = a.dart.miss ? [] : a.dart.cells;
+      lights.set(a.dart.id, cs);
+      sync(a.kind === "land" ? cs : null);
+      if (a.kind === "land") landDecor(a.dart);
+    } else if (a.kind === "move") {
+      const cs = a.dart.miss ? [] : a.dart.cells;
+      lights.set(a.dart.id, cs);
+      sync(cs);
+    } else if (a.kind === "gone") {
+      lights.delete(a.id);
+      sync(null);
+    } else if (a.kind === "clear") {
+      lights.clear();
+      sync(null);
+    } else if (a.kind === "total") {
+      showTotal(a);
+    }
+  });
+}
+
+function clearAll() {
+  lights.clear();
+  cells.clear();
+  Object.keys(layers).forEach(function (k) {
+    Array.from(layers[k].children).forEach(function (c) { if (c.tagName !== "defs") c.remove(); });
+  });
+  totals.replaceChildren();
+  prev = null;
+}
+
+function loadGeometry(mine) {
+  return fetch("/api/overlay/geometry").then(function (r) {
+    if (!r.ok) throw new Error("no geometry yet");
+    return r.json();
+  }).catch(function () {
+    return new Promise(function (res) { setTimeout(res, 1000); }).then(function () {
+      if (mine !== session) return null;
+      return loadGeometry(mine);
+    });
+  });
+}
+
+function setUp(g) {
+  geo = g;
+  stage.style.aspectRatio = g.width + " / " + g.height;
+  Object.keys(layers).forEach(function (k) {
+    layers[k].setAttribute("viewBox", "0 0 " + g.width + " " + g.height);
+  });
+  stage.classList.add("ready");
+  if (!NO_VIDEO) {
+    pic.classList.remove("off");
+    if (!pic.getAttribute("src")) pic.src = "/overlay/stream.mjpg?c=" + Date.now();
+  }
+}
+
+function afterFirst() {
+  if (STILL === null) return;
+  requestAnimationFrame(function () {
+    requestAnimationFrame(function () {
+      freezeAt(STILL);
+      document.documentElement.dataset.frozen = "1";
+    });
+  });
+}
+
+if (STILL !== null && !NO_VIDEO) {
+  // a still is photographed as soon as the page has loaded: asking for the picture now
+  // makes the load wait for its first frame
+  pic.src = "/overlay/stream.mjpg?c=" + Date.now();
+}
+
+connect(function (state, first) {
+  if (first) {
+    session += 1;
+    const mine = session;
+    clearAll();
+    chain = loadGeometry(mine).then(function (g) {
+      if (mine === session && g) setUp(g);
+    });
+  }
+  const mine = session;
+  chain = chain.then(function () {
+    if (mine !== session || !geo) return;
+    apply(state, first);
+    if (first) afterFirst();
+  });
+}, function () {
+  session += 1;
+  clearAll();
+  geo = null;
+  pic.classList.add("off");
+  pic.removeAttribute("src");
+  stage.classList.remove("ready");
+});
+"""
+
+BOARD_SCRIPT = COMMON_JS + BOARD_JS
+
+BOARD_HTML = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dartboard overlay</title>
+<title>board</title>
+<style>@@CSS@@</style>
 </head>
 <body>
-<p>board</p>
+<div id="stage">
+<img id="pic" class="off" alt="">
+<svg id="tint"></svg>
+<svg id="glow"><defs><radialGradient id="g-cold" cx="50%" cy="50%" r="75%"><stop offset="0" style="stop-color:var(--cold)"/><stop offset="1" style="stop-color:var(--cold);stop-opacity:0.5"/></radialGradient><radialGradient id="g-hot" cx="50%" cy="50%" r="75%"><stop offset="0" style="stop-color:var(--hot)"/><stop offset="1" style="stop-color:var(--hot);stop-opacity:0.5"/></radialGradient></defs></svg>
+<svg id="top"></svg>
+<div id="totals"></div>
+</div>
+<script>@@SCRIPT@@</script>
 </body>
 </html>
 """
+
+BOARD_PAGE = BOARD_HTML.replace("@@CSS@@", BOARD_CSS).replace("@@SCRIPT@@", BOARD_SCRIPT)
 
 SCORE_PAGE = """<!doctype html>
 <html lang="en">

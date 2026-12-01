@@ -1,0 +1,167 @@
+"""The board page: its text, its script, and the pure diff of states (run in node)."""
+
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from dartscorer.boardfx import tier_for
+from dartscorer.overlaypage import BOARD_PAGE, BOARD_SCRIPT, COMMON_JS
+
+NODE = shutil.which("node")
+needs_node = pytest.mark.skipif(NODE is None, reason="node not installed")
+STUB = 'globalThis.location = {search: ""}; globalThis.document = {}; globalThis.EventSource = function () {};\n'
+
+
+def _node(script: str) -> str:
+    r = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+def test_board_page_names_the_routes_and_parameters():
+    for text in ("/api/overlay/events", "/api/overlay/geometry", "/overlay/stream.mjpg",
+                 '"total"', '"points"', '"video"', '"still"', "Fira Sans"):
+        assert text in BOARD_PAGE
+    assert BOARD_SCRIPT in BOARD_PAGE
+    assert "<title>board</title>" in BOARD_PAGE
+
+
+def test_board_page_asks_nothing_of_the_network():
+    stripped = BOARD_PAGE.replace("http://www.w3.org/2000/svg", "")
+    assert "http://" not in stripped and "https://" not in stripped and "@import" not in stripped
+    assert "color-scheme" not in BOARD_PAGE
+
+
+def test_board_page_has_no_timer_loops():
+    assert "setInterval" not in BOARD_SCRIPT and "requestAnimationFrame(function loop" not in BOARD_SCRIPT
+
+
+@needs_node
+def test_board_script_parses(tmp_path):
+    f = tmp_path / "board.js"
+    f.write_text(BOARD_SCRIPT)
+    assert subprocess.run([NODE, "--check", str(f)], capture_output=True).returncode == 0
+
+
+def _d(id, label, cells, score, tip=(100.0, 100.0)):
+    return {"id": id, "segment": label, "label": label, "score": score, "ring": "triple",
+            "cells": cells, "tip": None if tip is None else list(tip), "miss": label == "MISS"}
+
+
+def _s(darts, ended=None):
+    total = sum(d["score"] for d in darts)
+    return {"build": "b", "seq": 1, "session_id": 1,
+            "round": {"darts": darts, "total": total, "tier": tier_for(total)},
+            "ended": ended, "last_total": None}
+
+
+def _ended(how, total, darts):
+    return {"how": how, "total": total, "tier": tier_for(total), "darts": darts}
+
+
+def _diff(prev, nxt, first=False, still=False):
+    script = (STUB + COMMON_JS + "\nconsole.log(JSON.stringify(diffState("
+              + json.dumps(prev) + ", " + json.dumps(nxt) + ", "
+              + json.dumps({"first": first, "still": still}) + ")));")
+    return json.loads(_node(script))
+
+
+def _kinds(actions):
+    return [a["kind"] for a in actions]
+
+
+T20 = _d(1, "T20", ["triple:20"], 60)
+S20 = _d(2, "20", ["inner_single:20"], 20)
+S5 = _d(3, "5", ["inner_single:5"], 5)
+
+
+@needs_node
+def test_diff_first_dart_lands():
+    assert _kinds(_diff(_s([]), _s([T20]))) == ["land"]
+
+
+@needs_node
+def test_diff_third_dart_shows_total():
+    a = _diff(_s([T20, S20]), _s([T20, S20, S5]))
+    assert _kinds(a) == ["land", "total"]
+    assert (a[1]["value"], a[1]["tier"], a[1]["small"]) == (85, "good", False)
+
+
+@needs_node
+def test_diff_nothing_changed():
+    assert _diff(_s([T20, S20]), _s([T20, S20])) == []
+
+
+@needs_node
+def test_diff_connect_mid_round_is_steady():
+    assert _kinds(_diff(None, _s([T20, S20, S5]), first=True)) == ["steady"] * 3
+
+
+@needs_node
+def test_diff_reconnect_between_rounds():
+    assert _diff(None, _s([], _ended("pulled", 85, 3)), first=True) == []
+
+
+@needs_node
+def test_diff_still_treats_first_as_new():
+    assert _kinds(_diff(None, _s([T20, S20, S5]), first=True, still=True)) == ["land"] * 3 + ["total"]
+
+
+@needs_node
+def test_diff_still_short_round():
+    a = _diff(None, _s([], _ended("pulled", 76, 2)), first=True, still=True)
+    assert _kinds(a) == ["total"]
+    assert a[0]["small"] is True and a[0]["value"] == 76
+
+
+@needs_node
+def test_diff_correction_moves():
+    moved = _d(1, "20", ["inner_single:20"], 20)
+    assert _kinds(_diff(_s([T20]), _s([moved]))) == ["move"]
+
+
+@needs_node
+def test_diff_correction_of_full_round():
+    moved = _d(1, "5", ["inner_single:5"], 5)
+    a = _diff(_s([T20, S20, S5]), _s([moved, S20, S5]))
+    assert _kinds(a) == ["move", "total"]
+    assert a[1]["value"] == 5 + 20 + 5
+
+
+@needs_node
+def test_diff_deleted_dart():
+    a = _diff(_s([T20, S20]), _s([T20]))
+    assert _kinds(a) == ["gone"] and a[0]["id"] == 2
+
+
+@needs_node
+def test_diff_emptied_round_is_not_pulled():
+    a = _diff(_s([T20]), _s([]))
+    assert _kinds(a) == ["gone"]
+
+
+@needs_node
+def test_diff_pulled_full_round():
+    a = _diff(_s([T20, S20, S5]), _s([], _ended("pulled", 85, 3)))
+    assert _kinds(a) == ["clear"] and a[0]["how"] == "pulled"
+
+
+@needs_node
+def test_diff_pulled_short_round():
+    a = _diff(_s([T20, S20]), _s([], _ended("pulled", 76, 2)))
+    assert _kinds(a) == ["clear", "total"]
+    assert a[1]["small"] is True and a[1]["value"] == 76
+
+
+@needs_node
+def test_diff_reset_shows_no_total():
+    a = _diff(_s([T20, S20]), _s([], _ended("reset", 80, 2)))
+    assert _kinds(a) == ["clear"] and a[0]["how"] == "reset"
+
+
+@needs_node
+def test_diff_dart_without_tip_still_lands():
+    a = _diff(_s([]), _s([_d(9, "20", ["inner_single:20"], 20, tip=None)]))
+    assert _kinds(a) == ["land"] and a[0]["dart"]["tip"] is None
