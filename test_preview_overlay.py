@@ -87,3 +87,15 @@ def test_shot_plan():
 def test_frame_and_calibration_go_together():
     with pytest.raises(SystemExit):
         mod.main(["--frame", "x.jpg"])
+
+
+def test_shot_plan_starts_with_the_untouched_scoreboard():
+    assert mod.shot_plan()[0] == ("score-empty-0000", "empty", "/overlay/score?still=0", (1200, 360))
+
+
+def test_empty_scene_on_a_fresh_hub_is_pristine():
+    frame, mapping = mod.draw_board()
+    hub = LiveHub(mapping, out=lambda *_: None)
+    mod.apply_scene(hub, "empty", mapping)
+    s = json.loads(hub.wait_state(0, 0)[1])
+    assert s["round"]["darts"] == [] and s["ended"] is None and s["last_total"] is None

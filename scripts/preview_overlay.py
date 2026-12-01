@@ -134,13 +134,13 @@ def shot_plan():
     def score(scene, times):
         plan.extend((f"score-{scene}-{t:04d}", scene, f"/overlay/score?still={t}", (1200, 360)) for t in times)
 
+    score("empty", [0])  # first: only an untouched hub has no ended round or last total
     board("one", [60, 180, 600, 2000])
     for scene in ("spread", "three", "ton", "high", "max", "short"):
         board(scene, [350, 900, 2400])
     board("miss", [900])
     if "custom" in SCENES:
         board("custom", [180, 900, 2400])
-    score("empty", [0])
     for scene in ("one", "three", "max"):
         score(scene, [300, 1500])
     score("short", [1500])
