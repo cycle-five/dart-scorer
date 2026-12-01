@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -290,3 +291,15 @@ def test_view_ignores_a_fourth_dart():
 def test_view_miss():
     v = _view(_s([_d(1, "MISS", [], 0, tip=None)]), None)
     assert v["slots"][0] == {"label": "MISS", "points": 0}
+
+
+OBS = Path(__file__).parent / "obs"
+
+
+@pytest.mark.parametrize("name,path", [("board.html", "/overlay"), ("scoreboard.html", "/overlay/score")])
+def test_obs_shell_files(name, path):
+    text = (OBS / name).read_text()
+    assert "const PORT = 8766;" in text and "/overlay/ping.gif" in text and "<iframe" in text
+    assert f'"{path}"' in text and "location.search" in text
+    assert "https://" not in text and "color-scheme" not in text
+    assert text.count("http://") == text.count("http://127.0.0.1:")
