@@ -176,14 +176,16 @@ Normal play saves a picture for every scored dart, but those pictures are not tr
 |-----|--------|
 | Click | Add a tip |
 | Right-click | Remove the nearest tip |
-| Z | Remove the tip you added most recently on this frame (does nothing when only carried or saved tips remain) |
+| Z or Backspace | Remove the tip you added most recently on this frame (does nothing when only carried or saved tips remain) |
 | Enter / Space | Save the frame and go on |
-| X | Skip the frame (hand in shot, dart half out) and go on |
+| X or Delete | Skip the frame (hand in shot, dart half out) and go on; after a round's last frame it goes to the next round |
 | U | Clear the frame's label |
 | J, K or the arrow keys | Next or previous frame |
-| N / P | Next or previous round |
+| N / P, or PageDown / PageUp | Next or previous round |
 | O | Open this round in History |
 | H / S | History / Stats |
+
+Every action also has a button under the zoom lens. If your browser has a keyboard-navigation extension such as Vimium, it takes the letter keys before the page sees them (X closes the tab). Use the buttons or Delete, Backspace, the arrows and PageDown / PageUp, or add the scorer's address (`http://127.0.0.1:8766/*`) to the extension's excluded pages; that also frees the history page's keys.
 
 The check shows pixels always. It shows millimetres and beds only for sessions that started after the board calibration was last written, because earlier sessions were recorded against a different calibration.
 

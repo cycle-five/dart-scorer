@@ -89,6 +89,21 @@ function rowNotes(label, positions) {
   }
   return out;
 }
+
+// What each key does. The letters are the quick ones. The named keys exist because a
+// keyboard-navigation browser extension takes the letters before the page sees them
+// (x closes the tab); every action also has a button.
+const KEY_ACTIONS = {
+  "Enter": "act", " ": "act", "x": "skip", "Delete": "skip", "z": "undo", "Backspace": "undo", "u": "clear",
+  "j": "next-frame", "ArrowDown": "next-frame", "ArrowRight": "next-frame",
+  "k": "prev-frame", "ArrowUp": "prev-frame", "ArrowLeft": "prev-frame",
+  "n": "next-round", "PageDown": "next-round", "p": "prev-round", "PageUp": "prev-round",
+  "o": "open", "h": "history", "s": "stats", "Escape": "escape",
+};
+const ONCE_ACTIONS = ["act", "skip", "clear"];   // a held key never repeats these
+function keyAction(key) {
+  return Object.prototype.hasOwnProperty.call(KEY_ACTIONS, key) ? KEY_ACTIONS[key] : null;
+}
 """
 
 LABEL_PAGE_JS = r"""
@@ -293,7 +308,10 @@ async function save(state, advance) {
   S.dirty = false;
   if (state === "labelled") S.kinds = S.tips.map(() => "saved");
   if (advance && !wasLast) enterFrame(idx + 1);
-  else if (state === "cleared" || state === "excluded") enterFrame(idx);
+  else if (state === "cleared" || state === "excluded") {
+    enterFrame(idx);
+    if (state === "excluded" && advance) moveRound(1);   // nothing to read after a skip
+  }
   else renderAll();
 }
 
@@ -306,6 +324,38 @@ function act() {
     case "save": save("labelled", true); break;
     case "next-frame": enterFrame(S.fi + 1); break;
     case "next-round": moveRound(1); break;
+  }
+}
+
+function skip() {
+  const f = frame();
+  if (!f) return;
+  if (f.label && f.label.state === "excluded" && !unsaved()) {   // already skipped: just go on
+    if (!isLast()) enterFrame(S.fi + 1); else moveRound(1);
+    return;
+  }
+  if (unsaved()) stash.set(f.dart_id, {tips: copyTips(S.tips), kinds: S.kinds.slice()});
+  save("excluded", true);
+}
+
+// What each action does: the keys and the buttons both come through here.
+function run(action) {
+  if (action === "history") { location.href = "/"; return; }
+  if (action === "stats") { location.href = "/#stats"; return; }
+  if (!S.round) return;
+  // Nothing is saved, skipped or cleared while the picture or a save is pending.
+  if (ONCE_ACTIONS.includes(action) && (S.saving || S.img === "loading")) return;
+  switch (action) {
+    case "act": act(); return;
+    case "escape": if (S.confirming) { S.confirming = false; renderSide(); } return;
+    case "undo": undoTip(); return;
+    case "skip": skip(); return;
+    case "clear": if (frame() && frame().label) save("cleared", false); return;
+    case "next-frame": if (!isLast()) enterFrame(S.fi + 1); return;
+    case "prev-frame": if (S.fi > 0) enterFrame(S.fi - 1); return;
+    case "next-round": moveRound(1); return;
+    case "prev-round": moveRound(-1); return;
+    case "open": location.href = "/?session=" + S.round.session_id + "&round=" + S.round.number; return;
   }
 }
 
@@ -584,6 +634,12 @@ function wire() {
     removeTip(nearestTip(S.tips, p[0], p[1], Math.max(6, 24 / S.scale)));
   });
   window.addEventListener("resize", () => { if (S.round) { fit(); draw(); } });
+  $("actions").addEventListener("click", ev => {
+    const b = ev.target.closest("button[data-act]");
+    if (!b) return;
+    b.blur();                     // or the next Enter would press this button again
+    run(b.dataset.act);
+  });
 }
 
 document.addEventListener("keydown", ev => {
@@ -591,29 +647,14 @@ document.addEventListener("keydown", ev => {
   const a = document.activeElement, tag = a && a.tagName;
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
   if ((tag === "BUTTON" || tag === "A") && (ev.key === "Enter" || ev.key === " ")) return;
-  const k = ev.key;
-  const go = () => ev.preventDefault();
-  if (k === "h") { go(); location.href = "/"; return; }
-  if (k === "s") { go(); location.href = "/#stats"; return; }
-  if (!S.round) return;
-  // Holding a key must never label a queue: these act once per press, and not while the picture or a save is pending.
-  if (ev.repeat && (k === "Enter" || k === " " || k === "x" || k === "u")) { go(); return; }
-  if ((k === "Enter" || k === " " || k === "x" || k === "u") && (S.saving || S.img === "loading")) { go(); return; }
-  switch (k) {
-    case "Enter": case " ": go(); act(); return;
-    case "Escape": if (S.confirming) { go(); S.confirming = false; renderSide(); } return;
-    case "z": go(); undoTip(); return;
-    case "x": go(); if (frame()) {
-      if (unsaved()) stash.set(frame().dart_id, {tips: copyTips(S.tips), kinds: S.kinds.slice()});
-      save("excluded", true);
-    } return;
-    case "u": go(); if (frame() && frame().label) save("cleared", false); return;
-    case "j": case "ArrowDown": case "ArrowRight": go(); if (!isLast()) enterFrame(S.fi + 1); return;
-    case "k": case "ArrowUp": case "ArrowLeft": go(); if (S.fi > 0) enterFrame(S.fi - 1); return;
-    case "n": go(); moveRound(1); return;
-    case "p": go(); moveRound(-1); return;
-    case "o": go(); location.href = "/?session=" + S.round.session_id + "&round=" + S.round.number; return;
-  }
+  const action = keyAction(ev.key);
+  if (action === null) return;
+  if (action === "escape") { if (S.confirming) { ev.preventDefault(); run(action); } return; }
+  if (!S.round && action !== "history" && action !== "stats") return;
+  ev.preventDefault();
+  // Holding a key must never label a queue: these act once per press.
+  if (ev.repeat && ONCE_ACTIONS.includes(action)) return;
+  run(action);
 });
 
 window.addEventListener("beforeunload", ev => {
@@ -690,6 +731,9 @@ select:focus, button:focus-visible, a.tab:focus-visible { outline: 2px solid var
 #frameless { margin-top: 0.5rem; }
 #empty { color: var(--dim); padding: 3rem 0; }
 .hint { color: var(--dim); font-size: 0.75em; margin-top: 1rem; }
+.hint + .hint { margin-top: 0.4rem; }
+#actions { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.6rem 0 0.2rem; }
+#actions button { font-size: 0.8em; padding: 0.15rem 0.5rem; }
 @media (max-width: 52rem) { #work { grid-template-columns: 1fr; } #side { position: static; } }
 """
 
@@ -712,10 +756,22 @@ LABEL_HTML = r"""<!doctype html>
     <div class="lensinfo"><span>6x</span><span id="lensxy"></span></div>
     <div class="convention">Click where the steel point enters the board, not the end of the barrel.</div>
     <div id="status"></div>
+    <div id="actions">
+      <button data-act="act" title="Enter or Space">Save and go on</button>
+      <button data-act="skip" title="x or Delete">Skip</button>
+      <button data-act="undo" title="z or Backspace">Undo tip</button>
+      <button data-act="clear" title="u">Clear label</button>
+      <button data-act="prev-frame" title="k or the left arrow">&lsaquo; Frame</button>
+      <button data-act="next-frame" title="j or the right arrow">Frame &rsaquo;</button>
+      <button data-act="prev-round" title="p or PageUp">&lsaquo; Round</button>
+      <button data-act="next-round" title="n or PageDown">Round &rsaquo;</button>
+      <button data-act="open" title="o">Open in History</button>
+    </div>
     <div id="roundline"></div>
     <div id="frames"></div>
     <div id="frameless"></div>
-    <div class="hint">click add a tip · right-click remove the nearest · z undo · Enter or Space save and go on · x skip · u clear · j/k frame · n/p round · o open in history · h history · s stats</div>
+    <div class="hint">click add a tip · right-click remove the nearest · Enter or Space save and go on · x or Delete skip · z or Backspace undo · u clear · j/k or arrows frame · n/p or PageDown/PageUp round · o open in history · h history · s stats</div>
+    <div class="hint">If a browser extension takes the letter keys (x closing the tab), use the buttons or the named keys, or tell the extension to leave this address alone.</div>
   </div>
 </div>
 </div>

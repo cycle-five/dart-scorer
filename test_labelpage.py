@@ -155,3 +155,33 @@ def test_row_notes():
 def test_flag_words():
     assert _call('[flagWords("?"), flagWords("~"), flagWords("!geo")]') == [
         "very unsure", "unsure", "geometry disagreed"]
+
+
+# --- keys and buttons ----------------------------------------------------------
+# A keyboard-navigation browser extension (Vimium and the like) takes the letter
+# keys before the page sees them: x closes the tab. Every action therefore has a
+# button, and the main flow has keys such extensions leave alone.
+
+@needs_node
+def test_key_action_maps_letters_and_extension_safe_keys():
+    keys = ["Enter", " ", "x", "Delete", "z", "Backspace", "u", "j", "ArrowDown", "ArrowRight",
+            "k", "ArrowUp", "ArrowLeft", "n", "PageDown", "p", "PageUp", "o", "h", "s", "Escape", "q", "X"]
+    assert _call(json.dumps(keys) + ".map(keyAction)") == [
+        "act", "act", "skip", "skip", "undo", "undo", "clear", "next-frame", "next-frame", "next-frame",
+        "prev-frame", "prev-frame", "prev-frame", "next-round", "next-round", "prev-round", "prev-round",
+        "open", "history", "stats", "escape", None, None]
+
+
+@needs_node
+def test_actions_that_never_repeat_on_a_held_key():
+    assert sorted(_call("ONCE_ACTIONS")) == ["act", "clear", "skip"]
+
+
+def test_every_action_has_a_button():
+    for action in ("act", "skip", "undo", "clear", "prev-frame", "next-frame", "prev-round", "next-round", "open"):
+        assert f'data-act="{action}"' in LABEL_PAGE, action
+
+
+def test_hint_names_the_extension_safe_keys():
+    for word in ("Delete", "Backspace", "PageDown"):
+        assert word in LABEL_PAGE

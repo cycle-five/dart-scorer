@@ -61,7 +61,8 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds
 - A stored tip's `segment` is fixed when the frame is saved; a correction made later in History is not reflected until the frame is saved again.
 - A label line belongs to one picture: `round_view`, `queue` and its counts ignore a line whose `frame` differs from the dart's current `frame_path`. `read_labels` skips a `labelled` line without a string `frame`, a numeric `taken_at` and an integer `round_id`; the builder skips a picture path that resolves outside the label file's directory.
 - Never read or write the real record under `data/` to try it. Make a record with `scripts/seed_record.py --db <a temporary path>` and open it with `uv run dartboard --db <that path>`. `dartboard` reads only the board calibration (`data/board_homography.npz`) for the check; a script that calls `webapp.make_server(..., mapping=...)` itself avoids even that.
-- Holding a key must never label frames: auto-repeat of Enter, Space, x and u is ignored, and those keys do nothing while the picture is loading or a save is in flight. Saving a frame with no tips at all takes two deliberate Enters.
+- Every action has a button and a key that keyboard-navigation extensions leave alone (Delete skip, Backspace undo, arrows frame, PageDown/PageUp round): the owner's browser runs Vimium, which takes the letter keys before the page sees them (`x` closes the tab). `keyAction` in `labelpage.py` is the one key map; keys and buttons both go through `run(action)`.
+- Holding a key must never label frames: auto-repeat of the save, skip and clear keys (`ONCE_ACTIONS`) is ignored, and those actions do nothing while the picture is loading or a save is in flight. Saving a frame with no tips at all takes two deliberate Enters.
 - Spec: `docs/superpowers/specs/2026-12-01-label-play-frames-design.md`.
 
 ## Project layout
