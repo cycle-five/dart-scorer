@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import config, playlabels, stats
+from .labelpage import LABEL_PAGE
 from .overlaypage import BOARD_PAGE, SCORE_PAGE
 from .record import NotFound, Record, RecordError
 from .webpage import PAGE
@@ -30,8 +31,6 @@ _ROUND_DARTS = re.compile(r"/api/rounds/(\d+)/darts")
 _LABEL_ROUND = re.compile(r"/api/label/rounds/(\d+)")
 _LABEL_FRAME = re.compile(r"/api/label/frames/(\d+)")
 _DIGITS = re.compile(r"\d+")
-# replaced in Task 3
-LABEL_PAGE = "<!doctype html><title>Label</title><p>The label page is not built yet.</p>"
 MAX_BODY = 65536
 # A 1x1 transparent GIF: the overlay pages fetch it to learn whether the scorer is up.
 _PING_GIF = bytes.fromhex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b")

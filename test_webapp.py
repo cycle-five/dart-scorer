@@ -653,3 +653,13 @@ def test_make_server_carries_the_label_settings(tmp_path):
         assert httpd.labels_path == other
     finally:
         httpd.server_close()
+
+
+def test_label_page_is_the_real_page(server):
+    status, _headers, body = _do(urllib.request.Request(server.base + "/label"))
+    assert status == 200 and b"<title>Label</title>" in body and b"not built yet" not in body
+
+
+def test_history_page_links_to_label(server):
+    status, _headers, body = _do(urllib.request.Request(server.base + "/"))
+    assert status == 200 and b"/label" in body and b"l label" in body
