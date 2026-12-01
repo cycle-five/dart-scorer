@@ -12,6 +12,7 @@ Usage:
     python scorer.py --game 301         # Track a 301 game
     python scorer.py --debug            # Show detection details
     python scorer.py --conf 0.3         # Custom confidence threshold
+    python scorer.py --no-web           # No history page and no stream overlay
 """
 
 import argparse
@@ -139,7 +140,7 @@ def main():
     parser.add_argument("--no-undistort", action="store_true",
                        help="Skip lens undistortion")
     parser.add_argument("--no-web", action="store_true",
-                       help="Do not serve the history page (the record is still written)")
+                       help="Do not serve the history page or the stream overlay (the record is still written)")
     parser.add_argument("--no-browser", action="store_true",
                        help="Serve the history page but do not open a browser tab")
     parser.add_argument("--port", type=int, default=config.WEB_PORT,
@@ -198,6 +199,10 @@ def main():
     if not args.no_fx:
         from dartscorer.boardfx import BoardFX
         fx = BoardFX(homography)
+    live = None
+    if not args.no_web:
+        from dartscorer.live import LiveHub
+        live = LiveHub(homography)
     fx_dirty = True
     fx_refreshed = float("-inf")
 
@@ -240,17 +245,22 @@ def main():
     # Started only now that the camera is open: open_camera() exits the
     # process on failure, which must not leave an open session behind.
     recorder.start(str(detector.weights), "tip" if detector.tip_model else "segment")
+    if live is not None:
+        live.set_session(recorder.session_id)
     if not args.no_web:
         try:
             import webbrowser
             from dartscorer import webapp
-            server = webapp.start_in_thread(args.port)
+            server = webapp.start_in_thread(args.port, live=live)
             port = args.port if server is None else server.server_address[1]
             url = webapp.page_url(port)
             if server is not None:
                 print(f"History: {url}")
+                print(f"Overlay: {url}overlay   scoreboard: {url}overlay/score")
             else:
                 print(f"History: {url} (not started here — port {port} in use?)")
+                live.close()
+                live = None
             if not args.no_browser:
                 webbrowser.open(url)
         except Exception as e:
@@ -267,6 +277,8 @@ def main():
             if lens_params is not None:
                 frame = undistort_frame(frame, *lens_params)
             frame = apply_crop(frame, crop_roi, crop_rotation)
+            if live is not None:
+                live.frame(frame)
 
             display = frame.copy()
 
@@ -330,6 +342,8 @@ def main():
                         detector.reset()
                         if fx is not None:
                             fx.round_ended()
+                        if live is not None:
+                            live.round_ended()
                         recorder.round_over()
                         review = typing = None
                         state = State.WAITING
@@ -346,6 +360,8 @@ def main():
                         detector.reset()
                         if fx is not None:
                             fx.round_ended()
+                        if live is not None:
+                            live.round_ended()
                         recorder.round_over()
                         review = typing = None
                         state = State.WAITING
@@ -355,10 +371,14 @@ def main():
                     empty_frames = 0
 
             # --- Board effects: lit from the record's current round ---
-            if fx is not None:
+            if fx is not None or live is not None:
                 now = time.monotonic()
                 if fx_dirty or now - fx_refreshed >= config.FX_REFRESH_SECONDS:
-                    fx.set_round(recorder.current_round_darts())
+                    round_darts = recorder.current_round_darts()
+                    if fx is not None:
+                        fx.set_round(round_darts)
+                    if live is not None:
+                        live.set_round(round_darts)
                     fx_refreshed = now
                     fx_dirty = False
 
@@ -455,6 +475,8 @@ def main():
                 detector.reset()
                 if fx is not None:
                     fx.round_ended(flash=False)  # a reset clears the lights, no flash
+                if live is not None:
+                    live.round_ended(flash=False)
                 recorder.round_over()
                 state = State.WAITING
                 last_score_label = None
@@ -467,6 +489,8 @@ def main():
     except KeyboardInterrupt:
         print("\nInterrupted — exiting.")
     finally:
+        if live is not None:
+            live.close()
         recorder.end()
         cap.release()
         cv2.destroyAllWindows()

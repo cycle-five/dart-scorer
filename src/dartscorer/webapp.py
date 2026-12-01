@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import socket
 import sys
 import threading
 import traceback
@@ -18,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import config, stats
+from .overlaypage import BOARD_PAGE, SCORE_PAGE
 from .record import NotFound, Record, RecordError
 from .webpage import PAGE
 
@@ -26,6 +28,8 @@ _FRAME = re.compile(r"/api/darts/(\d+)/frame")
 _DART_ACTION = re.compile(r"/api/darts/(\d+)/(confirm|correct|delete|restore)")
 _ROUND_DARTS = re.compile(r"/api/rounds/(\d+)/darts")
 MAX_BODY = 65536
+# A 1x1 transparent GIF: the overlay pages fetch it to learn whether the scorer is up.
+_PING_GIF = bytes.fromhex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b")
 
 
 class _TooLarge(Exception):
@@ -43,7 +47,8 @@ class _UnsupportedType(Exception):
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, addr, handler, db_path, frames_dir):
+    def __init__(self, addr, handler, db_path, frames_dir, live=None):
+        self.live = live
         self.db_path = Path(config.RECORD_DB_PATH if db_path is None else db_path)
         self.frames_dir = Path(config.RECORD_FRAMES_DIR if frames_dir is None else frames_dir)
         super().__init__(addr, handler)
@@ -155,6 +160,9 @@ class _Handler(BaseHTTPRequestHandler):
                     "default": rec.default_session_id(),
                 })
             return
+        if path in _OVERLAY_ROUTES:
+            _OVERLAY_ROUTES[path](self)
+            return
         m = _SESSION.fullmatch(path)
         if m:
             with self._record() as rec:
@@ -169,6 +177,83 @@ class _Handler(BaseHTTPRequestHandler):
             self._frame(int(m[1]))
             return
         self._error(404, "not found")
+
+    # -- stream overlay -------------------------------------------------
+
+    def _overlay_board(self) -> None:
+        self._send(200, BOARD_PAGE.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _overlay_score(self) -> None:
+        self._send(200, SCORE_PAGE.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _overlay_ping(self) -> None:
+        self._send(200, _PING_GIF, "image/gif", no_store=True)
+
+    def _overlay_geometry(self) -> None:
+        live = self.server.live
+        if live is None:
+            self._error(503, "overlay not running")
+            return
+        geometry = live.geometry()
+        if geometry is None:
+            self._error(503, "no picture yet")
+            return
+        self._json(200, geometry)
+
+    def _overlay_events(self) -> None:
+        live = self.server.live
+        if live is None:
+            self._error(503, "overlay not running")
+            return
+        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b"retry: 1000\n\n")
+            self.wfile.flush()
+            seq = 0
+            while not live.closed:
+                new_seq, state = live.wait_state(seq, config.OVERLAY_HEARTBEAT_SECONDS)
+                if new_seq != seq:
+                    seq = new_seq
+                    self.wfile.write(b"event: state\ndata: " + state + b"\n\n")
+                elif live.closed:
+                    break
+                else:
+                    self.wfile.write(b": keep\n\n")
+                self.wfile.flush()
+        except OSError:  # the client left
+            return
+
+    def _overlay_stream(self) -> None:
+        live = self.server.live
+        if live is None:
+            self._error(503, "overlay not running")
+            return
+        self.close_connection = True
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            with live.viewer():
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(b"--frame\r\n")
+                self.wfile.flush()
+                seq = 0
+                while not live.closed:
+                    new_seq, jpeg = live.wait_frame(seq, 1.0)
+                    if new_seq == seq or jpeg is None:
+                        continue
+                    seq = new_seq
+                    self.wfile.write(
+                        b"Content-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(jpeg)
+                        + jpeg + b"\r\n--frame\r\n")
+                    self.wfile.flush()
+        except OSError:  # the client left
+            return
 
     def _stats(self, query: str) -> None:
         values = urllib.parse.parse_qs(query, keep_blank_values=True).get("scope", [])
@@ -244,6 +329,16 @@ class _Handler(BaseHTTPRequestHandler):
         return _OpenRecord(self.server.db_path)
 
 
+_OVERLAY_ROUTES = {
+    "/overlay": _Handler._overlay_board,
+    "/overlay/score": _Handler._overlay_score,
+    "/overlay/ping.gif": _Handler._overlay_ping,
+    "/api/overlay/geometry": _Handler._overlay_geometry,
+    "/api/overlay/events": _Handler._overlay_events,
+    "/overlay/stream.mjpg": _Handler._overlay_stream,
+}
+
+
 class _OpenRecord:
     """Context manager: a Record opened in this thread and closed on exit."""
 
@@ -258,15 +353,18 @@ class _OpenRecord:
         self._rec.close()
 
 
-def make_server(port: int = config.WEB_PORT, db_path=None, frames_dir=None) -> ThreadingHTTPServer:
-    """Bind 127.0.0.1:port (0 = ephemeral). Raises OSError if the port is taken."""
-    return _Server(("127.0.0.1", port), _Handler, db_path, frames_dir)
+def make_server(port: int = config.WEB_PORT, db_path=None, frames_dir=None,
+                live=None) -> ThreadingHTTPServer:
+    """Bind 127.0.0.1:port (0 = ephemeral). Raises OSError if the port is taken.
+
+    ``live`` is the scorer's LiveHub (None: the overlay routes answer 503)."""
+    return _Server(("127.0.0.1", port), _Handler, db_path, frames_dir, live)
 
 
-def start_in_thread(port: int = config.WEB_PORT, db_path=None, frames_dir=None):
+def start_in_thread(port: int = config.WEB_PORT, db_path=None, frames_dir=None, live=None):
     """Serve in a daemon thread; None (silently) if the server cannot be created."""
     try:
-        httpd = make_server(port, db_path, frames_dir)
+        httpd = make_server(port, db_path, frames_dir, live)
     except Exception:  # a bad port must never raise into the scorer
         return None
     threading.Thread(target=httpd.serve_forever, name="dartboard-web", daemon=True).start()

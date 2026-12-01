@@ -35,6 +35,20 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds
 - Schema version is `PRAGMA user_version`; migrations live in `record.py`. Board positions (`board_x_mm`, `board_y_mm`) are millimetres from the board centre, y down. `uv run python scripts/backfill_board_positions.py [--dry-run] [--db PATH]` fills them for darts recorded before 0.4.0 (only sessions started after the calibration file was last written). Never run it bare in tests: its default target is the real record.
 - Demo data: `scripts/seed_record.py` writes `data/demo/demo.db` (refuses the real record). Try it with `seed_record.py --live` plus `dartboard --db data/demo/demo.db --port 8799`.
 
+## The stream overlay (0.6.0)
+
+- `uv run scorer` also serves the overlay: `/overlay` (board page), `/overlay/score` (scoreboard), plus `/overlay/stream.mjpg`, `/overlay/ping.gif`, `/api/overlay/events` and `/api/overlay/geometry`. `--no-web` turns it off with the history page. `uv run dartboard` serves the pages without a hub; stream, events and geometry answer 503.
+- `LiveHub` (`live.py`) never raises into the camera loop: on its first internal failure it prints one `overlay: disabled (...)` line and becomes a no-op. It JPEG-encodes the picture only while a stream viewer is connected.
+- The published picture is the clean cropped frame, taken right after the crop; nothing is drawn on it and the saved frame is the same one.
+- The state is a full snapshot every time, never a delta; the pages diff consecutive snapshots to decide what to animate. A changed `build` makes a page reload itself.
+- The lights follow the record: the scorer reads the round once per refresh and gives the same list to `BoardFX` and to the hub. `--no-fx` drops only the OpenCV effects.
+- Every page animation is a seekable CSS animation, because `still=<ms>` screenshots (the page treats the first state as just happened and freezes at that many ms) are how the look is reviewed. No hand-rolled timer loops.
+- No external requests: no web fonts, no CDN. Fonts are Fira Sans Compressed/Condensed with local fallbacks.
+- The board page cuts the picture a little inside the board's rim (geometry `edge` and `feather`, an SVG mask built in the page's set-up step) so the wall in the corners is transparent; `mask=off` turns it off. The cut and soft edge are `OVERLAY_BOARD_EDGE_MM` and `OVERLAY_EDGE_FEATHER_MM` in `config.py`; the lights are not masked.
+- `obs/board.html` and `obs/scoreboard.html` are the files for OBS's "Local file" option: a transparent shell that probes `/overlay/ping.gif` once a second, frames the real page once, and stops probing. The port is `const PORT` at the top. They pass their own query string on, but "Local file" in OBS takes a path, so a parameter needs the file given as a `file:///...?total=off` URL (untick "Local file"). Not yet tried inside OBS; the fallback is the plain URL plus "Refresh browser when scene becomes active".
+- `scripts/preview_overlay.py` serves the real pages from a real hub with no camera and never the real record. To arrange the OBS scene: `uv run python scripts/preview_overlay.py --port 8766 --loop` with the scorer stopped.
+- Never run the scorer or touch `data/` to look at the overlay; use the preview with a copy of a frame.
+
 ## Project layout
 
 ```
@@ -57,6 +71,8 @@ src/dartscorer/     Core package (installed via uv)
   webpage.py        The history page (History + Stats views), one inline HTML document
   stats.py          Pure statistics over the record (no HTTP, no OpenCV)
   boardfx.py        Board effects: lights the cell each dart landed in, flashes the round total
+  live.py           LiveHub: newest clean picture, state snapshot and cell geometry for the overlay
+  overlaypage.py    The two overlay pages (board, scoreboard) and their shared script and stylesheet
 
 scripts/            Ad-hoc utilities (run with uv run python scripts/...)
   analyze_data.py        Training data distribution heatmap
@@ -64,6 +80,7 @@ scripts/            Ad-hoc utilities (run with uv run python scripts/...)
   compare_homography.py  Homography vs label comparison
   find_mislabels.py      Model-vs-label disagreement finder
   preview_fx.py          Render the board effects on a saved frame (no camera, no database)
+  preview_overlay.py     Serve the overlay pages with no camera; --scene, --loop, --shots, --frame/--calibration
   generate_dataset_yaml.py  Regenerate YOLO dataset.yaml
   label_analyzer.py      Web-based label debugger (port 8765)
   split_dataset.py       Round-grouped train/val split for the 62-class data
@@ -72,11 +89,12 @@ scripts/            Ad-hoc utilities (run with uv run python scripts/...)
   seed_record.py         Fill a demo record (never the real one); --live, --force
   backfill_board_positions.py  Fill board positions for pre-0.4.0 darts; --dry-run, --db
 
+obs/                Local files for OBS browser sources (board.html, scoreboard.html)
 docs/               Documentation (ARCHITECTURE.md, V2_PLAN.md, prompt.md)
 old/                Legacy/migration code (v1 classes, converters, classical CV)
 test_board.py       Unit tests (root level)
 test_tipdata.py     Unit tests for splits, tip labels, detector helpers
-test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py
+test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py
 ```
 
 ## Key commands
@@ -93,11 +111,12 @@ uv run train --tip --epochs 100                             # Train the tip mode
 uv run python scripts/eval_tip.py                           # Honest accuracy on held-out frames
 uv run train --epochs 100                                   # Train the 62-class segment model
 uv run train --eval                                         # Evaluate
-uv run scorer --debug                                       # Live scoring (serves history page; --no-web, --no-browser, --port 8766; --no-fx drops the board effects)
+uv run scorer --debug                                       # Live scoring (serves history page and the stream overlay; --no-web, --no-browser, --port 8766; --no-fx drops the board effects)
+uv run python scripts/preview_overlay.py --port 8766 --loop # Overlay with no camera (scorer stopped); --scene NAME holds one state
 uv run dartboard [--db PATH] [--port N] [--no-browser]      # Browse/edit the dart record without the scorer
 uv run python scripts/compare_homography.py --browse        # Compare homography vs labels
 uv run python scripts/generate_dataset_yaml.py              # Regenerate dataset.yaml
-uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
+uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
 ```
 
 ## Important conventions

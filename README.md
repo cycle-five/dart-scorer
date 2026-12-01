@@ -182,6 +182,47 @@ The live window lights up the board cell each dart landed in and flashes the rou
 | R | Reset game |
 | D | Toggle debug overlay |
 
+## Streaming with OBS
+
+`uv run scorer` also serves two pages for an OBS browser source (loopback only, no outside requests, no web fonts):
+
+- **Board** (`/overlay`): the clean camera picture (no debug boxes, no HUD text) with lights drawn over it. A landing dart sends a ring of light out of the bed, the bed settles to a steady glow, and its points pop beside the tip. The round total is drawn as glowing wire outlines. Lights follow the dart record, so correcting a dart with `n` or on the History page fixes the stream.
+- **Scoreboard** (`/overlay/score`): a transparent page with a plate showing the three dart slots, the round total, the session's three-dart average and the last round's total.
+
+The scorer prints both URLs at start and, once it knows the picture size, `overlay: picture WxH, OBS browser source size 2Wx2H`. It publishes the picture only while a page is watching, so the overlay costs nothing when OBS is not showing it. `--no-web` turns the overlay off along with the history page.
+
+Add each page as a Browser source with **Local file** pointing at the matching file in `obs/`:
+
+| Source | Local file | Size |
+|--------|-----------|------|
+| Board | `obs/board.html` | the size the scorer prints (twice the picture size) |
+| Scoreboard | `obs/scoreboard.html` | about 1200x360 |
+
+Tick "Use custom frame rate" and set 60 on both. The scorer window is now only the operator's view and is no longer captured.
+
+Why local files and not the URL: a source pointed straight at `http://127.0.0.1:8766/overlay` shows nothing for ever if OBS starts before the scorer, because the page itself never loaded. The files in `obs/` always load; each one waits for the scorer, then frames the real page, which reconnects by itself from then on. The port is `const PORT = 8766;` at the top of each file; change it there if you run the scorer with `--port`.
+
+**The `obs/` files have not been tried inside OBS by anyone yet** (a `file://` page framing a loopback page). If OBS refuses, add the plain URL as the Browser source instead and tick "Refresh browser when scene becomes active".
+
+Chromium allows six connections to one host. Each board source holds two (the picture and the events) and each scoreboard source holds one. OBS browser sources most likely share that allowance, so add each page once and reuse it in other scenes with "Add Existing" instead of creating new sources. If a source stays blank or the average stops updating after you add more, check that first. Whether the sources really share the allowance has not been confirmed in OBS.
+
+The picture is cut a little inside the board's rim, so the wall in the corners is transparent; `mask=off` turns that off, and the cut and its soft edge are `OVERLAY_BOARD_EDGE_MM` and `OVERLAY_EDGE_FEATHER_MM` in `config.py`.
+
+The board page takes URL parameters, which go on the page's URL: `http://127.0.0.1:8766/overlay?total=off`. OBS's "Local file" option takes a plain path, so it cannot carry a parameter. To use one with the shell file, untick "Local file" and enter the file as a URL, `file:///full/path/to/obs/board.html?total=off`; the shell passes its query string on to the page. This has not been tried inside OBS either.
+
+- `total=off`: no round total on the board (the scoreboard carries it)
+- `points=off`: no per-dart points pop
+- `video=off`: lights only, transparent, for a native capture underneath
+- `mask=off`: show the whole picture instead of cutting it to the board
+
+To arrange the scene without throwing darts, stop the scorer and run the preview on the port the files look at:
+
+```bash
+uv run python scripts/preview_overlay.py --port 8766 --loop
+```
+
+It plays scripted rounds on a drawn board with no camera and never touches the real record. `--scene NAME` holds one state (default `three`; also `empty`, `one`, `ton`, `high`, `max`, `spread`, `miss`, `short`), `--frame IMG --calibration NPZ` use a saved frame instead of the drawn board, and `--shots DIR` writes screenshots of the planned moments.
+
 ## Analysis Tools
 
 ```bash
