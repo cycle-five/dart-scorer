@@ -204,7 +204,7 @@ Why local files and not the URL: a source pointed straight at `http://127.0.0.1:
 
 **The `obs/` files have not been tried inside OBS by anyone yet** (a `file://` page framing a loopback page). If OBS refuses, add the plain URL as the Browser source instead and tick "Refresh browser when scene becomes active".
 
-The board page takes URL parameters, put after the file name or the URL (`obs/board.html?total=off` works because the shell file passes its query string to the page):
+The board page takes URL parameters, which go on the page's URL: `http://127.0.0.1:8766/overlay?total=off`. OBS's "Local file" option takes a plain path, so it cannot carry a parameter. To use one with the shell file, untick "Local file" and enter the file as a URL, `file:///full/path/to/obs/board.html?total=off`; the shell passes its query string on to the page. This has not been tried inside OBS either.
 
 - `total=off`: no round total on the board (the scoreboard carries it)
 - `points=off`: no per-dart points pop
