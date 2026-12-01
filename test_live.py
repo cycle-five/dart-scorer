@@ -1,4 +1,5 @@
 import json
+import re
 import threading
 import time
 
@@ -68,7 +69,25 @@ def test_geometry_has_every_cell():
 
 def test_geometry_without_mapping():
     assert build_geometry(None, 64, 48) == {"width": 64, "height": 48, "centre": None,
-                                            "px_per_mm": None, "cells": {}}
+                                            "px_per_mm": None, "cells": {},
+                                            "edge": None, "feather": None}
+
+
+def test_geometry_has_the_board_edge():
+    g = build_geometry(np.eye(3), 340, 340)
+    assert g["edge"].startswith("M") and g["edge"].endswith("Z") and g["edge"].count("M") == 1
+    nums = [float(v) for v in re.findall(r"-?\d+\.?\d*", g["edge"])]
+    pts = np.array(nums).reshape(-1, 2)
+    assert len(pts) >= 120
+    r = np.hypot(pts[:, 0] - 170.0, pts[:, 1] - 170.0)
+    assert np.allclose(r, config.OVERLAY_BOARD_EDGE_MM, atol=0.02)
+    assert pts.min() < 0 and pts.max() > 340          # runs past the picture, unclipped
+    assert g["feather"] == pytest.approx(config.OVERLAY_EDGE_FEATHER_MM)
+
+
+def test_geometry_edge_scales_with_the_picture():
+    g = build_geometry(np.diag([0.5, 0.5, 1.0]), 680, 680)   # 2 px per mm
+    assert g["feather"] == pytest.approx(2 * config.OVERLAY_EDGE_FEATHER_MM)
 
 
 def test_initial_state():

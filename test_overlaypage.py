@@ -29,6 +29,10 @@ def test_board_page_names_the_routes_and_parameters():
     assert "<title>board</title>" in BOARD_PAGE
 
 
+def test_board_page_can_drop_the_mask():
+    assert '"mask"' in BOARD_PAGE and "edge" in BOARD_SCRIPT and "feather" in BOARD_SCRIPT
+
+
 def test_board_page_asks_nothing_of_the_network():
     stripped = BOARD_PAGE.replace("http://www.w3.org/2000/svg", "")
     assert "http://" not in stripped and "https://" not in stripped and "@import" not in stripped

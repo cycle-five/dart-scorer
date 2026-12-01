@@ -219,6 +219,7 @@ const SVGNS = "http://www.w3.org/2000/svg";
 const NO_TOTAL = PARAMS.get("total") === "off";
 const NO_POINTS = PARAMS.get("points") === "off";
 const NO_VIDEO = PARAMS.get("video") === "off";
+const NO_MASK = PARAMS.get("mask") === "off";
 const stage = document.getElementById("stage");
 const pic = document.getElementById("pic");
 const layers = {
@@ -388,8 +389,32 @@ function loadGeometry(mine) {
   });
 }
 
+function maskPicture(g) {
+  // cut the picture to the board's rim: an SVG mask built here, as a data: URL, scaling with the page.
+  // The path may run past the picture, so the frame's own edge is never faded.
+  const props = ["mask-image", "-webkit-mask-image", "mask-size", "-webkit-mask-size",
+                 "mask-repeat", "-webkit-mask-repeat"];
+  if (NO_MASK || !g.edge) {
+    props.forEach(function (p) { pic.style.removeProperty(p); });
+    return;
+  }
+  const sigma = Math.max(0.01, (g.feather || 0) / 4);
+  const svg = '<svg xmlns="' + SVGNS + '" viewBox="0 0 ' + g.width + ' ' + g.height +
+    '" width="' + g.width + '" height="' + g.height + '"><defs>' +
+    '<filter id="f" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="' + sigma + '"/></filter>' +
+    '</defs><path d="' + g.edge + '" fill="#fff" filter="url(#f)"/></svg>';
+  const url = 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '")';
+  pic.style.setProperty("mask-image", url);
+  pic.style.setProperty("-webkit-mask-image", url);
+  pic.style.setProperty("mask-size", "100% 100%");
+  pic.style.setProperty("-webkit-mask-size", "100% 100%");
+  pic.style.setProperty("mask-repeat", "no-repeat");
+  pic.style.setProperty("-webkit-mask-repeat", "no-repeat");
+}
+
 function setUp(g) {
   geo = g;
+  maskPicture(g);
   stage.style.aspectRatio = g.width + " / " + g.height;
   Object.keys(layers).forEach(function (k) {
     layers[k].setAttribute("viewBox", "0 0 " + g.width + " " + g.height);

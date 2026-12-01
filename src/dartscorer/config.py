@@ -321,6 +321,8 @@ FX_TIERS = {  # name: (fraction of frame height for the text, BGR fill)
 OVERLAY_JPEG_QUALITY = 85
 OVERLAY_HEARTBEAT_SECONDS = 10.0  # state stream keep-alive interval
 OVERLAY_ARC_STEP_DEG = 1.5  # arc resolution of the cell outlines sent to the page
+OVERLAY_BOARD_EDGE_MM = 225.5  # the board's rim: a standard board is 451 mm across
+OVERLAY_EDGE_FEATHER_MM = 2.0  # width of the soft edge of the picture's mask
 
 # ---------------------------------------------------------------------------
 # Video trigger

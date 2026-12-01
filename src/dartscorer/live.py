@@ -101,8 +101,19 @@ def _cell_path(mapping, ring, number) -> str | None:
     return _path(pts)
 
 
+def _edge_path(mapping) -> str | None:
+    """The board's rim in picture pixels; may run past the picture, never clipped."""
+    angles = np.deg2rad(np.arange(0.0, 360.0, config.OVERLAY_ARC_STEP_DEG))
+    r = config.OVERLAY_BOARD_EDGE_MM
+    canon = np.stack([r * np.cos(angles), r * np.sin(angles)], axis=1) \
+        + np.array(config.CANONICAL_CENTER, dtype=np.float64)
+    pts = np.asarray(mapping.to_image_many(canon), dtype=np.float64).reshape(-1, 2)
+    return _path(pts)
+
+
 def build_geometry(mapping, width: int, height: int) -> dict:
-    geo = {"width": width, "height": height, "centre": None, "px_per_mm": None, "cells": {}}
+    geo = {"width": width, "height": height, "centre": None, "px_per_mm": None, "cells": {},
+           "edge": None, "feather": None}
     if mapping is None:
         return geo
     mapping = as_mapping(mapping)
@@ -119,6 +130,12 @@ def build_geometry(mapping, width: int, height: int) -> dict:
             if path is not None:
                 cells[cell_key(ring, number)] = path
     geo["cells"] = cells
+    try:  # a failure here must not lose the cells
+        geo["edge"] = _edge_path(mapping)
+        if geo["edge"] is not None:
+            geo["feather"] = round(config.OVERLAY_EDGE_FEATHER_MM * geo["px_per_mm"], 2)
+    except Exception:  # noqa: BLE001
+        geo["edge"] = geo["feather"] = None
     return geo
 
 
