@@ -140,6 +140,7 @@ class LiveHub:
         self.closed = False
         self.viewers = 0
         self._announced = False
+        self._warned_outlines = False
         self._frame_seq = 0
         self._jpeg = None
         self._geometry = None
@@ -163,6 +164,12 @@ class LiveHub:
             except Exception:  # noqa: BLE001
                 pass
         self.enabled = False
+        try:  # a dead hub must not leave a frozen picture on stream: close and wake every waiter
+            with self._cond:
+                self.closed = True
+                self._cond.notify_all()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _publish(self):
         """Bump the state sequence if anything changed. Caller holds the lock."""
@@ -187,8 +194,11 @@ class LiveHub:
             if not known:
                 try:
                     geo = build_geometry(self._mapping, w, h)
-                except Exception:  # noqa: BLE001 - a picture without cells beats no picture
+                except Exception as e:  # noqa: BLE001 - a picture without cells beats no picture
                     geo = build_geometry(None, w, h)
+                    if not self._warned_outlines:
+                        self._warned_outlines = True
+                        self._out(f"overlay: no cell outlines ({e})")
                 with self._cond:
                     self._geometry = geo
                 self._out(f"overlay: picture {w}x{h}, OBS browser source size {2 * w}x{2 * h}")

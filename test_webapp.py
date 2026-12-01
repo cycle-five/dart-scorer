@@ -3,7 +3,6 @@
 import http.client
 import json
 import os
-import socket
 import sqlite3
 import threading
 import time

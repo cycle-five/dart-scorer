@@ -198,6 +198,44 @@ def test_never_raises_and_disables_once():
 
 
 def test_bad_mapping_keeps_the_picture():
-    hub = LiveHub(mapping="nonsense", out=lambda *_: None)
+    lines = []
+    hub = LiveHub(mapping="nonsense", out=lines.append)
+    hub.frame(np.zeros((40, 60, 3), np.uint8))
     hub.frame(np.zeros((40, 60, 3), np.uint8))
     assert hub.enabled and hub.geometry()["cells"] == {}
+    assert len([l for l in lines if l.startswith("overlay: no cell outlines (")]) == 1
+
+
+def test_no_mapping_prints_no_outline_warning():
+    lines = []
+    hub = LiveHub(mapping=None, out=lines.append)
+    hub.frame(np.zeros((40, 60, 3), np.uint8))
+    assert not [l for l in lines if "no cell outlines" in l]
+
+
+def test_frame_never_raises():
+    lines = []
+    hub = LiveHub(out=lines.append)
+    hub.frame("not a frame")
+    hub.frame(None)
+    assert hub.enabled is False
+    assert len([l for l in lines if l.startswith("overlay: disabled (")]) == 1
+
+
+def test_failure_closes_the_hub_and_wakes_waiters():
+    hub = LiveHub(out=lambda *_: None)
+    seq = hub.wait_state(0, 0)[0]
+    got = {}
+
+    def wait():
+        t = time.monotonic()
+        hub.wait_state(seq, 5.0)
+        got["dt"] = time.monotonic() - t
+
+    th = threading.Thread(target=wait)
+    th.start()
+    time.sleep(0.2)
+    hub.set_round([{"no": "id"}])
+    th.join(3)
+    assert not th.is_alive() and got["dt"] < 2.0
+    assert hub.closed is True

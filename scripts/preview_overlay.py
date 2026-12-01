@@ -111,7 +111,12 @@ def start(frame, mapping, port, workdir):
     db_path = workdir / "preview.db"
     session_id = _fill_record(db_path)
     hub = LiveHub(mapping)
-    httpd = make_server(port, db_path, workdir / "frames", live=hub)
+    try:
+        httpd = make_server(port, db_path, workdir / "frames", live=hub)
+    except OSError as e:
+        hub.close()
+        print(f"cannot listen on port {port}: {e} (is the scorer running?)", file=sys.stderr)
+        raise SystemExit(1)
     hub.set_session(session_id)
 
     def feed():
@@ -145,6 +150,12 @@ def shot_plan():
         score(scene, [300, 1500])
     score("short", [1500])
     return plan
+
+
+def missing_shots(written):
+    """The planned PNG file names that are not among `written`."""
+    have = {Path(p).name for p in written}
+    return [f"{stem}.png" for stem, *_ in shot_plan() if f"{stem}.png" not in have]
 
 
 def _find_browser():
@@ -214,6 +225,8 @@ def main(argv=None):
         ap.error("--frame and --calibration go together")
     if args.segments:
         SCENES["custom"] = {"darts": [s.strip() for s in args.segments.split(",")], "end": None}
+    if args.scene == "custom" and "custom" not in SCENES:
+        raise SystemExit("--scene custom needs --segments (for example --segments t20,s5,d16)")
     if args.scene not in SCENES and args.scene != "custom":
         ap.error(f"unknown scene '{args.scene}' (try {', '.join(SCENES)})")
 
@@ -232,6 +245,7 @@ def main(argv=None):
     except ValueError as e:
         raise SystemExit(str(e))
 
+    failed = False
     with tempfile.TemporaryDirectory() as workdir:
         httpd, hub = start(frame, mapping, args.port, Path(workdir))
         port = httpd.server_address[1]
@@ -241,20 +255,26 @@ def main(argv=None):
                 h, w = frame.shape[:2]
                 shots = take_shots(base, hub, mapping, (w, h), args.shots, args.shot_wait)
                 print(f"{len(shots)} of {len(shot_plan())} screenshots in {args.shots}")
-                return
-            print(f"Board:      {base}/overlay\nScoreboard: {base}/overlay/score\nCtrl-C to stop")
-            if args.loop:
-                _loop(hub, mapping, list(SCENES))
+                missing = missing_shots(shots)
+                if missing:
+                    print("missing: " + ", ".join(missing), file=sys.stderr)
+                    failed = True
             else:
-                apply_scene(hub, args.scene, mapping)
-                while True:
-                    time.sleep(3600)
+                print(f"Board:      {base}/overlay\nScoreboard: {base}/overlay/score\nCtrl-C to stop")
+                if args.loop:
+                    _loop(hub, mapping, list(SCENES))
+                else:
+                    apply_scene(hub, args.scene, mapping)
+                    while True:
+                        time.sleep(3600)
         except KeyboardInterrupt:
             pass
         finally:
             hub.close()
             httpd.shutdown()
             httpd.server_close()
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

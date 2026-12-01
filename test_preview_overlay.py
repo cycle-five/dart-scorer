@@ -99,3 +99,30 @@ def test_empty_scene_on_a_fresh_hub_is_pristine():
     mod.apply_scene(hub, "empty", mapping)
     s = json.loads(hub.wait_state(0, 0)[1])
     assert s["round"]["darts"] == [] and s["ended"] is None and s["last_total"] is None
+
+
+def test_custom_scene_needs_segments():
+    mod.SCENES.pop("custom", None)
+    with pytest.raises(SystemExit) as e:
+        mod.main(["--scene", "custom"])
+    assert "--segments" in str(e.value)
+
+
+def test_missing_shots_names_what_was_not_written(tmp_path):
+    plan = mod.shot_plan()
+    written = [tmp_path / f"{stem}.png" for stem, *_ in plan[2:]]
+    assert mod.missing_shots(written) == [f"{stem}.png" for stem, *_ in plan[:2]]
+    assert mod.missing_shots([tmp_path / f"{stem}.png" for stem, *_ in plan]) == []
+
+
+def test_port_in_use_is_a_plain_exit():
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen(1)
+    try:
+        with pytest.raises(SystemExit) as e:
+            mod.main(["--port", str(s.getsockname()[1])])
+        assert e.value.code == 1
+    finally:
+        s.close()

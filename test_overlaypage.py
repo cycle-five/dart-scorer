@@ -46,8 +46,8 @@ def test_board_script_parses(tmp_path):
     assert subprocess.run([NODE, "--check", str(f)], capture_output=True).returncode == 0
 
 
-def _d(id, label, cells, score, tip=(100.0, 100.0)):
-    return {"id": id, "segment": label, "label": label, "score": score, "ring": "triple",
+def _d(id, label, cells, score, tip=(100.0, 100.0), ring="triple"):
+    return {"id": id, "segment": label, "label": label, "score": score, "ring": ring,
             "cells": cells, "tip": None if tip is None else list(tip), "miss": label == "MISS"}
 
 
@@ -67,6 +67,23 @@ def _diff(prev, nxt, first=False, still=False):
               + json.dumps(prev) + ", " + json.dumps(nxt) + ", "
               + json.dumps({"first": first, "still": still}) + ")));")
     return json.loads(_node(script))
+
+
+def _land_ring(dart):
+    script = STUB + COMMON_JS + "\nconsole.log(JSON.stringify(landRingClass(" + json.dumps(dart) + ")));"
+    return json.loads(_node(script))
+
+
+@needs_node
+def test_miss_gets_no_ring():
+    assert _land_ring(_d(1, "MISS", [], 0, ring="miss")) is None
+
+
+@needs_node
+def test_single_gets_a_cold_ring_and_triple_a_hot_one():
+    assert _land_ring(_d(1, "20", ["inner_single:20"], 20, ring="single")) == "cold"
+    assert _land_ring(_d(2, "T20", ["triple:20"], 60, ring="triple")) == "hot"
+    assert _land_ring(_d(3, "BULL", ["bull"], 50, ring="bull")) == "hot"
 
 
 def _kinds(actions):

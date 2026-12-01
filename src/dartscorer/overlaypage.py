@@ -40,6 +40,11 @@ function connect(onState, onDown) {
   open();
 }
 
+function landRingClass(dart) {
+  if (dart.miss || dart.ring === "miss") return null;
+  return dart.ring === "single" ? "cold" : "hot";
+}
+
 function diffState(prev, next, opts) {
   const first = !!(opts && opts.first), still = !!(opts && opts.still);
   const out = [];
@@ -303,12 +308,14 @@ function sync(flashKeys) {
 function landDecor(dart) {
   if (!dart.tip) return;
   const x = dart.tip[0], y = dart.tip[1];
-  const hot = dart.ring !== "single";
-  const ring = svgEl("circle", "ring " + (hot ? "hot" : "cold"));
-  ring.setAttribute("cx", x);
-  ring.setAttribute("cy", y);
-  ring.addEventListener("animationend", function () { ring.remove(); }, {once: true});
-  layers.top.appendChild(ring);
+  const kind = landRingClass(dart);
+  if (kind) {
+    const ring = svgEl("circle", "ring " + kind);
+    ring.setAttribute("cx", x);
+    ring.setAttribute("cy", y);
+    ring.addEventListener("animationend", function () { ring.remove(); }, {once: true});
+    layers.top.appendChild(ring);
+  }
   if (!NO_POINTS) {
     const t = svgEl("text", "pop" + (dart.miss ? " miss" : ""));
     t.setAttribute("x", Math.max(8, Math.min(geo.width - 60, x + 10)));
