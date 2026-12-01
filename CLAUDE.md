@@ -49,6 +49,18 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds
 - `scripts/preview_overlay.py` serves the real pages from a real hub with no camera and never the real record. To arrange the OBS scene: `uv run python scripts/preview_overlay.py --port 8766 --loop` with the scorer stopped.
 - Never run the scorer or touch `data/` to look at the overlay; use the preview with a copy of a frame.
 
+## Labelling play frames (0.7.0)
+
+- `/label` (`labelpage.py`) is the third tab, served by `scorer` and `dartboard`; `l` from the history page. Clicks on saved play frames become tip training data. `playlabels.py` holds the file, filters, queue and check.
+- Labels are `<record directory>/play_labels.jsonl` (`dartboard --db` puts it beside that database; `make_server(..., labels_path=)`). Append-only, one append per save under a lock; the newest line per `dart_id` wins. States: `labelled` (tips may be empty), `excluded`, `cleared` (back to unlabelled). Deleting the file starts over.
+- Labels are per frame: a list of bare points, no dart identity. A frame is identified by the dart whose `frame_path` it is. Every tip in a picture must be clicked, so the queue offers every frame of a round that holds a matching dart. Queue order is newest first.
+- Filters: `all`, `reviewed` (status not `unreviewed`), `wrong` (`corrected`, `deleted`, `added`), `unsure` (`record.flag_for` gives a flag), `unsure_right` (flag and `confirmed`), `unsure_wrong` (flag and `corrected` or `deleted`). "Unsure" is the existing flags, not `yolo_confidence`.
+- The record is never written by the label page. The model's tip is withheld by the server: a frame entry carries no `tip_x`/`tip_y` until the frame has a saved label, and after that only inside `check`. There is no "accept the model's tip" action; a model guess must never be stored as a click.
+- `check` is computed per request and never stored, except each tip's `segment` (the paired dart's segment when it is `confirmed` or `corrected`, else `null`). Pixels always; millimetres and beds only when a board mapping is loaded and the session started after the calibration file was last written. The check never blocks a save.
+- Play labels join `build_tip_dataset.py` by default when the file exists (`--no-play`, `--labels PATH`). A frame is used when its newest line is `labelled`, the picture exists at the stored size and every tip is inside it. Stems are `..._play_WxH` from `taken_at`; rounds come from `round_id`, exactly. `eval_tip.py` leaves `segment: null` darts out of the scoring-accuracy lines only.
+- Never read or write `data/` to try it. Make a record with `scripts/seed_record.py --db <a temporary path>` and open it with `uv run dartboard --db <that path>`.
+- Spec: `docs/superpowers/specs/2026-12-01-label-play-frames-design.md`.
+
 ## Project layout
 
 ```
@@ -73,6 +85,8 @@ src/dartscorer/     Core package (installed via uv)
   boardfx.py        Board effects: lights the cell each dart landed in, flashes the round total
   live.py           LiveHub: newest clean picture, state snapshot and cell geometry for the overlay
   overlaypage.py    The two overlay pages (board, scoreboard) and their shared script and stylesheet
+  playlabels.py     Play-frame label file (play_labels.jsonl), filters, queue, check after saving
+  labelpage.py      The Label page (/label): click the tips on saved play frames
 
 scripts/            Ad-hoc utilities (run with uv run python scripts/...)
   analyze_data.py        Training data distribution heatmap
@@ -94,7 +108,7 @@ docs/               Documentation (ARCHITECTURE.md, V2_PLAN.md, prompt.md)
 old/                Legacy/migration code (v1 classes, converters, classical CV)
 test_board.py       Unit tests (root level)
 test_tipdata.py     Unit tests for splits, tip labels, detector helpers
-test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py
+test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py, test_playlabels.py, test_labelpage.py, test_build_tip_dataset.py
 ```
 
 ## Key commands
@@ -116,7 +130,7 @@ uv run python scripts/preview_overlay.py --port 8766 --loop # Overlay with no ca
 uv run dartboard [--db PATH] [--port N] [--no-browser]      # Browse/edit the dart record without the scorer
 uv run python scripts/compare_homography.py --browse        # Compare homography vs labels
 uv run python scripts/generate_dataset_yaml.py              # Regenerate dataset.yaml
-uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
+uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_labelpage.py test_build_tip_dataset.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
 ```
 
 ## Important conventions
