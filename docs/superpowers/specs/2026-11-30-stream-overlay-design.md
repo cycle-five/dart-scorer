@@ -128,7 +128,8 @@ reconnects needs nothing else:
        "ring": "triple", "cells": ["triple:20"],
        "tip": [301.2, 140.8], "miss": false}
     ],
-    "total": 60
+    "total": 60,
+    "tier": "good"
   },
   "ended": null,
   "last_total": 100
@@ -144,9 +145,11 @@ reconnects needs nothing else:
 - `label` is short: `T20`, `D16`, `20` for a single, `BULL` for the bull
   (50), `25` for the outer bull, `MISS`.
 - `tip` is the stored tip in cropped-frame pixels, or `null`.
+- `tier` is `boardfx.tier_for(total)`: `low`, `good` (60+), `ton` (100+),
+  `high` (140+) or `max` (180).
 - `ended` is `null` while darts are in, and `{"how": "pulled" | "reset",
-  "total": N, "darts": N}` from the moment the round is cleared until the
-  next dart.
+  "total": N, "tier": "...", "darts": N}` from the moment the round is
+  cleared until the next dart.
 - `last_total` is the total of the most recent round that ended by being
   pulled with at least one dart; `null` before the first.
 
@@ -267,9 +270,10 @@ Transparent page, one plate that fills the page width:
 
 ### 9. Looking at it (`scripts/preview_overlay.py`)
 
-Serves the real pages from a real hub with no camera and no database: a
-saved frame (or a drawn board when none is given) as the picture, and a
-scripted set of rounds. `--loop` plays them on a timer for watching;
+Serves the real pages from a real hub with no camera and never the real
+record (a throwaway database feeds the scoreboard's average): a saved frame
+and its calibration file, both given as paths (or a drawn board when none is
+given), as the picture, and a scripted set of rounds. `--loop` plays them on a timer for watching;
 `--scene NAME` holds one state for stills.
 
 `still=<ms>` on either page treats the first state as if everything in it
