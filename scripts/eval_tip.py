@@ -58,6 +58,16 @@ def match_tips(gt, pred, max_dist):
     return out
 
 
+def image_paths(img_dir):
+    """{stem: picture} for the .png (collected) and .jpg (play) frames in a folder."""
+    from pathlib import Path
+    out = {}
+    for suffix in (".png", ".jpg"):
+        for p in Path(img_dir).glob(f"*{suffix}"):
+            out[p.stem] = p
+    return out
+
+
 def pct(n, d):
     return f"{n}/{d} ({n / d:.1%})" if d else "n/a"
 
@@ -83,7 +93,8 @@ def main():
         sys.exit(f"No weights at {args.weights}. Run: uv run train --tip")
     frames = json.loads(meta_path.read_text())["frames"]
     img_dir = config.TIP_DATASET_DIR / args.split / "images"
-    stems = sorted(p.stem for p in img_dir.glob("*.png"))
+    paths = image_paths(img_dir)
+    stems = sorted(paths)
     if args.from_day:
         stems = [s for s in stems if (stem_day(s) or "") >= args.from_day]
     if not stems:
@@ -95,16 +106,20 @@ def main():
     n_gt = n_found = n_false = frames_exact = 0
     errs_px, errs_mm = [], []
     seg_ok = click_ok = agree = seg_ok_clear = n_clear = 0
+    n_known = n_found_known = n_unlabelled = 0   # darts with a labelled segment
     wrong = []
 
     for stem in stems:
         gt = frames[stem]["darts"]
-        img = cv2.imread(str(img_dir / f"{stem}.png"))
+        img = cv2.imread(str(paths[stem]))
         result = model.predict(img, conf=args.conf, iou=config.TIP_NMS_IOU,
                                imgsz=args.imgsz, verbose=False)[0]
         preds = tips_from_result(result)
         pairs = match_tips([(d["tip_x"], d["tip_y"]) for d in gt], preds, args.max_dist)
         n_gt += len(gt)
+        known = sum(d["segment"] is not None for d in gt)
+        n_known += known
+        n_unlabelled += len(gt) - known
         n_found += len(pairs)
         n_false += len(preds) - len(pairs)
         frames_exact += len(preds) == len(gt) == len(pairs)
@@ -118,10 +133,13 @@ def main():
             errs_mm.append(math.hypot(a[0] - b[0], a[1] - b[1]))
             click = score_tip((d["tip_x"], d["tip_y"]), H)
             pred = score_tip((p[0], p[1]), H)
+            agree += pred["segment"] == click["segment"]
+            if d["segment"] is None:
+                continue   # no labelled segment: no label accuracy
+            n_found_known += 1
             ok = pred["segment"] == d["segment"]
             seg_ok += ok
             click_ok += click["segment"] == d["segment"]
-            agree += pred["segment"] == click["segment"]
             if pred["confidence"] >= config.GEO_CONF_HIGH:
                 n_clear += 1
                 seg_ok_clear += ok
@@ -143,12 +161,15 @@ def main():
         print(f"Tip error mm:  median {statistics.median(q):.1f}, "
               f"p90 {q[int(0.9 * (len(q) - 1))]:.1f}  (a wire is ~1.6 mm)")
         print(f"\nScoring, of darts found (current homography):")
-        print(f"  model tip -> segment == label:   {pct(seg_ok, n_found)}")
-        print(f"  human click -> segment == label: {pct(click_ok, n_found)}   <- ceiling")
+        print(f"  model tip -> segment == label:   {pct(seg_ok, n_found_known)}")
+        print(f"  human click -> segment == label: {pct(click_ok, n_found_known)}   <- ceiling")
         print(f"  model agrees with human click:   {pct(agree, n_found)}")
         print(f"  clear of wires (conf >= {config.GEO_CONF_HIGH}): "
-              f"{pct(seg_ok_clear, n_clear)} correct, {pct(n_clear, n_found)} of darts")
-        print(f"\nEnd to end (found AND scored right): {pct(seg_ok, n_gt)}")
+              f"{pct(seg_ok_clear, n_clear)} correct, {pct(n_clear, n_found_known)} of darts")
+        print(f"\nEnd to end (found AND scored right): {pct(seg_ok, n_known)}")
+        if n_unlabelled:
+            print(f"({n_unlabelled} darts had no labelled segment: left out of the "
+                  f"label-accuracy lines and of end to end)")
         if wrong:
             print(f"\nFirst wrong scores (frame, label, predicted, tip err px, geo conf):")
             for row in wrong[:15]:

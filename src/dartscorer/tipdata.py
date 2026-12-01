@@ -25,7 +25,17 @@ ROUND_EMPTY_GAP_S = 30.0
 # Two points this close (normalised units) are the same dart in two frames.
 SAME_DART_TOL = 0.006
 
-_STEM_RE = re.compile(r"^(\d{8})_(\d{6})_(\d{3})_(?:raw|undistort)_(\d+)x(\d+)$")
+_STEM_RE = re.compile(r"^(\d{8})_(\d{6})_(\d{3})_(?:raw|undistort|play)_(\d+)x(\d+)$")
+
+
+def play_stem(taken_at, width, height):
+    """Stem for a frame saved during play: YYYYMMDD_HHMMSS_mmm_play_WxH.
+
+    Same layout as config.training_frame_stem (local time), tagged "play".
+    """
+    total_ms = int(round(taken_at * 1000))
+    lt = time.localtime(total_ms // 1000)
+    return f"{time.strftime('%Y%m%d_%H%M%S', lt)}_{total_ms % 1000:03d}_play_{width}x{height}"
 
 
 def parse_stem(stem):
