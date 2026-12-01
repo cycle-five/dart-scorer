@@ -707,3 +707,75 @@ def test_obs_shell_files(name, path):
 - [ ] **Step 6: Version.** `pyproject.toml` `0.5.0` → `0.6.0`, then `uv lock` (only the project's own version line in `uv.lock` should change; if more changes, revert `uv.lock` and edit that one line by hand).
 - [ ] **Step 7: Run** the full suite with the three new test files added to the command — expect no failures.
 - [ ] **Step 8: Commit** `git add obs README.md CLAUDE.md pyproject.toml uv.lock test_overlaypage.py` — message `Bump to 0.6.0; OBS shell files; document the stream overlay`.
+
+---
+
+### Task 8: The board alone (added 2026-12-01)
+
+Spec section "10. The board alone". Mask the picture to the board's rim so the wall in the corners is transparent.
+
+**Files:**
+- Modify: `src/dartscorer/config.py`, `src/dartscorer/live.py`, `src/dartscorer/overlaypage.py`, `test_live.py`, `test_overlaypage.py`, `README.md`, `CLAUDE.md`
+
+**Interfaces:**
+- Consumes: `build_geometry(mapping, width, height)`, `boardfx._arc`-style circle sampling (or its own), `BoardMapping.to_image_many`, the board page's set-up step and its `PARAMS`.
+- Produces:
+
+```python
+# config.py, in the "Stream overlay" block
+OVERLAY_BOARD_EDGE_MM = 225.5      # the board's rim: a standard board is 451 mm across
+OVERLAY_EDGE_FEATHER_MM = 2.0      # width of the soft edge of the picture's mask
+
+# live.py: build_geometry's result gains two keys
+#   "edge":    one closed SVG path ("M x y L x y ... Z", 2 decimals) of the rim in picture pixels, or None
+#   "feather": the feather width in picture pixels (OVERLAY_EDGE_FEATHER_MM * px_per_mm, 2 decimals), or None
+```
+
+Decisions:
+
+- `edge` is a circle of `config.OVERLAY_BOARD_EDGE_MM` about the board centre, sampled at `config.OVERLAY_ARC_STEP_DEG`, plus `config.CANONICAL_CENTER`, through `to_image_many`. Points may lie outside the picture; do not clip them. `None` when there is no mapping or any point is not finite. A failure building the edge must not lose the cells.
+- The board page reads `mask` from the URL (`mask=off` disables). When the geometry has an `edge` and the mask is not off, the `<img>` is masked to that outline with a soft edge `feather` picture-pixels wide, scaling with the page (the picture is shown at twice its size in OBS). Everything outside is fully transparent. The mask is applied in the set-up step, so a reconnect with new geometry replaces it. The lights, points and totals are not masked. No external request: an inline SVG mask or a `data:` URL built in the script are both fine; the only `http://` allowed remains the SVG namespace.
+- Where the rim runs past the picture (the board is cut off by the frame at the top and right in the owner's crop), the soft edge must not fade the picture along the frame's own edge.
+- With `edge` null (no calibration) the picture shows whole, with no script error.
+
+- [ ] **Step 1: Write the failing tests.**
+
+```python
+# test_live.py
+def test_geometry_has_the_board_edge():
+    g = build_geometry(np.eye(3), 340, 340)
+    assert g["edge"].startswith("M") and g["edge"].endswith("Z") and g["edge"].count("M") == 1
+    nums = [float(v) for v in re.findall(r"-?\d+\.?\d*", g["edge"])]
+    pts = np.array(nums).reshape(-1, 2)
+    assert len(pts) >= 120
+    r = np.hypot(pts[:, 0] - 170.0, pts[:, 1] - 170.0)
+    assert np.allclose(r, config.OVERLAY_BOARD_EDGE_MM, atol=0.02)
+    assert pts.min() < 0 and pts.max() > 340          # runs past the picture, unclipped
+    assert g["feather"] == pytest.approx(config.OVERLAY_EDGE_FEATHER_MM)
+
+def test_geometry_edge_scales_with_the_picture():
+    g = build_geometry(np.diag([0.5, 0.5, 1.0]), 680, 680)   # 2 px per mm
+    assert g["feather"] == pytest.approx(2 * config.OVERLAY_EDGE_FEATHER_MM)
+
+# and update test_geometry_without_mapping: the expected dict gains "edge": None, "feather": None
+
+# test_overlaypage.py
+def test_board_page_can_drop_the_mask():
+    assert '"mask"' in BOARD_PAGE and "edge" in BOARD_SCRIPT and "feather" in BOARD_SCRIPT
+```
+
+- [ ] **Step 2: Run** `QT_QPA_PLATFORM=offscreen uv run python -m pytest test_live.py test_overlaypage.py -q` (node on PATH) and see the new tests fail.
+- [ ] **Step 3: Add the two constants, then `edge` and `feather` to `build_geometry`.** Run `test_live.py` until it passes.
+- [ ] **Step 4: Mask the picture in the board page.** Run `test_overlaypage.py` until it passes.
+- [ ] **Step 5: Check it for real, on the owner's frame.** Hold a scene with the preview on a free port and photograph the live page over a transparent background:
+
+```
+uv run python scripts/preview_overlay.py --frame <jpg> --calibration <npz> --port 8813 --scene three &
+/usr/bin/chromium --headless=new --disable-gpu --hide-scrollbars --window-size=1264,1114 \
+    --default-background-color=00000000 --timeout=3000 --screenshot=<png> "http://127.0.0.1:8813/overlay?still=900"
+```
+
+  Then with Pillow (`uv run python -c ...`): the alpha at the bottom-left corner pixel is 0 (wall in that frame), the alpha at the board centre is 255, and the alpha along the top edge above the board centre is 255 (the board is cut off by the frame there; the picture must not fade). Open the PNG and look: the rim follows the board's real edge all the way round (no sliver of wall inside it, no bite out of the board), the soft edge is clean, the lights and the total are untouched. Take a second shot with `&mask=off` and confirm the corner alpha is 255. If the rim sits visibly off the board's real edge, report by how much and in which direction rather than changing `OVERLAY_BOARD_EDGE_MM` on your own. Stop the preview by its PID.
+- [ ] **Step 6: Documentation.** README "Streaming with OBS": one sentence that the picture is cut to the board's rim so the wall is transparent, that `mask=off` turns it off, and that the rim and its soft edge are `OVERLAY_BOARD_EDGE_MM` and `OVERLAY_EDGE_FEATHER_MM` in `config.py`; add `mask=off` to the parameter list. CLAUDE.md overlay section: one bullet saying the same.
+- [ ] **Step 7: Run** the full suite, then commit with an explicit pathspec over the seven files: `Overlay: cut the picture to the board's rim`.
+

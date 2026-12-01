@@ -284,6 +284,41 @@ animation, which is how the look is reviewed. So every animation must be
 seekable: CSS animations or Web Animations, including the count-up, with no
 hand-rolled timer loops.
 
+### 10. The board alone (added 2026-12-01)
+
+The owner, after seeing it in OBS: "it's a circle in a square ... I'd like
+to not have the corners that show the wall show up. Can we use the outer
+wire to interpolate that circle and crop everything on the outside to
+transparent?"
+
+The picture is masked to the board's own edge, so the wall in the corners
+is transparent and whatever is behind the source in OBS shows through.
+
+- The edge is the board's physical rim, a circle of
+  `config.OVERLAY_BOARD_EDGE_MM` (225.5: a standard board is 451 mm across)
+  about the board centre, projected through the calibration like every
+  other outline. The calibration is fitted on the rings out to the double
+  wire (170 mm), so the rim is an extrapolation of it.
+- The geometry carries it as `edge` (an SVG path in picture pixels, which
+  may run past the picture where the board is cut off by the frame) and
+  `feather` (the width of the soft edge in picture pixels, from
+  `config.OVERLAY_EDGE_FEATHER_MM`, 2.0). Both are `null` without a
+  calibration.
+- The board page masks the picture to `edge` with a soft edge `feather`
+  wide. Outside it the page is fully transparent. Where the frame cuts the
+  board off, the picture simply ends at the frame, as now.
+- `mask=off` on the page URL shows the whole rectangle again. With no
+  calibration there is nothing to mask to and the whole picture shows.
+- The lights, points and totals are not masked.
+
+This is done in the page rather than in OBS because the page already knows
+where the board is: an OBS image mask would have to be drawn and lined up
+by hand and redone after every recalibration.
+
+Designer's calls: the rim radius and the feather width (both in
+`config.py`, since the extrapolation may be a few millimetres out and the
+owner may want the cut tighter or looser), and leaving the lights unmasked.
+
 ## The look
 
 Subject: a bristle board under a webcam, in a dim room, on a stream. The
