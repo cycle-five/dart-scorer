@@ -167,7 +167,8 @@ lens term) into cropped-frame pixels:
 
 82 cells: four rings times twenty numbers, plus the two bull cells. Arcs are
 stepped finely enough to look round at twice the picture size. Without a
-calibration, `cells` is empty and the page shows the picture alone.
+calibration, `cells` is empty and no bed lights; the landing ring, the
+points and the totals, which need no outlines, still show.
 
 ### 4. Web server routes (`webapp.py`)
 
@@ -402,6 +403,34 @@ Unreviewed by the owner; each is a proposal they can overturn.
   page). If OBS refuses, the fallback is the plain URL plus OBS's "Refresh
   browser when scene becomes active".
 - Anything live: the scorer has never been run by the designer.
+
+## After the build (2026-11-30)
+
+Built as 0.6.0 on branch `stream-overlay`; 397 tests.
+
+Checked in headless Chromium against the preview server with a real board
+picture (not in OBS): the page shows the picture about 0.15 s after it
+opens; it clears when the server goes away and is back about 0.4 s after
+the server restarts; a shell file opened with no server stays empty and
+loads the page about 0.3 s after the server appears.
+
+Known gaps, left for a follow-up:
+
+- **"last round" and the average after a late correction.** `last_total`
+  is taken from the hub's own snapshot when the darts are pulled, so a
+  correction made on the History page after the pull does not change it
+  until the next round is pulled, and the average is only re-fetched when
+  the round's darts change. This falls short of "what the stream shows
+  always follows the record" for those two figures. It needs the recorder
+  to remember the previous round so the hub can re-read it.
+- **Wake-ups.** The picture and the state share one condition variable, so
+  the events threads wake on every frame while someone is watching, only to
+  go back to sleep. Harmless but wasteful; two conditions over one lock
+  would fix it.
+- **Six connections.** Chromium allows six connections to one host; a board
+  source holds two and a scoreboard one. Whether OBS browser sources share
+  that allowance is not confirmed. The README says to add each page once
+  and reuse it.
 
 ## Left to the builder
 
