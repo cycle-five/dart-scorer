@@ -1,0 +1,89 @@
+"""Tests for the stream-overlay preview script."""
+
+import importlib.util
+import json
+import os
+import time
+import urllib.request
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+
+from dartscorer import config  # noqa: E402
+from dartscorer.live import LiveHub  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location(
+    "preview_overlay", Path(__file__).parent / "scripts" / "preview_overlay.py")
+mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(mod)
+
+
+def test_scenes_are_the_planned_set():
+    assert set(mod.SCENES) == {"empty", "one", "three", "ton", "high", "max", "spread", "miss", "short"}
+    assert mod.SCENES["short"] == {"darts": ["s19", "t19"], "end": "pulled"}
+
+
+def test_draw_board_matches_its_mapping():
+    frame, mapping = mod.draw_board(632, 557)
+    assert frame.shape == (557, 632, 3)
+    cx, cy = mapping.to_image(config.CANONICAL_CENTER)
+    assert abs(cx - 316) < 2 and abs(cy - 278.5) < 2
+    assert frame[int(cy), int(cx)].tolist() != frame[5, 5].tolist()   # bull is not the surround
+
+
+def test_serves_pages_state_and_geometry(tmp_path):
+    frame, mapping = mod.draw_board()
+    httpd, hub = mod.start(frame, mapping, 0, tmp_path)
+    try:
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        assert httpd.db_path == tmp_path / "preview.db" and httpd.db_path != config.RECORD_DB_PATH
+        assert urllib.request.urlopen(base + "/overlay").status == 200
+        mod.apply_scene(hub, "three", mapping)
+        state = json.loads(hub.wait_state(0, 0)[1])
+        assert [d["label"] for d in state["round"]["darts"]] == ["T20", "20", "5"]
+        assert state["round"]["total"] == 85 and state["session_id"] is not None
+        deadline = time.monotonic() + 3                      # geometry needs the first fed frame
+        while hub.geometry() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert len(hub.geometry()["cells"]) == 82
+        stats = json.load(urllib.request.urlopen(f"{base}/api/stats?scope=session:{state['session_id']}"))
+        assert stats["scoring"]["three_dart_average"] is not None
+    finally:
+        hub.close(); httpd.shutdown(); httpd.server_close()
+
+
+def test_short_scene_is_pulled(tmp_path):
+    frame, mapping = mod.draw_board()
+    hub = LiveHub(mapping, out=lambda *_: None)
+    mod.apply_scene(hub, "short", mapping)
+    s = json.loads(hub.wait_state(0, 0)[1])
+    assert s["round"]["darts"] == [] and s["ended"]["how"] == "pulled" and s["ended"]["darts"] == 2
+
+
+def test_scenes_do_not_bleed(tmp_path):
+    frame, mapping = mod.draw_board()
+    hub = LiveHub(mapping, out=lambda *_: None)
+    mod.apply_scene(hub, "max", mapping); mod.apply_scene(hub, "one", mapping)
+    assert json.loads(hub.wait_state(0, 0)[1])["round"]["total"] == 60
+
+
+def test_custom_segments(tmp_path):
+    frame, mapping = mod.draw_board()
+    hub = LiveHub(mapping, out=lambda *_: None)
+    mod.apply_scene(hub, "custom", mapping, segments=["d3", "s16"])
+    assert [d["label"] for d in json.loads(hub.wait_state(0, 0)[1])["round"]["darts"]] == ["D3", "16"]
+
+
+def test_shot_plan():
+    plan = mod.shot_plan()
+    stems = [p[0] for p in plan]
+    assert len(stems) == len(set(stems)) and all(p[1] in mod.SCENES for p in plan)
+    assert ("board-three-0900", "three", "/overlay?still=900", None) in plan
+    assert ("score-max-0300", "max", "/overlay/score?still=300", (1200, 360)) in plan
+
+
+def test_frame_and_calibration_go_together():
+    with pytest.raises(SystemExit):
+        mod.main(["--frame", "x.jpg"])
