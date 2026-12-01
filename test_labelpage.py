@@ -109,7 +109,10 @@ def test_enter_action():
     assert ea(_fr(expected=2), [[1, 1]]) == "confirm"
     assert ea(_fr(expected=2), [[1, 1]], confirmed=True) == "save"
     assert ea(_fr(expected=2), [[1, 1], [2, 2]]) == "save"
-    assert ea(_fr(expected=None), []) == "save"
+    assert ea(_fr(expected=None), []) == "confirm"
+    assert ea(_fr(expected=None), [], confirmed=True) == "save"
+    assert ea(_fr(expected=None), [[1, 1]]) == "save"
+    assert ea(_fr(expected=0), []) == "confirm"
     assert ea(_fr(expected=1), [[1, 1], [2, 2], [3, 3]]) == "save"
     done = _fr(_lab("labelled", [(1, 1)]), expected=1)
     assert ea(done, [[1, 1]]) == "next-frame"

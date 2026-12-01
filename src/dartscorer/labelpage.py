@@ -52,7 +52,8 @@ function needsSave(frame, tips) {
 
 function enterAction(frame, tips, isLast, confirmed) {
   if (needsSave(frame, tips)) {
-    return frame.expected !== null && tips.length < frame.expected && !confirmed ? "confirm" : "save";
+    const short = tips.length === 0 || (frame.expected !== null && tips.length < frame.expected);
+    return short && !confirmed ? "confirm" : "save";
   }
   return isLast ? "next-round" : "next-frame";
 }
@@ -145,7 +146,13 @@ function isDone(f) { return !!f.label && (f.label.state === "labelled" || f.labe
 function imgUrl(f) { return "/api/darts/" + f.dart_id + "/frame"; }
 
 // S.dirty means "touched since the frame opened"; unsaved() is the real question.
-function unsaved() { const f = frame(); return !!f && S.img !== "missing" && S.dirty && needsSave(f, S.tips); }
+function baseline(f) {
+  return f.label && f.label.state === "excluded" ? [] : startTips(frames(), S.fi).tips;
+}
+function unsaved() {
+  const f = frame();
+  return !!f && S.img !== "missing" && S.dirty && !sameTips(S.tips, baseline(f));
+}
 function positions() {
   const m = {};
   if (S.round) S.round.frames.concat(S.round.frameless).forEach(d => { m[d.dart_id] = d.position; });
@@ -306,8 +313,11 @@ function act() {
 
 function touched() { S.dirty = true; S.confirming = false; S.error = null; S.notice = null; }
 function addTip(p) { touched(); S.tips.push(p); S.kinds.push("new"); renderSide(); draw(); }
-function removeTip(i) { if (i < 0) return; touched(); S.tips.splice(i, 1); S.kinds.splice(i, 1); renderSide(); draw(); }
-function undoTip() { if (S.tips.length) removeTip(S.tips.length - 1); }
+function removeTip(i) { if (i < 0 || S.saving) return; touched(); S.tips.splice(i, 1); S.kinds.splice(i, 1); renderSide(); draw(); }
+function undoTip() {
+  const i = S.kinds.lastIndexOf("new");
+  if (i >= 0) removeTip(i);
+}
 
 function pointerPic(ev) {
   const img = $("pic");
@@ -494,7 +504,8 @@ function renderSide() {
     if (S.kinds.some(k => k === "carried")) side.appendChild(el("div", "note", "Carried from an earlier frame. Add the new dart's tip, then Enter."));
   }
   if (S.confirming && f) {
-    side.appendChild(el("div", "confirm", "Only " + S.tips.length + " of " + plural(f.expected, "tip") + ". Enter saves anyway, Esc keeps clicking."));
+    const why = S.tips.length === 0 ? "No tips on this frame" : "Only " + S.tips.length + " of " + plural(f.expected, "tip");
+    side.appendChild(el("div", "confirm", why + ". Enter saves it anyway, Esc keeps clicking."));
   }
   if (S.saving) side.appendChild(el("div", "note", "saving…"));
 
@@ -525,7 +536,7 @@ function renderSide() {
   const fl = $("frameless");
   fl.replaceChildren();
   if (S.round) S.round.frameless.forEach(d => {
-    fl.appendChild(el("div", "note", "dart " + d.dart_id + " · " + d.name + " · "
+    fl.appendChild(el("div", "note", "dart " + d.position + " · " + d.name + " · "
       + (d.status === "added" ? "added by hand, " : "") + "no frame of its own: click it in the later frames"));
   });
 }
@@ -585,6 +596,9 @@ document.addEventListener("keydown", ev => {
   if (k === "h") { go(); location.href = "/"; return; }
   if (k === "s") { go(); location.href = "/#stats"; return; }
   if (!S.round) return;
+  // Holding a key must never label a queue: these act once per press, and not while the picture or a save is pending.
+  if (ev.repeat && (k === "Enter" || k === " " || k === "x" || k === "u")) { go(); return; }
+  if ((k === "Enter" || k === " " || k === "x" || k === "u") && (S.saving || S.img === "loading")) { go(); return; }
   switch (k) {
     case "Enter": case " ": go(); act(); return;
     case "Escape": if (S.confirming) { go(); S.confirming = false; renderSide(); } return;
@@ -600,6 +614,10 @@ document.addEventListener("keydown", ev => {
     case "p": go(); moveRound(-1); return;
     case "o": go(); location.href = "/?session=" + S.round.session_id + "&round=" + S.round.number; return;
   }
+});
+
+window.addEventListener("beforeunload", ev => {
+  if (unsaved() || drafts.size) { ev.preventDefault(); ev.returnValue = ""; }
 });
 
 wire();
