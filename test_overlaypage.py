@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from dartscorer.boardfx import tier_for
-from dartscorer.overlaypage import BOARD_PAGE, BOARD_SCRIPT, COMMON_JS
+from dartscorer.overlaypage import BOARD_PAGE, BOARD_SCRIPT, COMMON_JS, SCORE_PAGE, SCORE_SCRIPT
 
 NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="node not installed")
@@ -231,3 +231,62 @@ def test_connect_build_change_across_a_reconnect_reloads():
 def test_connect_ignores_a_second_error_on_a_dead_source():
     r = _connect('log.sources[0].onerror(); log.sources[0].onerror();')
     assert r["downs"] == 1 and r["timers"] == [1000]
+
+
+def test_score_page_names_its_sources():
+    for text in ("/api/overlay/events", "/api/stats?scope=session:", "average", "last round", "Fira Sans"):
+        assert text in SCORE_PAGE
+    assert SCORE_SCRIPT in SCORE_PAGE and SCORE_SCRIPT.startswith(COMMON_JS)
+    assert "<title>scoreboard</title>" in SCORE_PAGE
+
+
+def test_score_page_asks_nothing_of_the_network():
+    stripped = SCORE_PAGE.replace("http://www.w3.org/2000/svg", "")
+    assert "http://" not in stripped and "https://" not in stripped and "@import" not in stripped
+    assert "color-scheme" not in SCORE_PAGE and "setInterval" not in SCORE_SCRIPT
+
+
+def test_both_pages_share_one_palette():
+    from dartscorer.overlaypage import SHARED_CSS
+    assert SHARED_CSS in BOARD_PAGE and SHARED_CSS in SCORE_PAGE
+    assert BOARD_PAGE.count("--sisal:") == 1 and SCORE_PAGE.count("--sisal:") == 1
+
+
+@needs_node
+def test_score_script_parses(tmp_path):
+    f = tmp_path / "score.js"
+    f.write_text(SCORE_SCRIPT)
+    assert subprocess.run([NODE, "--check", str(f)], capture_output=True).returncode == 0
+
+
+def _view(state, average):
+    script = (STUB + SCORE_SCRIPT + "\nconsole.log(JSON.stringify(scoreView("
+              + json.dumps(state) + ", " + json.dumps(average) + ")));")
+    return json.loads(_node(script))
+
+
+@needs_node
+def test_view_empty_round():
+    v = _view(_s([]), None)
+    assert v == {"slots": [None, None, None], "total": 0, "last": None, "average": "\u2013"}
+
+
+@needs_node
+def test_view_two_darts():
+    state = _s([T20, S5])
+    state["last_total"] = 100
+    v = _view(state, 52.25)
+    assert v["slots"] == [{"label": "T20", "points": 60}, {"label": "5", "points": 5}, None]
+    assert (v["total"], v["last"], v["average"]) == (65, 100, "52.3")
+
+
+@needs_node
+def test_view_ignores_a_fourth_dart():
+    v = _view(_s([T20, S20, S5, _d(4, "1", ["inner_single:1"], 1)]), 40)
+    assert len(v["slots"]) == 3 and v["slots"][2]["label"] == "5" and v["average"] == "40.0"
+
+
+@needs_node
+def test_view_miss():
+    v = _view(_s([_d(1, "MISS", [], 0, tip=None)]), None)
+    assert v["slots"][0] == {"label": "MISS", "points": 0}

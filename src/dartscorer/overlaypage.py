@@ -1,9 +1,9 @@
 """The stream overlay pages.
 
-``BOARD_PAGE`` is the picture-and-lights page; ``SCORE_PAGE`` is the scoreboard
-(a placeholder until its own task). Each is one inline HTML document: nothing is
-fetched from anywhere but the scorer. The pieces are named strings so that both
-pages share ``COMMON_JS``.
+``BOARD_PAGE`` is the picture-and-lights page; ``SCORE_PAGE`` is the scoreboard.
+Each is one inline HTML document: nothing is fetched from anywhere but the
+scorer. The pieces are named strings so that both pages share ``COMMON_JS`` and
+``SHARED_CSS``.
 """
 
 import json
@@ -77,15 +77,38 @@ function diffState(prev, next, opts) {
 function freezeAt(ms) {
   document.getAnimations().forEach(function (a) { a.pause(); a.currentTime = ms; });
 }
+
+function afterFirst(wait) {
+  // still mode only: let the first frame of the animations start, then freeze them;
+  // `wait` is an optional promise (the scoreboard's stats) to wait for first
+  if (STILL === null) return;
+  function go() {
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        freezeAt(STILL);
+        document.documentElement.dataset.frozen = "1";
+      });
+    });
+  }
+  if (wait) wait.then(go, go); else go();
+}
 """
 
-BOARD_CSS = r"""
+SHARED_CSS = r"""
 :root {
-  /* colour */
   --sisal: #ecd9a8;
+  --ink: #0a0a0a;
+  --plate: rgba(10, 10, 10, 0.86);
+  --red: #e8364f;
+  --green: #17a06a;
   --cold: #59d8ff;
   --hot: #ffb21f;
-  --ink: #0a0a0a;
+  --font: "Fira Sans Compressed", "Fira Sans Condensed", "Roboto Condensed", sans-serif;
+}
+"""
+
+BOARD_CSS = SHARED_CSS + r"""
+:root {
   /* timing */
   --t-ring: 600ms;
   --t-flash: 600ms;
@@ -106,7 +129,6 @@ BOARD_CSS = r"""
   --rim-width: 1.6px;
   --cold-deep: #12b4f0;
   --hot-deep: #ff9a00;
-  --font: "Fira Sans Compressed", "Fira Sans Condensed", "Roboto Condensed", sans-serif;
 }
 @property --n { syntax: "<integer>"; inherits: false; initial-value: 0; }
 html, body { margin: 0; background: transparent; overflow: hidden; }
@@ -372,16 +394,6 @@ function setUp(g) {
   }
 }
 
-function afterFirst() {
-  if (STILL === null) return;
-  requestAnimationFrame(function () {
-    requestAnimationFrame(function () {
-      freezeAt(STILL);
-      document.documentElement.dataset.frozen = "1";
-    });
-  });
-}
-
 if (STILL !== null && !NO_VIDEO) {
   // a still is photographed as soon as the page has loaded: asking for the picture now
   // makes the load wait for its first frame
@@ -449,15 +461,272 @@ BOARD_HTML = """<!doctype html>
 
 BOARD_PAGE = BOARD_HTML.replace("@@CSS@@", BOARD_CSS).replace("@@SCRIPT@@", BOARD_SCRIPT)
 
-SCORE_PAGE = """<!doctype html>
+SCORE_CSS = SHARED_CSS + r"""
+@property --n { syntax: "<integer>"; inherits: false; initial-value: 0; }
+html, body { margin: 0; background: transparent; overflow: hidden; }
+body { font-family: var(--font); color: var(--sisal); font-variant-numeric: tabular-nums; }
+#plate { position: relative; width: 100vw; height: 29vw; box-sizing: border-box; overflow: hidden;
+  background: var(--plate); border-radius: 0.9vw;
+  display: grid; grid-template-columns: 62fr 38fr; grid-template-rows: 22.4vw 6.6vw; }
+#plate.down { visibility: hidden; }
+/* the double ring, laid along the top edge */
+.rim { position: absolute; left: 0; top: 0; width: 100%; height: 1.3vw; z-index: 2;
+  background: repeating-linear-gradient(90deg, var(--red) 0 5%, var(--green) 5% 10%); }
+.slots { display: grid; grid-template-columns: repeat(3, 1fr); padding-top: 1.3vw; min-width: 0; }
+.slot { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; border-right: 0.18vw solid rgba(236, 217, 168, 0.32); }
+.slot .lab { font-weight: 800; font-size: 8vw; line-height: 0.9; letter-spacing: -0.01em; }
+.slot .pts { font-weight: 600; font-size: 3.8vw; line-height: 1; margin-top: 1vw; opacity: 0.6; }
+.slot.empty .lab { font-size: 5vw; opacity: 0.22; font-weight: 400; }
+.slot.empty .pts { visibility: hidden; }
+.slot.miss .lab { font-size: 5.2vw; font-weight: 600; opacity: 0.55; }
+.slot::after { content: ""; position: absolute; left: 26%; right: 26%; bottom: 2.2vw; height: 0.45vw; opacity: 0; }
+.slot.cold::after { background: var(--cold); opacity: 0.9; }
+.slot.hot::after { background: var(--hot); opacity: 0.95; }
+.slot::before { content: ""; position: absolute; inset: 0; opacity: 0; pointer-events: none; }
+.slot.flash-cold::before { background: linear-gradient(90deg, transparent 0, var(--cold) 55%, transparent 100%);
+  animation: wipe 750ms ease-out; }
+.slot.flash-hot::before { background: linear-gradient(90deg, transparent 0, var(--hot) 55%, transparent 100%);
+  animation: wipe 750ms ease-out; }
+@keyframes wipe {
+  0% { opacity: 0.85; transform: translateX(-100%); }
+  55% { opacity: 0.5; transform: translateX(0); }
+  100% { opacity: 0; transform: translateX(60%); }
+}
+.tot { position: relative; display: flex; align-items: center; justify-content: center; padding-top: 1.3vw;
+  border-left: 0.35vw solid var(--sisal); overflow: hidden; }
+#total { counter-reset: n var(--n); font-weight: 800; font-size: 24vw; line-height: 1; color: var(--sisal);
+  transition: opacity 400ms ease-out; }
+#total::after { content: counter(n); }
+#total[data-zero="1"] { opacity: 0.2; }
+#total[data-tier="ton"], #total[data-tier="high"] { color: #ffe9a6; }
+#total[data-tier="max"] { color: var(--hot); }
+.foot { grid-column: 1 / 3; display: grid; grid-template-columns: 62fr 38fr; align-items: center;
+  border-top: 0.18vw solid rgba(236, 217, 168, 0.32); }
+.foot > div { padding: 0 2.6vw; white-space: nowrap; }
+.foot > div + div { text-align: center; }
+.foot .k { font-weight: 400; font-size: 3.2vw; opacity: 0.62; }
+.foot .v { font-weight: 800; font-size: 4.6vw; margin-left: 0.8vw; }
+"""
+
+SCORE_JS = r"""
+function scoreView(state, average) {
+  const darts = state.round.darts;
+  const slots = [];
+  for (let i = 0; i < 3; i++) {
+    slots.push(i < darts.length ? {label: darts[i].label, points: darts[i].score} : null);
+  }
+  const ok = typeof average === "number" && isFinite(average);
+  return {
+    slots: slots,
+    total: state.round.total,
+    last: state.last_total === undefined ? null : state.last_total,
+    average: ok ? average.toFixed(1) : "–",
+  };
+}
+
+function startScore() {
+  const plate = document.getElementById("plate");
+  const slotEls = [0, 1, 2].map(function (i) { return document.getElementById("s" + i); });
+  const totalEl = document.getElementById("total");
+  const avgEl = document.getElementById("avg");
+  const lastEl = document.getElementById("last");
+
+  let prev = null;
+  let session = 0;
+  let chain = Promise.resolve();
+  let broken = false;
+  let average = null;       // the last number fetched, or null
+  let statsSig = null;      // what the last fetch was asked about
+  let statsToken = 0;       // a fetch is stale when a newer one was asked for
+  let lastFetch = 0;
+  let timer = null;
+  let shown = 0;            // the total the count-up is heading for
+  let countAnim = null;
+  let latest = null;        // the newest state, for the footer
+
+  function word(label) {
+    return /^[A-Z]{3,}$/.test(label) ? label.toLowerCase() : label;
+  }
+
+  function paintFooter() {
+    if (!latest) return;
+    const v = scoreView(latest, average);
+    avgEl.textContent = v.average;
+    lastEl.textContent = v.last === null ? "–" : String(v.last);
+  }
+
+  function fetchStats(sid, token) {
+    return fetch("/api/stats?scope=session:" + sid).then(function (r) {
+      if (!r.ok) throw new Error("stats " + r.status);
+      return r.json();
+    }).then(function (j) {
+      return j && j.scoring ? j.scoring.three_dart_average : null;
+    }).catch(function () {
+      return null;
+    }).then(function (avg) {
+      if (token !== statsToken) return;
+      average = typeof avg === "number" ? avg : null;
+      paintFooter();
+    });
+  }
+
+  // Asks for the session's average after the darts or the session changed.
+  // Live: at most one fetch per 300 ms. A still: now, and the caller waits for it.
+  function wantStats(state, now) {
+    const sid = state.session_id;
+    const sig = sid + ":" + state.round.darts.map(function (d) {
+      return d.id + "/" + d.label + "/" + d.score;
+    }).join(",");
+    if (sig === statsSig) return null;
+    statsSig = sig;
+    statsToken += 1;
+    const token = statsToken;
+    clearTimeout(timer);
+    if (sid === null || sid === undefined) { average = null; return null; }
+    if (now) return fetchStats(sid, token);
+    const wait = Math.max(0, 300 - (Date.now() - lastFetch));
+    timer = setTimeout(function () {
+      lastFetch = Date.now();
+      fetchStats(sid, token);
+    }, wait);
+    return null;
+  }
+
+  function restart(el, cls) {
+    el.classList.remove("flash-cold", "flash-hot");
+    void el.getBoundingClientRect();
+    el.classList.add(cls);
+  }
+
+  function countTo(value, ms) {
+    let from = shown;
+    try {
+      const cur = parseFloat(getComputedStyle(totalEl).getPropertyValue("--n"));
+      if (countAnim && isFinite(cur)) from = cur;
+    } catch (e) { /* use the target of the last count */ }
+    if (countAnim) countAnim.cancel();
+    totalEl.style.setProperty("--n", String(value));
+    countAnim = totalEl.animate([{"--n": from}, {"--n": value}],
+      {duration: ms, easing: "cubic-bezier(0.2, 0.7, 0.3, 1)"});
+    shown = value;
+  }
+
+  function apply(state, first) {
+    const actions = diffState(prev, state, {first: first, still: STILL !== null});
+    prev = state;
+    latest = state;
+    const v = scoreView(state, average);
+    const darts = state.round.darts;
+    v.slots.forEach(function (s, i) {
+      const el = slotEls[i];
+      const d = s ? darts[i] : null;
+      const key = s ? s.label + "|" + s.points + "|" + d.ring + "|" + d.miss : "";
+      if (el.dataset.key !== key) {
+        el.dataset.key = key;
+        el.classList.remove("flash-cold", "flash-hot", "hot", "cold", "miss", "empty");
+        if (!s) {
+          el.classList.add("empty");
+          el.children[0].textContent = "–";
+          el.children[1].textContent = "";
+        } else {
+          el.children[0].textContent = word(s.label);
+          el.children[1].textContent = String(s.points);
+          if (d.miss) el.classList.add("miss");
+          else el.classList.add(d.ring === "single" ? "cold" : "hot");
+        }
+      }
+    });
+    actions.forEach(function (a) {
+      if (a.kind !== "land" && a.kind !== "move") return;
+      const i = darts.findIndex(function (d) { return d.id === a.dart.id; });
+      if (i < 0 || i > 2 || a.dart.miss) return;
+      restart(slotEls[i], a.dart.ring === "single" ? "flash-cold" : "flash-hot");
+    });
+    totalEl.dataset.zero = v.total === 0 ? "1" : "0";
+    totalEl.dataset.tier = state.round.tier;
+    if (v.total !== shown) {
+      if (first && STILL === null) { shown = v.total; totalEl.style.setProperty("--n", String(v.total)); }
+      else countTo(v.total, v.total === 0 ? 450 : 700);
+    } else if (first && !countAnim) {
+      totalEl.style.setProperty("--n", String(v.total));
+    }
+    paintFooter();
+    plate.classList.remove("down");
+  }
+
+  function clearAll() {
+    prev = null;
+    latest = null;
+    average = null;
+    statsSig = null;
+    statsToken += 1;
+    clearTimeout(timer);
+    shown = 0;
+    if (countAnim) { countAnim.cancel(); countAnim = null; }
+    totalEl.style.setProperty("--n", "0");
+    slotEls.forEach(function (el) {
+      delete el.dataset.key;
+      el.classList.remove("flash-cold", "flash-hot");
+    });
+    avgEl.textContent = "–";
+    lastEl.textContent = "–";
+  }
+
+  function failed(where, e) {
+    console.error("overlay: " + where + " failed: " + (e && e.message ? e.message : e));
+    broken = true;
+    try { clearAll(); } catch (e2) { /* nothing more to do */ }
+  }
+
+  connect(function (state, first) {
+    if (first) { session += 1; clearAll(); broken = false; }
+    const mine = session;
+    chain = chain.then(function () {
+      if (mine !== session) return;
+      let asFirst = first;
+      if (broken) { clearAll(); broken = false; asFirst = true; }
+      const wait = wantStats(state, STILL !== null);
+      apply(state, asFirst);
+      if (first) afterFirst(wait);
+    }).catch(function (e) { failed("state", e); });
+  }, function () {
+    session += 1;
+    clearAll();
+    plate.classList.add("down");
+  });
+}
+
+if (document.body) startScore();
+"""
+
+SCORE_SCRIPT = COMMON_JS + SCORE_JS
+
+SCORE_HTML = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dartboard scoreboard</title>
+<title>scoreboard</title>
+<style>@@CSS@@</style>
 </head>
 <body>
-<p>scoreboard</p>
+<div id="plate" class="down">
+<div class="rim"></div>
+<div class="slots">
+<div class="slot empty" id="s0"><span class="lab">&ndash;</span><span class="pts"></span></div>
+<div class="slot empty" id="s1"><span class="lab">&ndash;</span><span class="pts"></span></div>
+<div class="slot empty" id="s2"><span class="lab">&ndash;</span><span class="pts"></span></div>
+</div>
+<div class="tot"><span id="total" data-zero="1"></span></div>
+<div class="foot">
+<div><span class="k">average</span><span class="v" id="avg">&ndash;</span></div>
+<div><span class="k">last round</span><span class="v" id="last">&ndash;</span></div>
+</div>
+</div>
+<script>@@SCRIPT@@</script>
 </body>
 </html>
 """
+
+SCORE_PAGE = SCORE_HTML.replace("@@CSS@@", SCORE_CSS).replace("@@SCRIPT@@", SCORE_SCRIPT)
