@@ -49,8 +49,9 @@ through to completion.
 ## Anti-goals
 
 - A model guess must never be stored as a click. There is no "accept the
-  model's tip" action, and the model's tip is not sent to the page for a frame
-  until that frame has a saved label.
+  model's tip" action, and the model's tip for a dart is sent to the page only
+  inside the check of a saved frame that shows that dart, which means a person
+  has already clicked it there.
 - Nothing here may write to the dart record or change its schema.
 - A labelling failure must never reach the camera loop.
 
@@ -198,7 +199,10 @@ zoom lens and the round's frame list beside it.
   now. Nothing is saved until the owner saves.
 - **Saving.** Enter or Space saves the frame if it is unlabelled or changed,
   then moves to the next frame. After the last frame of a round it stays, so
-  the check is readable; Enter again goes to the next round.
+  the check is readable; Enter again goes to the next round. A frame with no
+  tips, or with fewer than the record expects, asks once and saves on a
+  second Enter. A held key does not repeat a save, a skip or a clear, and
+  nothing is saved while the picture is still loading.
 - **After saving.** The model's tips are drawn in amber with a line to the
   paired click, and the frame's row reads the result: distance, and a warning
   when the click lands in a different bed than the record says, when a dart
@@ -274,3 +278,38 @@ elsewhere).
 - The lens and marker drawing, exact sizes and wording.
 - How the page keeps its place in the queue across a filter change.
 - The names of private helpers.
+
+## After the build (2026-12-01)
+
+Checked by running it:
+
+- A label saved through the route comes out of the dataset builder, `tips.json`
+  and the evaluation's counting with every tip and segment intact.
+- The record's schema version and rows are identical before and after saves.
+- The page was driven in headless Chromium on a throwaway record made from
+  copies of real frames: clicking, the lens, carry forward, saving, the check,
+  a failed save, moving on while a save is in flight, two quick filter
+  changes, a held Enter.
+- The final review found that a held Enter labelled every frame left in the
+  queue, most of them empty. The page now ignores a repeating key for save,
+  skip and clear, and asks before saving a frame with no tips.
+
+Known gaps, left as they are:
+
+- A stored tip's `segment` is fixed when the frame is saved. A correction made
+  in History afterwards is not reflected until the frame is saved again. Only
+  the evaluation's label-accuracy lines read it.
+- A check on a later frame of a round carries the model's tips for the earlier
+  darts even when their own frames are unlabelled. Those darts were clicked in
+  the later frame first, and the page draws a check only on its own frame.
+- Reading the label file costs about 0.2 s per request at 30,000 labelled
+  frames, in the scorer's process. A cache keyed on the file's size and
+  modification time would remove it.
+- The evaluation's counting with unknown segments has no test of its own; it
+  sits inside `main()`, which needs a model.
+- The evaluation judges play frames from every session against the current
+  calibration; `--from` keeps it to sessions since the last one.
+- A frame the scorer never saved cannot be labelled, so a missed last dart of
+  a round stays out of the training data.
+- "Unsure" does not look at the detector's own confidence.
+- Nobody has used the page on the real record yet.
