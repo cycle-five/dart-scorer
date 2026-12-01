@@ -165,3 +165,69 @@ def test_diff_reset_shows_no_total():
 def test_diff_dart_without_tip_still_lands():
     a = _diff(_s([]), _s([_d(9, "20", ["inner_single:20"], 20, tip=None)]))
     assert _kinds(a) == ["land"] and a[0]["dart"]["tip"] is None
+
+
+@needs_node
+def test_diff_cells_only_change_moves():
+    moved = _d(1, "T20", ["outer_single:20"], 60)
+    assert _kinds(_diff(_s([_d(1, "T20", ["inner_single:20"], 60)]), _s([moved]))) == ["move"]
+
+
+CONNECT_HARNESS = r"""
+globalThis.location = {search: "", reload: function () { log.reloads += 1; }};
+globalThis.document = {};
+const log = {reloads: 0, states: [], downs: 0, timers: [], sources: []};
+globalThis.EventSource = function (url) {
+  this.url = url; this.closed = false; this.handlers = {}; this.onerror = null;
+  log.sources.push(this);
+};
+EventSource.prototype.addEventListener = function (n, f) { this.handlers[n] = f; };
+EventSource.prototype.close = function () { this.closed = true; };
+EventSource.prototype.fire = function (build) {
+  this.handlers.state({data: JSON.stringify({build: build})});
+};
+globalThis.setTimeout = function (f, ms) { log.timers.push({f: f, ms: ms}); };
+"""
+
+
+def _connect(steps: str) -> dict:
+    script = (CONNECT_HARNESS + COMMON_JS
+              + "\nconnect(function (s, first) { log.states.push([s.build, first]); },"
+              + " function () { log.downs += 1; });\n" + steps
+              + "\nconsole.log(JSON.stringify({reloads: log.reloads, states: log.states, downs: log.downs,"
+              + " timers: log.timers.map(function (t) { return t.ms; }),"
+              + " sources: log.sources.map(function (s) { return [s.url, s.closed]; })}));")
+    return json.loads(_node(script))
+
+
+@needs_node
+def test_connect_first_state_is_first_then_not():
+    r = _connect('log.sources[0].fire("a"); log.sources[0].fire("a");')
+    assert r["states"] == [["a", True], ["a", False]]
+
+
+@needs_node
+def test_connect_reloads_on_a_new_build():
+    r = _connect('log.sources[0].fire("a"); log.sources[0].fire("b");')
+    assert r["reloads"] == 1 and r["states"] == [["a", True]]
+
+
+@needs_node
+def test_connect_retries_after_an_error():
+    r = _connect('log.sources[0].onerror(); log.timers[0].f(); log.sources[1].fire("a");')
+    assert r["sources"] == [["/api/overlay/events", True], ["/api/overlay/events", False]]
+    assert r["downs"] == 1 and r["timers"] == [1000]
+    assert r["states"] == [["a", True]]
+
+
+@needs_node
+def test_connect_build_change_across_a_reconnect_reloads():
+    r = _connect('log.sources[0].fire("a"); log.sources[0].onerror(); log.timers[0].f();'
+                 ' log.sources[1].fire("b");')
+    assert r["reloads"] == 1 and r["states"] == [["a", True]]
+
+
+@needs_node
+def test_connect_ignores_a_second_error_on_a_dead_source():
+    r = _connect('log.sources[0].onerror(); log.sources[0].onerror();')
+    assert r["downs"] == 1 and r["timers"] == [1000]

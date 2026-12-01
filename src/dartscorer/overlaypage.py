@@ -305,6 +305,7 @@ function showTotal(a) {
   const num = document.createElement("span");
   num.className = "num";
   box.appendChild(num);
+  totals.replaceChildren();
   box.addEventListener("animationend", function (ev) {
     if (ev.target === box) box.remove();
   });
@@ -387,21 +388,32 @@ if (STILL !== null && !NO_VIDEO) {
   pic.src = "/overlay/stream.mjpg?c=" + Date.now();
 }
 
+let broken = false;
+
+function failed(where, e) {
+  console.error("overlay: " + where + " failed: " + (e && e.message ? e.message : e));
+  broken = true;
+  try { clearAll(); } catch (e2) { /* nothing more to do */ }
+}
+
 connect(function (state, first) {
   if (first) {
     session += 1;
     const mine = session;
     clearAll();
+    broken = false;
     chain = loadGeometry(mine).then(function (g) {
       if (mine === session && g) setUp(g);
-    });
+    }).catch(function (e) { failed("set-up", e); });
   }
   const mine = session;
   chain = chain.then(function () {
     if (mine !== session || !geo) return;
-    apply(state, first);
+    let asFirst = first;
+    if (broken) { clearAll(); broken = false; asFirst = true; }
+    apply(state, asFirst);
     if (first) afterFirst();
-  });
+  }).catch(function (e) { failed("state", e); });
 }, function () {
   session += 1;
   clearAll();
