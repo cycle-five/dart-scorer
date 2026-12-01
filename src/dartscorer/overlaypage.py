@@ -6,6 +6,10 @@ fetched from anywhere but the scorer. The pieces are named strings so that both
 pages share ``COMMON_JS``.
 """
 
+import json
+
+from dartscorer import config
+
 COMMON_JS = r"""
 const PARAMS = new URLSearchParams(location.search);
 const STILL = PARAMS.has("still") ? Number(PARAMS.get("still")) : null;
@@ -94,12 +98,14 @@ BOARD_CSS = r"""
   --glow-1: 1; --glow-2: 1; --glow-3: 1;
   --boost-1: 0;   --boost-2: 0.55; --boost-3: 0.85;
   --core-1: 0;    --core-2: 0.25; --core-3: 0.7;
-  --bloom-1: 0.40; --bloom-2: 0.60; --bloom-3: 0.85;
+  --bloom-1: 0.75; --bloom-2: 0.9; --bloom-3: 1;
+  --bw-1: 20px; --bw-2: 40px; --bw-3: 64px;
+  --bb-1: 7px;  --bb-2: 13px; --bb-3: 20px;
   --rim-1: 0.70;  --rim-2: 0.85;  --rim-3: 1;
-  --cream: 0.4;   /* screen strength on cream beds, relative to black ones */
+  --cream: 0.3;   /* screen strength on cream beds, relative to black ones */
   --rim-width: 1.6px;
-  --bloom-width: 7px;
-  --bloom-blur: 4px;
+  --cold-deep: #12b4f0;
+  --hot-deep: #ff9a00;
   --font: "Fira Sans Compressed", "Fira Sans Condensed", "Roboto Condensed", sans-serif;
 }
 @property --n { syntax: "<integer>"; inherits: false; initial-value: 0; }
@@ -112,20 +118,20 @@ html, body { margin: 0; background: transparent; overflow: hidden; }
 #glow { mix-blend-mode: screen; }
 svg { overflow: hidden; pointer-events: none; }
 path { fill-rule: evenodd; }
-.cell.hot { --c: var(--hot); }
-.cell.cold { --c: var(--cold); }
+.cell.hot { --c: var(--hot); --c-deep: var(--hot-deep); }
+.cell.cold { --c: var(--cold); --c-deep: var(--cold-deep); }
 .cell.crm { --k: var(--cream); }
-.cell[data-level="1"] { --a-tint: var(--tint-1); --a-glow: var(--glow-1); --a-boost: var(--boost-1); --a-core: var(--core-1); --a-bloom: var(--bloom-1); --a-rim: var(--rim-1); }
-.cell[data-level="2"] { --a-tint: var(--tint-2); --a-glow: var(--glow-2); --a-boost: var(--boost-2); --a-core: var(--core-2); --a-bloom: var(--bloom-2); --a-rim: var(--rim-2); }
-.cell[data-level="3"] { --a-tint: var(--tint-3); --a-glow: var(--glow-3); --a-boost: var(--boost-3); --a-core: var(--core-3); --a-bloom: var(--bloom-3); --a-rim: var(--rim-3); }
-.tint { fill: var(--c); --o: var(--a-tint); opacity: var(--o); }
+.cell[data-level="1"] { --a-tint: var(--tint-1); --a-glow: var(--glow-1); --a-boost: var(--boost-1); --a-core: var(--core-1); --a-bloom: var(--bloom-1); --bw: var(--bw-1); --bb: var(--bb-1); --a-rim: var(--rim-1); }
+.cell[data-level="2"] { --a-tint: var(--tint-2); --a-glow: var(--glow-2); --a-boost: var(--boost-2); --a-core: var(--core-2); --a-bloom: var(--bloom-2); --bw: var(--bw-2); --bb: var(--bb-2); --a-rim: var(--rim-2); }
+.cell[data-level="3"] { --a-tint: var(--tint-3); --a-glow: var(--glow-3); --a-boost: var(--boost-3); --a-core: var(--core-3); --a-bloom: var(--bloom-3); --bw: var(--bw-3); --bb: var(--bb-3); --a-rim: var(--rim-3); }
+.tint { fill: var(--c-deep); --o: var(--a-tint); opacity: var(--o); }
 .glow { fill: url(#g-cold); --o: calc(var(--a-glow) * var(--k, 1)); opacity: var(--o); }
 .glow.hot { fill: url(#g-hot); }
 .boost { fill: url(#g-cold); --o: calc(var(--a-boost) * var(--k, 1)); opacity: var(--o); }
 .boost.hot { fill: url(#g-hot); }
 .core { fill: #fff; --o: calc(var(--a-core) * var(--k, 1)); opacity: var(--o); }
-.bloom { fill: none; stroke: var(--c); stroke-width: var(--bloom-width); stroke-linejoin: round;
-  filter: blur(var(--bloom-blur)); --o: var(--a-bloom); opacity: var(--o); }
+.bloom { fill: none; stroke: var(--c); stroke-width: var(--bw); stroke-linejoin: round;
+  filter: blur(var(--bb)); --o: var(--a-bloom); opacity: var(--o); }
 .rim { fill: none; stroke: color-mix(in srgb, var(--c) 35%, white); stroke-width: var(--rim-width);
   stroke-linejoin: round; --o: var(--a-rim); opacity: var(--o); }
 .flash { animation: flash var(--t-flash) ease-out; }
@@ -154,16 +160,19 @@ path { fill-rule: evenodd; }
   animation: total var(--t-total) ease-out forwards; }
 .total.small { --size-k: 0.62; }
 .total.low { --size: calc(15cqw * var(--size-k, 1)); }
-.total.good { --size: calc(18cqw * var(--size-k, 1)); --col: #f4e3b4; }
-.total.ton { --size: calc(21cqw * var(--size-k, 1)); --col: #ffd27a; }
-.total.high { --size: calc(24cqw * var(--size-k, 1)); --col: #ffb21f; }
-.total.max { --size: calc(25cqw * var(--size-k, 1)); --col: #ffb21f; }
-.total .num { display: inline-block; counter-reset: n var(--n); color: transparent;
-  -webkit-text-stroke: max(1.5px, 0.55cqw) var(--col);
-  filter: drop-shadow(0 0 0.8cqw color-mix(in srgb, var(--col) 70%, transparent))
-          drop-shadow(0 0 2.4cqw color-mix(in srgb, var(--col) 40%, transparent));
+.total.good { --size: calc(18cqw * var(--size-k, 1)); --col: #f7e9bd; }
+.total.ton { --size: calc(21cqw * var(--size-k, 1)); --col: #ffe9a6; }
+.total.high { --size: calc(24cqw * var(--size-k, 1)); --col: #ffd04a; }
+.total.max { --size: calc(25cqw * var(--size-k, 1)); --col: #ffc533; }
+.total { --sw: calc(max(2px, 0.8cqw) * var(--size-k, 1)); }
+.total .num { display: inline-block; position: relative; counter-reset: n var(--n); color: transparent;
+  -webkit-text-stroke: var(--sw) var(--col);
+  filter: drop-shadow(0 0 0.5cqw rgba(0, 0, 0, 0.8)) drop-shadow(0 0 1.4cqw rgba(0, 0, 0, 0.35))
+          drop-shadow(0 0 1.2cqw color-mix(in srgb, var(--col) 45%, transparent));
   animation: count var(--t-total) linear both; }
-.total.max .num { color: color-mix(in srgb, var(--col) 62%, transparent); }
+.total.max .num { color: color-mix(in srgb, var(--col) 78%, transparent); }
+.total .num::before { content: counter(n); position: absolute; left: 0; top: 0; z-index: -1; color: transparent;
+  -webkit-text-stroke: calc(var(--sw) * 2) var(--ink); }
 .total .num::after { content: counter(n); }
 @keyframes total {
   0% { opacity: 0; transform: scale(0.9); }
@@ -223,7 +232,7 @@ function levelOf(key) {
   return Math.min(3, n);
 }
 
-const ORDER = [20, 1, 18, 4, 13, 6, 10, 15, 2, 17, 3, 19, 7, 16, 8, 11, 14, 9, 12, 5];
+const ORDER = @@ORDER@@;
 
 function isCream(key) {
   // singles alternate black and cream round the board; 20 is black
@@ -403,7 +412,7 @@ connect(function (state, first) {
 });
 """
 
-BOARD_SCRIPT = COMMON_JS + BOARD_JS
+BOARD_SCRIPT = COMMON_JS + BOARD_JS.replace("@@ORDER@@", json.dumps(list(config.SECTOR_ORDER)))
 
 BOARD_HTML = """<!doctype html>
 <html lang="en">
