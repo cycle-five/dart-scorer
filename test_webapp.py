@@ -1,9 +1,12 @@
 """Tests for the local web server over the dart record."""
 
+import http.client
 import json
 import os
+import socket
 import sqlite3
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -13,6 +16,8 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
+from dartscorer import config  # noqa: E402
+from dartscorer.live import LiveHub  # noqa: E402
 from dartscorer.record import Record  # noqa: E402
 from dartscorer.webapp import make_server, start_in_thread  # noqa: E402
 
@@ -339,3 +344,169 @@ def test_page_has_stats_view_and_stays_self_contained(server):
         assert needed in page, needed
     for banned in ('src="http', 'href="http', "//cdn", "@import", "innerHTML"):
         assert banned not in page, banned
+
+
+# -- stream overlay routes ---------------------------------------------------
+
+
+@pytest.fixture
+def live_server(tmp_path):
+    hub = LiveHub(out=lambda *_: None, build="t")
+    httpd = make_server(0, tmp_path / "r.db", tmp_path / "frames", live=hub)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    served = Served(f"http://127.0.0.1:{httpd.server_address[1]}", httpd, None, None)
+    served.hub = hub
+    try:
+        yield served
+    finally:
+        hub.close()
+        httpd.shutdown()
+        httpd.server_close()
+        t.join()
+
+
+def _open(base, path, host=None):
+    """GET over a raw connection; the caller reads the stream from response.fp."""
+    port = int(base.rsplit(":", 1)[1])
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.putrequest("GET", path, skip_host=True)
+    conn.putheader("Host", host or f"127.0.0.1:{port}")
+    conn.endheaders()
+    return conn, conn.getresponse()
+
+
+def _read_until(fp, wanted, deadline_s=5.0):
+    """Read lines until one starts with `wanted`; returns it. Bounded by a deadline."""
+    end = time.monotonic() + deadline_s
+    while time.monotonic() < end:
+        line = fp.readline()
+        if line == b"":
+            raise AssertionError(f"stream ended before {wanted!r}")
+        if line.startswith(wanted):
+            return line
+    raise AssertionError(f"no {wanted!r} within {deadline_s}s")
+
+
+def test_overlay_pages_served_without_a_hub(server):
+    for path, word in (("/overlay", "board"), ("/overlay/score", "scoreboard")):
+        status, headers, body = _do(urllib.request.Request(server.base + path))
+        assert status == 200 and headers["Content-Type"] == "text/html; charset=utf-8"
+        assert word in body.decode()
+
+
+def test_ping_gif(server):
+    status, headers, body = _do(urllib.request.Request(server.base + "/overlay/ping.gif"))
+    assert status == 200 and headers["Content-Type"] == "image/gif"
+    assert body.startswith(b"GIF89a") and headers["Cache-Control"] == "no-store"
+
+
+def test_overlay_api_is_503_without_a_hub(server):
+    for path in ("/api/overlay/events", "/api/overlay/geometry", "/overlay/stream.mjpg"):
+        assert get(server.base + path) == (503, {"error": "overlay not running"})
+
+
+def test_geometry_waits_for_a_picture(live_server):
+    assert get(live_server.base + "/api/overlay/geometry") == (503, {"error": "no picture yet"})
+    live_server.hub.frame(np.zeros((40, 60, 3), np.uint8))
+    status, g = get(live_server.base + "/api/overlay/geometry")
+    assert status == 200 and (g["width"], g["height"]) == (60, 40)
+
+
+def test_events_send_the_state_then_changes(live_server):
+    conn, resp = _open(live_server.base, "/api/overlay/events")
+    try:
+        assert resp.status == 200
+        assert resp.getheader("Content-Type") == "text/event-stream; charset=utf-8"
+        assert resp.getheader("Cache-Control") == "no-store"
+        assert resp.fp.readline() == b"retry: 1000\n"
+        _read_until(resp.fp, b"event: state")
+        first = json.loads(resp.fp.readline()[len(b"data: "):])
+        assert first["seq"] == 1 and first["build"] == "t"
+        live_server.hub.set_session(5)
+        _read_until(resp.fp, b"event: state")
+        second = json.loads(_read_until(resp.fp, b"data: ")[len(b"data: "):])
+        assert second["session_id"] == 5 and second["seq"] == 2
+    finally:
+        conn.close()
+
+
+def test_events_heartbeat(live_server, monkeypatch):
+    monkeypatch.setattr(config, "OVERLAY_HEARTBEAT_SECONDS", 0.05)
+    conn, resp = _open(live_server.base, "/api/overlay/events")
+    try:
+        _read_until(resp.fp, b"event: state")
+        assert _read_until(resp.fp, b": keep", deadline_s=2.0) == b": keep\n"
+    finally:
+        conn.close()
+
+
+def test_events_end_when_the_hub_closes(live_server):
+    conn, resp = _open(live_server.base, "/api/overlay/events")
+    try:
+        _read_until(resp.fp, b"event: state")
+        live_server.hub.close()
+        end = time.monotonic() + 2.0
+        while resp.fp.readline() != b"":
+            assert time.monotonic() < end, "stream did not end"
+    finally:
+        conn.close()
+
+
+def test_events_check_the_host(live_server):
+    status, data = _raw(live_server, "GET", "/api/overlay/events", {"Host": "evil.example"})
+    assert status == 403
+
+
+def _feed(hub, stop):
+    frame = np.zeros((40, 60, 3), np.uint8)
+    while not stop.is_set():
+        hub.frame(frame)
+        time.sleep(0.02)
+
+
+def test_stream_sends_jpeg_parts(live_server):
+    stop = threading.Event()
+    feeder = threading.Thread(target=_feed, args=(live_server.hub, stop), daemon=True)
+    feeder.start()
+    conn, resp = _open(live_server.base, "/overlay/stream.mjpg")
+    try:
+        assert resp.getheader("Content-Type") == "multipart/x-mixed-replace; boundary=frame"
+        assert resp.getheader("Cache-Control") == "no-store"
+        data = b""
+        end = time.monotonic() + 5.0
+        while (b"\xff\xd8" not in data or b"Content-Type: image/jpeg\r\n" not in data) \
+                and time.monotonic() < end:
+            chunk = resp.fp.read1(4096)
+            assert chunk, "stream ended early"
+            data += chunk
+        assert b"--frame\r\n" in data
+        assert b"Content-Type: image/jpeg\r\n" in data
+        assert b"\xff\xd8" in data
+    finally:
+        stop.set()
+        conn.close()
+        feeder.join()
+
+
+def test_stream_viewer_leaves(live_server):
+    hub = live_server.hub
+    stop = threading.Event()
+    feeder = threading.Thread(target=_feed, args=(hub, stop), daemon=True)
+    feeder.start()
+    conn, resp = _open(live_server.base, "/overlay/stream.mjpg")
+    try:
+        end = time.monotonic() + 5.0
+        while hub.viewers != 1:
+            assert time.monotonic() < end, "viewer never registered"
+            time.sleep(0.01)
+        resp.close()  # an HTTP/1.0 response owns the socket; conn.close() alone leaves it open
+        conn.close()
+        end = time.monotonic() + 3.0
+        while hub.viewers != 0:
+            assert time.monotonic() < end, "viewer did not leave"
+            time.sleep(0.02)
+    finally:
+        stop.set()
+        conn.close()
+        feeder.join()
