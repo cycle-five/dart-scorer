@@ -118,8 +118,8 @@ def test_enter_action():
 
 @needs_node
 def test_row_notes():
-    def rn(label):
-        return _call(f"rowNotes({json.dumps(label)})")
+    def rn(label, positions=None):
+        return _call(f"rowNotes({json.dumps(label)}, {json.dumps(positions)})")
 
     def dart(i, seg, err_mm, agrees=True, click=(5, 5), click_seg=None):
         return {"dart_id": i, "name": seg, "segment": seg, "model": [4, 4],
@@ -130,14 +130,25 @@ def test_row_notes():
         return {"state": "labelled", "tips": [], "check": {
             "calibrated": calibrated, "tips": tips, "expected": expected, "darts": darts, "extra": []}}
 
-    assert rn(lab([dart(1, "S8", 0.8), dart(2, "S5", 2.1)])) == [{"kind": "ok", "text": "2 tips · worst 2.1 mm"}]
-    px = rn(lab([dart(1, "S8", None, agrees=None)], calibrated=False, tips=1, expected=1))
+    pos = {"11": 1, "12": 2}
+    assert rn(lab([dart(11, "S8", 0.8), dart(12, "S5", 2.1)]), pos) == [{"kind": "ok", "text": "2 tips · worst 2.1 mm"}]
+    px = rn(lab([dart(11, "S8", None, agrees=None)], calibrated=False, tips=1, expected=1))
     assert px[0]["kind"] == "ok" and px[0]["text"].endswith("worst 3.2 px") and len(px) == 1
-    bad = rn(lab([dart(1, "S20", 4.0, agrees=False, click_seg="S1"), dart(2, "S5", 2.0)]))
-    assert bad[1] == {"kind": "warn", "text": "click is in S1, the record says S20"}
-    none = rn(lab([dart(1, "S8", 1.0), dart(2, "S5", None, agrees=None, click=None)]))
+    bad = rn(lab([dart(11, "S20", 4.0, agrees=False, click_seg="S1"), dart(12, "S5", 2.0)]), pos)
+    assert bad[1] == {"kind": "warn", "text": "dart 1: click is in S1, the record says S20"}
+    none = rn(lab([dart(11, "S8", 1.0), dart(12, "S5", None, agrees=None, click=None)]), pos)
     assert {"kind": "warn", "text": "no click near dart 2 (S5)"} in none
-    count = rn(lab([dart(1, "S8", 1.0), dart(2, "S5", 1.0)], tips=3, expected=2))
+    count = rn(lab([dart(11, "S8", 1.0), dart(12, "S5", 1.0)], tips=3, expected=2), pos)
     assert {"kind": "warn", "text": "3 tips, the record expects 2"} in count
+    # a dart missing from the map (or with no position) falls back to the bed alone
+    assert rn(lab([dart(11, "S20", 4.0, agrees=False, click_seg="S1")]), {})[1]["text"] == "click is in S1, the record says S20"
+    assert rn(lab([dart(11, "S20", 4.0, agrees=False, click_seg="S1")]), {"11": None})[1]["text"] == "click is in S1, the record says S20"
+    assert rn(lab([dart(11, "S5", None, agrees=None, click=None)]), {})[1]["text"] == "no click near the S5 dart"
     assert rn({"state": "excluded", "tips": [], "check": None}) == [{"kind": "ok", "text": "skipped"}]
     assert rn(None) == []
+
+
+@needs_node
+def test_flag_words():
+    assert _call('[flagWords("?"), flagWords("~"), flagWords("!geo")]') == [
+        "very unsure", "unsure", "geometry disagreed"]

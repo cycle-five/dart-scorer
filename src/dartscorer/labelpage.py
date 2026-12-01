@@ -59,7 +59,11 @@ function enterAction(frame, tips, isLast, confirmed) {
 
 function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
 
-function rowNotes(label) {
+function flagWords(flag) {
+  return {"?": "very unsure", "~": "unsure", "!geo": "geometry disagreed"}[flag] || flag;
+}
+
+function rowNotes(label, positions) {
   if (!label) return [];
   if (label.state === "excluded") return [{kind: "ok", text: "skipped"}];
   const c = label.check;
@@ -72,8 +76,12 @@ function rowNotes(label) {
   });
   const out = [{kind: "ok", text: plural(c.tips, "tip") + (worst === null ? "" : " · worst " + worst + " " + unit)}];
   c.darts.forEach(function (d) {
-    if (d.click === null) out.push({kind: "warn", text: "no click near dart " + d.dart_id + " (" + d.segment + ")"});
-    else if (d.agrees === false) out.push({kind: "warn", text: "click is in " + d.click_segment + ", the record says " + d.segment});
+    const pos = positions && positions[d.dart_id] !== undefined && positions[d.dart_id] !== null ? positions[d.dart_id] : null;
+    if (d.click === null) {
+      out.push({kind: "warn", text: pos === null ? "no click near the " + d.segment + " dart" : "no click near dart " + pos + " (" + d.segment + ")"});
+    } else if (d.agrees === false) {
+      out.push({kind: "warn", text: (pos === null ? "" : "dart " + pos + ": ") + "click is in " + d.click_segment + ", the record says " + d.segment});
+    }
   });
   if (c.expected !== null && c.tips !== c.expected) {
     out.push({kind: "warn", text: plural(c.tips, "tip") + ", the record expects " + c.expected});
@@ -91,7 +99,7 @@ const LENS_PX = 360;             // css pixels across the lens
 const COLOR = {new: "#6cb4ff", carried: "#ffffff", saved: "#4cd27a", model: "#ffb52e"};
 
 const S = {
-  sessions: [], session: "all", filter: "all", todo: false,
+  sessions: [], session: "all", filter: "all", todo: true,
   queue: null,                   // {rounds, counts} from the server
   roundId: null, round: null, fi: 0,
   tips: [], kinds: [], dirty: false,
@@ -101,7 +109,8 @@ const S = {
   loading: true, offline: null,  // offline: the retry to run
 };
 const drafts = new Map();        // dart id -> {tips, kinds}: edits not yet saved
-let seq = 0;
+let seq = 0, qseq = 0;
+const stash = new Map();         // dart id -> tips set aside by x, brought back by u
 
 const $ = id => document.getElementById(id);
 function el(tag, cls, text) {
@@ -135,10 +144,18 @@ function isLast() { return S.fi >= frames().length - 1; }
 function isDone(f) { return !!f.label && (f.label.state === "labelled" || f.label.state === "excluded"); }
 function imgUrl(f) { return "/api/darts/" + f.dart_id + "/frame"; }
 
+// S.dirty means "touched since the frame opened"; unsaved() is the real question.
+function unsaved() { const f = frame(); return !!f && S.img !== "missing" && S.dirty && needsSave(f, S.tips); }
+function positions() {
+  const m = {};
+  if (S.round) S.round.frames.concat(S.round.frameless).forEach(d => { m[d.dart_id] = d.position; });
+  return m;
+}
+
 function leaveFrame() {
   const f = frame();
   if (!f) return;
-  if (S.dirty) drafts.set(f.dart_id, {tips: copyTips(S.tips), kinds: S.kinds.slice()});
+  if (unsaved()) drafts.set(f.dart_id, {tips: copyTips(S.tips), kinds: S.kinds.slice()});
   else drafts.delete(f.dart_id);
 }
 
@@ -150,7 +167,12 @@ function enterFrame(i) {
   const f = frame();
   if (!f) { S.tips = []; S.kinds = []; S.dirty = false; renderAll(); return; }
   const draft = drafts.get(f.dart_id);
-  if (draft) { S.tips = copyTips(draft.tips); S.kinds = draft.kinds.slice(); S.dirty = true; }
+  const set = !draft && !f.label && stash.get(f.dart_id);
+  if (draft || set) {
+    const d = draft || set;
+    stash.delete(f.dart_id);
+    S.tips = copyTips(d.tips); S.kinds = d.kinds.slice(); S.dirty = true;
+  }
   else if (f.label && f.label.state === "excluded") { S.tips = []; S.kinds = []; S.dirty = false; }
   else {
     const st = startTips(fs, S.fi);
@@ -193,11 +215,13 @@ async function guard(fn) {
 
 function loadQueue(openId) {
   return guard(async () => {
-    S.loading = true; renderAll();
+    leaveFrame();
+    const mine = ++qseq;
+    S.roundId = null; S.round = null; S.loading = true; renderAll();
     const q = await api("GET", "/api/label/rounds?filter=" + encodeURIComponent(S.filter) + "&session=" + encodeURIComponent(S.session));
+    if (mine !== qseq) return;
     S.queue = q;
     S.loading = false;
-    S.roundId = null; S.round = null;
     const list = shown();
     let pick = list.find(r => r.id === openId) || list.find(r => r.done < r.frames) || list[0];
     if (pick) await loadRound(pick.id); else { renderAll(); }
@@ -225,37 +249,45 @@ function moveRound(step) {
 
 // ---- saving -------------------------------------------------------------------
 
-function bumpCounts(oldLabel, newLabel) {
+function bumpCounts(round, oldLabel, newLabel) {
   const c = S.queue.counts;
   if (oldLabel && c[oldLabel.state] !== undefined) c[oldLabel.state]--;
   if (newLabel && c[newLabel.state] !== undefined) c[newLabel.state]++;
-  const q = S.queue.rounds.find(r => r.id === S.roundId);
-  if (q) q.done = frames().filter(isDone).length;
+  const q = S.queue.rounds.find(r => r.id === round.id);
+  if (q) q.done = round.frames.filter(isDone).length;
 }
 
 async function save(state, advance) {
   const f = frame();
   if (!f || S.saving) return;
+  const round = S.round, idx = S.fi, wasConfirming = S.confirming, wasLast = isLast();
   S.saving = true; S.error = null; S.confirming = false;
   renderSide();
   const body = state === "labelled" ? {state, tips: S.tips, width: S.nat.w, height: S.nat.h} : {state};
-  const wasLast = isLast();
-  try {
-    const r = await api("POST", "/api/label/frames/" + f.dart_id, body);
-    bumpCounts(f.label, r.frame.label);
-    S.round.frames[S.fi] = r.frame;
-    drafts.delete(f.dart_id);
-    S.dirty = false;
+  const where = "round " + round.number + ", frame " + (idx + 1);
+  let r;
+  try { r = await api("POST", "/api/label/frames/" + f.dart_id, body); }
+  catch (e) {
     S.saving = false;
-    if (state === "labelled") S.kinds = S.tips.map(() => "saved");
-    if (advance && !wasLast) enterFrame(S.fi + 1);
-    else if (state === "cleared" || state === "excluded") enterFrame(S.fi);
-    else renderAll();
-  } catch (e) {
-    S.saving = false;
-    S.error = "Not saved: " + e.message + ". The tips are still here; press Enter to try again.";
+    stash.delete(f.dart_id);
+    const msg = "Not saved: " + e.message + ". The tips are still here; press Enter to try again.";
+    if (S.round === round && S.fi === idx) { S.error = msg; S.confirming = wasConfirming; }
+    else S.notice = msg.replace("Not saved:", "Not saved (" + where + "):");
     renderAll();
+    return;
   }
+  // The owner may have moved on while the POST ran: write into the round it was for, by its index.
+  round.frames[idx] = r.frame;
+  bumpCounts(round, f.label, r.frame.label);
+  S.saving = false;
+  if (state === "labelled") stash.delete(f.dart_id);
+  drafts.delete(f.dart_id);
+  if (S.round !== round || S.fi !== idx) { renderAll(); return; }
+  S.dirty = false;
+  if (state === "labelled") S.kinds = S.tips.map(() => "saved");
+  if (advance && !wasLast) enterFrame(idx + 1);
+  else if (state === "cleared" || state === "excluded") enterFrame(idx);
+  else renderAll();
 }
 
 function act() {
@@ -288,7 +320,7 @@ function marks() {
   const out = {tips: [], model: [], lines: []};
   S.tips.forEach((t, i) => out.tips.push({x: t[0], y: t[1], kind: S.kinds[i] || "new"}));
   const f = frame(), l = f && f.label;
-  if (l && l.state === "labelled" && l.check && !S.dirty && sameTips(S.tips, l.tips)) {
+  if (l && l.state === "labelled" && l.check && sameTips(S.tips, l.tips)) {
     l.check.darts.forEach(d => {
       out.model.push({x: d.model[0], y: d.model[1]});
       if (d.click) out.lines.push({x1: d.model[0], y1: d.model[1], x2: d.click[0], y2: d.click[1]});
@@ -352,12 +384,15 @@ function drawLens() {
   const k = LENS_PX / LENS_SPAN, half = LENS_SPAN / 2;
   ctx.drawImage($("pic"), p[0] - half, p[1] - half, LENS_SPAN, LENS_SPAN, 0, 0, LENS_PX, LENS_PX);
   paint(ctx, marks(), k, LENS_PX / 2 - p[0] * k, LENS_PX / 2 - p[1] * k, 11);
-  const c = LENS_PX / 2, gap = 7, arm = 22;
-  stroke2(ctx, "#ffffff", 1, () => {
+  const c = LENS_PX / 2, gap = 6, arm = 26;
+  const cross = () => {
     ctx.beginPath();
     ctx.moveTo(c - gap - arm, c); ctx.lineTo(c - gap, c); ctx.moveTo(c + gap, c); ctx.lineTo(c + gap + arm, c);
     ctx.moveTo(c, c - gap - arm); ctx.lineTo(c, c - gap); ctx.moveTo(c, c + gap); ctx.lineTo(c, c + gap + arm);
-  });
+  };
+  ctx.lineCap = "butt";
+  ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0,0,0,0.55)"; cross(); ctx.stroke();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = "#ffffff"; cross(); ctx.stroke();
   const l = $("lensxy");
   l.textContent = p[0].toFixed(2) + ", " + p[1].toFixed(2);
 }
@@ -406,7 +441,12 @@ function renderBar() {
   sel.addEventListener("change", () => { S.session = sel.value; sel.blur(); renderBar(); loadQueue(); });
   bar.appendChild(sel);
   const todo = el("button", S.todo ? "on" : "", "to do only");
-  todo.addEventListener("click", () => { todo.blur(); S.todo = !S.todo; renderBar(); renderAll(); });
+  todo.addEventListener("click", () => {
+    todo.blur(); S.todo = !S.todo; renderBar();
+    if (S.round) { renderSide(); return; }
+    const first = shown()[0];
+    if (first) guard(() => loadRound(first.id)); else renderAll();
+  });
   bar.appendChild(todo);
   bar.appendChild(el("span", "progress", "")).id = "progress";
   renderProgress();
@@ -428,7 +468,7 @@ function renderProgress() {
 }
 
 function stateText(f) {
-  if (f.dart_id === (frame() && frame().dart_id) && S.dirty) return ["unsaved", "warn"];
+  if (f.dart_id === (frame() && frame().dart_id) && unsaved()) return ["unsaved", "warn"];
   const l = f.label;
   if (!l) return ["no label", "dim"];
   if (l.state === "excluded") return ["skipped", "dim"];
@@ -460,6 +500,9 @@ function renderSide() {
 
   const list = $("frames");
   list.replaceChildren();
+  const rl = $("roundline");
+  const sess = S.round && S.sessions.find(x => x.id === S.round.session_id);
+  rl.textContent = S.round ? (sess ? sessionLabel(sess) + " · " : "") + "round " + S.round.number : "";
   frames().forEach((fr, i) => {
     const row = el("div", "fr" + (i === S.fi ? " sel" : ""));
     row.dataset.i = String(i);
@@ -469,12 +512,12 @@ function renderSide() {
     head.appendChild(el("span", "st " + fr.status, fr.status));
     const extra = [];
     if (fr.model_segment !== fr.segment) extra.push("model said " + fr.model_name);
-    if (fr.flag) extra.push(fr.flag);
+    if (fr.flag) extra.push(flagWords(fr.flag));
     head.appendChild(el("span", "extra", extra.join(" · ")));
     const [text, cls] = stateText(fr);
     head.appendChild(el("span", "lab " + cls, text));
     row.appendChild(head);
-    const notes = i === S.fi && S.dirty ? [] : rowNotes(fr.label).filter(n => n.text !== "skipped");
+    const notes = i === S.fi && unsaved() ? [] : rowNotes(fr.label, positions()).filter(n => n.text !== "skipped");
     notes.forEach(n => row.appendChild(el("div", "rn " + n.kind, n.text)));
     row.addEventListener("click", () => enterFrame(i));
     list.appendChild(row);
@@ -536,7 +579,7 @@ document.addEventListener("keydown", ev => {
   if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
   const a = document.activeElement, tag = a && a.tagName;
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
-  if (tag === "BUTTON" && (ev.key === "Enter" || ev.key === " ")) return;
+  if ((tag === "BUTTON" || tag === "A") && (ev.key === "Enter" || ev.key === " ")) return;
   const k = ev.key;
   const go = () => ev.preventDefault();
   if (k === "h") { go(); location.href = "/"; return; }
@@ -546,7 +589,10 @@ document.addEventListener("keydown", ev => {
     case "Enter": case " ": go(); act(); return;
     case "Escape": if (S.confirming) { go(); S.confirming = false; renderSide(); } return;
     case "z": go(); undoTip(); return;
-    case "x": go(); if (frame()) save("excluded", true); return;
+    case "x": go(); if (frame()) {
+      if (unsaved()) stash.set(frame().dart_id, {tips: copyTips(S.tips), kinds: S.kinds.slice()});
+      save("excluded", true);
+    } return;
     case "u": go(); if (frame() && frame().label) save("cleared", false); return;
     case "j": case "ArrowDown": case "ArrowRight": go(); if (!isLast()) enterFrame(S.fi + 1); return;
     case "k": case "ArrowUp": case "ArrowLeft": go(); if (S.fi > 0) enterFrame(S.fi - 1); return;
@@ -606,7 +652,8 @@ select:focus, button:focus-visible, a.tab:focus-visible { outline: 2px solid var
 .note { color: var(--dim); font-size: 0.85em; }
 .banner { color: var(--red); }
 .confirm { color: var(--amber); font-weight: bold; }
-#frames { margin-top: 0.6rem; border-top: 1px solid var(--line); }
+#roundline { margin-top: 0.6rem; color: var(--dim); font-size: 0.85em; padding-bottom: 0.2rem; }
+#frames { border-top: 1px solid var(--line); }
 .fr { padding: 0.3rem 0.5rem; border-left: 3px solid transparent; border-bottom: 1px solid var(--line); cursor: pointer; }
 .fr:hover { background: var(--panel); }
 .fr.sel { background: var(--sel); border-left-color: var(--blue); }
@@ -647,6 +694,7 @@ LABEL_HTML = r"""<!doctype html>
     <div class="lensinfo"><span>6x</span><span id="lensxy"></span></div>
     <div class="convention">Click where the steel point enters the board, not the end of the barrel.</div>
     <div id="status"></div>
+    <div id="roundline"></div>
     <div id="frames"></div>
     <div id="frameless"></div>
     <div class="hint">click add a tip · right-click remove the nearest · z undo · Enter or Space save and go on · x skip · u clear · j/k frame · n/p round · o open in history · h history · s stats</div>
