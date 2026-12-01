@@ -71,8 +71,10 @@ def load_label_boxes(label_path):
 
 def collect_frames(src_dir, trusted_only=True):
     """Select usable frames. Returns ({stem: record}, Counter of skip reasons)."""
-    ann = load_annotations(src_dir / "annotations.jsonl", trusted_only=trusted_only)
     frames, skipped = {}, Counter()
+    if not (src_dir / "annotations.jsonl").exists():
+        return frames, skipped
+    ann = load_annotations(src_dir / "annotations.jsonl", trusted_only=trusted_only)
     for stem, darts in sorted(ann.items()):
         parsed = tipdata.parse_stem(stem)
         if parsed is None:

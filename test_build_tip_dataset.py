@@ -130,3 +130,60 @@ def test_eval_image_paths_reads_both_suffixes(tmp_path):
     (tmp_path / "b.jpg").write_bytes(b"x")
     (tmp_path / "c.txt").write_bytes(b"x")
     assert evaltip.image_paths(tmp_path) == {"a": tmp_path / "a.png", "b": tmp_path / "b.jpg"}
+
+
+def _play_rounds(tmp_path, n_rounds, frames_per_round=2):
+    """A label file with n_rounds rounds, spaced far apart, each with a few frames."""
+    d = tmp_path / "frames" / "1"
+    d.mkdir(parents=True)
+    lines, dart_id = [], 0
+    for r in range(n_rounds):
+        for f in range(frames_per_round):
+            dart_id += 1
+            name = f"r{r}_{f}.jpg"
+            cv2.imwrite(str(d / name), np.full((6, 8, 3), 90, np.uint8))
+            tips = [{"x": 2 + k, "y": 3, "segment": "S20"} for k in range(f + 1)]
+            lines.append({**line(dart_id=dart_id, round_id=r + 1, tips=tips,
+                                 taken_at=1796082569.0 + r * 1000 + f),
+                          "frame": f"frames/1/{name}"})
+    path = tmp_path / "play_labels.jsonl"
+    path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    return path
+
+
+def _run_main(monkeypatch, tmp_path, labels, *extra):
+    ds, tip = tmp_path / "v3", tmp_path / "tip"
+    ds.mkdir(exist_ok=True)
+    for p in (ds, tip, labels):
+        assert tmp_path in Path(p).parents
+    monkeypatch.setattr(build.config, "DATASET_DIR", ds)
+    monkeypatch.setattr(build.config, "TIP_DATASET_DIR", tip)
+    monkeypatch.setattr("sys.argv", ["build_tip_dataset", "--labels", str(labels), *extra])
+    build.main()
+    return tip
+
+
+def test_main_builds_from_play_labels_only(tmp_path, monkeypatch, capsys):
+    labels = _play_rounds(tmp_path, n_rounds=8)
+    tip = _run_main(monkeypatch, tmp_path, labels)
+    assert (tip / "dataset.yaml").exists()
+    assert "Play frames used: 16" in capsys.readouterr().out
+    meta = json.loads((tip / "tips.json").read_text())["frames"]
+    assert len(meta) == 16
+    where = {}
+    for split in ("train", "val", "test"):
+        for p in (tip / split / "images").glob("*.jpg"):
+            assert p.stem in meta
+            where[p.stem] = split
+    assert set(where) == set(meta)
+    rounds = {}
+    for stem, split in where.items():
+        t = tipdata.parse_stem(stem)[0]
+        rounds.setdefault(round((t - 1796082569.0) / 1000), set()).add(split)
+    assert all(len(v) == 1 for v in rounds.values())
+
+
+def test_main_with_no_source_writes_nothing(tmp_path, monkeypatch, capsys):
+    tip = _run_main(monkeypatch, tmp_path, tmp_path / "missing.jsonl")
+    assert "No frames" in capsys.readouterr().out
+    assert not tip.exists()
