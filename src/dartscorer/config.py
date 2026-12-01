@@ -315,6 +315,14 @@ FX_TIERS = {  # name: (fraction of frame height for the text, BGR fill)
 }
 
 # ---------------------------------------------------------------------------
+# Stream overlay (browser-source pages served by the scorer)
+# ---------------------------------------------------------------------------
+
+OVERLAY_JPEG_QUALITY = 85
+OVERLAY_HEARTBEAT_SECONDS = 10.0  # state stream keep-alive interval
+OVERLAY_ARC_STEP_DEG = 1.5  # arc resolution of the cell outlines sent to the page
+
+# ---------------------------------------------------------------------------
 # Video trigger
 # ---------------------------------------------------------------------------
 
