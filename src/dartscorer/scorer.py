@@ -147,6 +147,8 @@ def main():
                        help=f"Port for the history page (default: {config.WEB_PORT})")
     parser.add_argument("--no-fx", action="store_true",
                        help="Do not draw the board effects")
+    parser.add_argument("--no-picture-check", action="store_true",
+                       help="Do not check the picture against the calibration")
     args = parser.parse_args()
 
     # --- Load homography ---
@@ -170,6 +172,21 @@ def main():
         x, y, w, h = crop_roi
         rot_str = f" rot={crop_rotation}°" if crop_rotation else ""
         print(f"Crop ROI: ({x}, {y}) {w}x{h}{rot_str}")
+
+    # --- Picture check: warn when the picture no longer matches the calibration ---
+    check = None
+    if not args.no_picture_check:
+        try:
+            from dartscorer import conditions
+            from dartscorer.picturecheck import PictureCheck
+            baseline = conditions.load_baseline()
+            check = PictureCheck(homography, baseline, crop_roi, crop_rotation)
+            if baseline is not None and baseline.brightness is None:
+                print("Picture check: this calibration has no lighting baseline; recalibrate "
+                      "with the board empty to turn the lighting and focus checks on.")
+        except Exception as e:  # noqa: BLE001 - the check is optional
+            print(f"picture check: disabled ({e})")
+            check = None
 
     # --- Load YOLO model (resolution-aware) ---
     weights = args.weights
@@ -238,6 +255,7 @@ def main():
     print("  q = quit")
     print("  r = reset game")
     print("  d = toggle debug")
+    print("  w = dismiss a picture warning")
     print("  y = last dart was scored right   n = wrong (then type e.g. t20, d16, sb, m + ENTER)")
     print()
 
@@ -284,6 +302,8 @@ def main():
             frame = apply_crop(frame, crop_roi, crop_rotation)
             if live is not None:
                 live.frame(frame)
+            if check is not None:
+                check.frame(frame)
 
             display = frame.copy()
 
@@ -430,6 +450,8 @@ def main():
                     cv2.circle(display, (tx, ty), 8, color, 2)
                     cv2.circle(display, (tx, ty), 2, color, -1)
 
+            if check is not None:
+                check.draw(display)
             cv2.imshow(window, display)
 
             key = cv2.waitKey(1) & 0xFF
@@ -469,6 +491,8 @@ def main():
                 print(f"    confirmed dart {det.get('ordinal', '?')}: {det['segment']}")
             elif key == ord('n') and review is not None and not review["status"]:
                 typing = ""
+            elif key == ord('w') and check is not None:
+                check.dismiss()
             elif key == ord('q'):
                 print("Quitting.")
                 break
