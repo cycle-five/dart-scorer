@@ -43,6 +43,7 @@ class Baseline:
     crop_known: bool               # False for an old file: fall back to lens_center
     image_size: tuple[int, int] | None        # (w, h) of the calibration picture
     lens_center: tuple[float, float] | None
+    ring_error_mm: float | None = None    # how far off the rings the calibration itself was
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,8 @@ def baseline_fields(image_bgr, mapping, crop_roi, crop_rotation):
         "baseline_colour": np.float64(c.colour),
         "baseline_sharpness": np.float64(c.sharpness),
         "baseline_ring_points": np.int32(c.ring_points or 0),
+        "baseline_ring_error_mm": np.float64(
+            np.nan if c.ring_error_mm is None else c.ring_error_mm),
         "baseline_crop_roi": (np.array([int(v) for v in crop_roi], dtype=np.int32)
                               if crop_roi is not None else np.zeros(0, dtype=np.int32)),
         "baseline_crop_rotation": np.int32(crop_rotation),
@@ -109,25 +112,28 @@ def load_baseline(path=None):
     path = config.BOARD_HOMOGRAPHY_PATH if path is None else path
     if not path.exists():
         return None
-    data = np.load(str(path), allow_pickle=False)
-    files = data.files
+    with np.load(str(path), allow_pickle=False) as data:
+        files = data.files
 
-    def num(key, cast=float):
-        return cast(data[key]) if key in files else None
+        def num(key, cast=float):
+            return cast(data[key]) if key in files else None
 
-    crop_known = "baseline_crop_roi" in files
-    crop = None
-    if crop_known and len(data["baseline_crop_roi"]) == 4:
-        crop = tuple(int(v) for v in data["baseline_crop_roi"])
-    size = (tuple(int(v) for v in data["baseline_image_size"])
-            if "baseline_image_size" in files else None)
-    lens = (tuple(float(v) for v in data["lens_center"]) if "lens_center" in files else None)
-    return Baseline(
-        brightness=num("baseline_brightness"), contrast=num("baseline_contrast"),
-        colour=num("baseline_colour"), sharpness=num("baseline_sharpness"),
-        ring_points=num("baseline_ring_points", int),
-        crop=crop, crop_rotation=num("baseline_crop_rotation", int) or 0,
-        crop_known=crop_known, image_size=size, lens_center=lens)
+        crop_known = "baseline_crop_roi" in files
+        crop = None
+        if crop_known and len(data["baseline_crop_roi"]) == 4:
+            crop = tuple(int(v) for v in data["baseline_crop_roi"])
+        size = (tuple(int(v) for v in data["baseline_image_size"])
+                if "baseline_image_size" in files else None)
+        lens = (tuple(float(v) for v in data["lens_center"]) if "lens_center" in files else None)
+        ring_err = num("baseline_ring_error_mm")
+        if ring_err is not None and np.isnan(ring_err):
+            ring_err = None
+        return Baseline(
+            brightness=num("baseline_brightness"), contrast=num("baseline_contrast"),
+            colour=num("baseline_colour"), sharpness=num("baseline_sharpness"),
+            ring_points=num("baseline_ring_points", int),
+            crop=crop, crop_rotation=num("baseline_crop_rotation", int) or 0,
+            crop_known=crop_known, image_size=size, lens_center=lens, ring_error_mm=ring_err)
 
 
 def compare(now, baseline, crop_now, rotation_now, frame_size):
@@ -167,8 +173,9 @@ def compare(now, baseline, crop_now, rotation_now, frame_size):
                 "light", f"The picture is {word} than at calibration "
                          f"({now.brightness:.0f} against {b:.0f}).", LIGHT_FIX))
 
+    moved_limit = config.PICTURE_MOVED_MM + (baseline.ring_error_mm or 0.0)
     if now.ring_points is not None:
-        if now.ring_error_mm is not None and now.ring_error_mm > config.PICTURE_MOVED_MM:
+        if now.ring_error_mm is not None and now.ring_error_mm > moved_limit:
             problems.append(Problem(
                 "moved", f"The board has moved {now.ring_error_mm:.1f} mm since calibration. "
                          "Scores may be wrong.", RECALIBRATE))

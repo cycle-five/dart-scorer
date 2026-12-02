@@ -144,3 +144,34 @@ def test_problems_come_worst_first(tmp_path):
     ks = kinds(compare(measure(bad, m), base, None, 0, FRAME))
     assert "light" in ks and "focus" in ks
     assert ks == sorted(ks, key=conditions.KINDS.index)
+
+
+def test_a_loose_calibration_is_not_moved_on_its_own_picture(tmp_path):
+    m = true_mapping()
+    loose = np.roll(render_board(m), 3, axis=1)
+    assert 1.0 < measure(loose, m).ring_error_mm < 2.0
+    base = base_for(loose, m, tmp_path / "b.npz")
+    assert base.ring_error_mm > 1.0
+    assert "moved" not in kinds(compare(measure(loose, m), base, None, 0, FRAME))
+    further = np.roll(loose, 8, axis=1)
+    assert "moved" in kinds(compare(measure(further, m), base, None, 0, FRAME))
+
+
+def test_an_old_baseline_without_a_ring_error_uses_the_plain_limit(tmp_path):
+    m = true_mapping()
+    loose = np.roll(render_board(m), 3, axis=1)
+    fields = conditions.baseline_fields(loose, m, None, 0)
+    del fields["baseline_ring_error_mm"]
+    path = tmp_path / "old.npz"
+    np.savez(path, homography=m.H, lens_k1=m.k1, lens_center=np.array(LENS_CENTER), **fields)
+    base = conditions.load_baseline(path)
+    assert base.ring_error_mm is None
+    assert "moved" in kinds(compare(measure(loose, m), base, None, 0, FRAME))
+
+
+def test_a_shifted_and_dim_picture_is_moved_and_light(tmp_path):
+    m, img, base = setup(tmp_path)
+    bumped = (np.roll(img, 8, axis=1) * 0.5).astype(np.uint8)
+    assert measure(bumped, m).ring_error_mm is not None
+    got = kinds(compare(measure(bumped, m), base, None, 0, FRAME))
+    assert "moved" in got and "light" in got

@@ -12,6 +12,7 @@ Usage:
 import argparse
 import math
 import os
+import shutil
 import sys
 import time
 
@@ -634,13 +635,13 @@ def refine_saved_calibration(image_bgr):
         print(f"Ring refinement skipped: {rep['reason']}")
         return False
 
+    baseline = _baseline_for(image_bgr, mapping)    # slow: measure before moving the file aside
     backup = _backup_calibration(path)
     for key in [k for k in data if k.startswith("baseline_")]:
         del data[key]          # an old baseline never outlives the picture it described
     data.update(click_homography=np.asarray(start), homography=mapping.H,
                 lens_k1=mapping.k1, lens_center=np.array(mapping.lens_center),
-                ring_rms_mm=rep["rms_after"],
-                **_baseline_for(image_bgr, mapping))
+                ring_rms_mm=rep["rms_after"], **baseline)
     np.savez(str(path), **data)
     print(f"Ring refinement: {rep['n_points']} edge points. Ring error "
           f"{rep['rms_before']:.2f} mm -> {rep['rms_after']:.2f} mm rms "
@@ -651,10 +652,14 @@ def refine_saved_calibration(image_bgr):
 
 def _backup_calibration(path):
     """Move the current calibration aside under a timestamped name."""
-    import time
-    backup = path.with_name(f"{path.stem}.{time.strftime('%Y%m%d_%H%M%S')}.npz")
+    backup = _backup_name(path)
     path.replace(backup)
     return backup
+
+
+def _backup_name(path):
+    import time
+    return path.with_name(f"{path.stem}.{time.strftime('%Y%m%d_%H%M%S')}.npz")
 
 
 def auto_calibrate_board(image_bgr):
@@ -677,8 +682,8 @@ def auto_calibrate_board(image_bgr):
 
     path = config.BOARD_HOMOGRAPHY_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
+    baseline = _baseline_for(image_bgr, mapping)    # slow: measure before moving the file aside
     backup = _backup_calibration(path) if path.exists() else None
-    baseline = _baseline_for(image_bgr, mapping)
     targets = np.array(_compute_canonical_destinations(1.0))
     outline = mapping.to_image_many(targets)  # where the bull and outer wire are in the picture
     h, w = image_bgr.shape[:2]
@@ -762,9 +767,15 @@ def save_crop_roi(roi, rotation=0):
         except Exception:
             previous = "unreadable"   # still worth keeping, whatever it is
         if previous != (roi, rotation):
-            backup = _backup_calibration(path)
-    np.savez(str(path), crop_roi=np.array(roi, dtype=np.int32),
-             rotation=np.array(rotation, dtype=np.int32))
+            backup = _backup_name(path)
+            shutil.copy2(path, backup)    # copy: the old crop stays if the write below fails
+    tmp = path.with_name(f"{path.stem}.tmp.npz")
+    try:
+        np.savez(str(tmp), crop_roi=np.array(roi, dtype=np.int32),
+                 rotation=np.array(rotation, dtype=np.int32))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
     x, y, w, h = roi
     rot_str = f" rotation={rotation}°" if rotation else ""
     print(f"Crop ROI saved: ({x}, {y}) {w}x{h}{rot_str}")

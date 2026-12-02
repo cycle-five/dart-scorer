@@ -263,3 +263,23 @@ def test_a_failing_baseline_does_not_fail_the_calibration(tmp_path, monkeypatch,
     assert calibrate.auto_calibrate_board(render_board(true_mapping(k1=0.0)))
     assert "Picture baseline not saved" in capsys.readouterr().out
     assert board.load_board_mapping(path) is not None
+
+
+def test_a_failed_crop_save_leaves_the_old_crop(tmp_path, monkeypatch):
+    from dartscorer import calibrate
+    monkeypatch.setattr(config, "CROP_ROI_PATH", tmp_path / "crop_roi.npz")
+    calibrate.save_crop_roi((89, 0, 632, 557), 0)
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(calibrate.np, "savez", boom)
+    try:
+        calibrate.save_crop_roi((106, 1, 631, 561), 90)
+        raised = False
+    except OSError:
+        raised = True
+    assert raised
+    monkeypatch.undo()
+    monkeypatch.setattr(config, "CROP_ROI_PATH", tmp_path / "crop_roi.npz")
+    assert calibrate.load_crop_roi() == (89, 0, 632, 557)
+    assert not (tmp_path / "crop_roi.tmp.npz").exists()
