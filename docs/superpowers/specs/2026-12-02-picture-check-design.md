@@ -1,6 +1,6 @@
 # Picture check: warn when the scorer's picture no longer matches the calibration
 
-Date: 2026-12-02. Status: design, awaiting approval.
+Date: 2026-12-02. Status: approved by the owner 2026-12-02; three points adjusted while planning (band position, where the loader lives, `light` against `moved`).
 
 ## Why
 
@@ -88,16 +88,18 @@ A `Problem` has a stable `kind`, a one-line `text` and a one-line `fix`.
 | `colour` | colour strength below a share of baseline | 75% |
 | `focus` | sharpness below a share of baseline | 60% |
 
-When `crop` or `size` fires, `moved` is not reported: it would only repeat the
-same cause.
+When `crop` or `size` fires, nothing else is reported: it would only repeat the
+same cause. When `light` fires, `moved` is reported on the ring error alone,
+not on the count of ring points, because a dim picture shows fewer ring edges
+without the board having moved.
 
 ### Baseline, written by calibration
 
 `calibrate --auto`, `--board` and `--refine` add to `board_homography.npz`:
 `baseline_brightness`, `baseline_contrast`, `baseline_colour`,
 `baseline_sharpness`, `baseline_ring_points`, and `crop_roi`, `crop_rotation`,
-`image_size` as used. `board.py` gets a small loader for them; the mapping
-loader is unchanged.
+`image_size` as used. `conditions.load_baseline` reads them (not `board.py`:
+the baseline type lives in `conditions.py`); the mapping loader is unchanged.
 
 A calibration from before this change has no baseline. Then:
 
@@ -119,7 +121,9 @@ A calibration from before this change has no baseline. Then:
   measurements report it, so about 15 seconds. `crop` and `size` show at once.
   A shown problem clears by itself after the same number of clean
   measurements.
-- Shown as an amber band across the top of the display copy only:
+- Shown as an amber band along the bottom of the display copy only, just above
+  the state line (the top of the window holds the last score, which must stay
+  readable):
 
   ```
   ! The board has moved 2.3 mm since calibration. Scores may be wrong.
@@ -152,7 +156,7 @@ good for is describing the data:
   about 7% on brightness and under 0.7 mm on ring error.
 - `w` as the dismiss key, and dismissal per kind.
 - Three strikes before showing, and self-clearing.
-- Amber band at the top of the scorer window; nothing on the web pages.
+- Amber band at the bottom of the scorer window; nothing on the web pages.
 - The training-data part is a report script, not a change to training.
 
 ## Left to the builder
