@@ -205,3 +205,132 @@ def test_draw_never_raises():
     assert pc.draw(None) is None
     assert lines and lines[0].startswith("picture check: disabled")
     assert len(lines) == 1
+
+
+# --- fix round 1 ---
+
+import threading
+import time
+
+
+def test_size_shows_at_once():
+    pc, step, *_ = make([GOOD])
+    pc2 = PictureCheck(object(), replace(BASE, image_size=(320, 200)), None, 0,
+                       clock=lambda: 0.0, out=lambda s: None, measure=lambda i, m: GOOD)
+    pc2.frame(IMG)
+    assert [p.kind for p in pc2.problems()] == ["size"]
+
+
+def test_a_kind_that_alternates_never_shows():
+    pc, step, *_ = make([MOVED, GOOD] * 6)
+    for _ in range(12):
+        step()
+        assert kinds(pc) == []
+
+
+def test_a_raising_out_does_not_escape():
+    def bad_out(s):
+        raise OSError("closed")
+    pc = PictureCheck(object(), BASE, None, 0, clock=lambda: 0.0, out=bad_out,
+                      measure=lambda i, m: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert pc.frame(IMG) is None
+    assert pc.problems() == []
+
+
+def test_a_tiny_display_is_left_untouched():
+    pc, d = showing(3, (10, 640, 3))
+    before = d.copy()
+    pc.draw(d)
+    assert (d == before).all()
+
+
+def bg(measure, out=None, t=None):
+    t = t if t is not None else [0.0]
+    lines = [] if out is None else out
+    pc = PictureCheck(object(), BASE, None, 0, clock=lambda: t[0], out=lines.append,
+                      measure=measure, background=True)
+    return pc, lines, t
+
+
+def wait_for(cond, limit=2.0):
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.005)
+    return cond()
+
+
+def test_background_frame_returns_while_measure_is_blocked_and_never_piles_up():
+    gate, started, calls = threading.Event(), threading.Event(), []
+
+    def measure(image, mapping):
+        calls.append(1)
+        started.set()
+        gate.wait(5)
+        return MOVED
+
+    pc, lines, t = bg(measure)
+    t0 = time.monotonic()
+    assert pc.frame(IMG) is None
+    assert time.monotonic() - t0 < 0.5
+    assert started.wait(2)
+    t[0] += 50.0
+    pc.frame(IMG)
+    t[0] += 50.0
+    pc.frame(IMG)
+    assert len(calls) == 1
+    gate.set()
+    for _ in range(3):  # three strikes needed: feed two more measurements
+        assert wait_for(lambda: not pc._busy)
+        t[0] += 50.0
+        pc.frame(IMG)
+    assert wait_for(lambda: kinds(pc) == ["moved"])
+    pc.close()
+
+
+def test_background_measures_a_copy():
+    gate, seen = threading.Event(), []
+
+    def measure(image, mapping):
+        gate.wait(5)
+        seen.append(int(image.max()))
+        return GOOD
+
+    pc, lines, t = bg(measure)
+    img = np.zeros((540, 640, 3), np.uint8)
+    pc.frame(img)
+    img[:] = 200
+    gate.set()
+    assert wait_for(lambda: seen)
+    assert seen == [0]
+    pc.close()
+
+
+def test_background_crop_applies_after_release():
+    pc = PictureCheck(object(), BASE, (1, 2, 3, 4), 0, clock=lambda: 0.0,
+                      out=lambda s: None, measure=lambda i, m: GOOD, background=True)
+    pc.frame(IMG)
+    assert wait_for(lambda: kinds(pc) == ["crop"])
+    pc.close()
+
+
+def test_background_measure_that_raises_disables_once():
+    def measure(image, mapping):
+        raise RuntimeError("boom")
+
+    pc, lines, t = bg(measure)
+    pc.frame(IMG)
+    assert wait_for(lambda: lines == ["picture check: disabled (boom)"])
+    t[0] += 100
+    pc.frame(IMG)
+    assert pc.problems() == [] and pc.dismiss() is None
+    assert lines == ["picture check: disabled (boom)"]
+    pc.close()
+
+
+def test_close_twice_does_not_raise():
+    pc, lines, t = bg(lambda i, m: GOOD)
+    pc.frame(IMG)
+    assert pc.close() is None
+    assert pc.close() is None

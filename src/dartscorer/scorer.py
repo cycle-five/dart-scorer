@@ -180,7 +180,8 @@ def main():
             from dartscorer import conditions
             from dartscorer.picturecheck import PictureCheck
             baseline = conditions.load_baseline()
-            check = PictureCheck(homography, baseline, crop_roi, crop_rotation)
+            check = PictureCheck(homography, baseline, crop_roi, crop_rotation,
+                                background=True)
             if baseline is not None and baseline.brightness is None:
                 print("Picture check: this calibration has no lighting baseline; recalibrate "
                       "with the board empty to turn the lighting and focus checks on.")
@@ -518,6 +519,8 @@ def main():
     except KeyboardInterrupt:
         print("\nInterrupted — exiting.")
     finally:
+        if check is not None:
+            check.close()
         if live is not None:
             live.close()
         recorder.end()
