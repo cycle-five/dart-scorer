@@ -114,9 +114,9 @@ A calibration from before this change has no baseline. Then:
   raises; on its first internal failure it prints one `picture check: disabled
   (...)` line and becomes a no-op.
 - It measures the clean cropped frame at start-up and then every
-  `PICTURE_CHECK_SECONDS` (5). One measurement costs about 13 ms on the
-  owner's machine. If it is found to disturb detection, it moves to a worker
-  thread; that is the builder's call after measuring.
+  `PICTURE_CHECK_SECONDS` (5). One measurement costs about 130 ms on the
+  owner's machine (four camera frames), so in the scorer it runs on a worker
+  thread on a copy of the frame; the camera loop only hands the copy over.
 - A problem is shown only after `PICTURE_CHECK_STRIKES` (3) consecutive
   measurements report it, so about 15 seconds. `crop` and `size` show at once.
   A shown problem clears by itself after the same number of clean
@@ -162,7 +162,6 @@ good for is describing the data:
 ## Left to the builder
 
 - Exact drawing of the band, within "display copy only".
-- Whether measuring runs inline or in a worker thread, after timing it.
 - Test fixtures: `test_boardfit.render_board` already paints a board from a
   mapping; shifted, dimmed and blurred versions of it cover every kind.
 
