@@ -723,6 +723,44 @@ def load_crop_rotation():
     return 0
 
 
+def save_crop_roi(roi, rotation=0):
+    """Save the crop (x, y, w, h) and rotation, keeping the one it replaces.
+
+    A crop that differs from the saved one moves the old file aside under a
+    timestamped name first, so an earlier crop can be read back. Saving the
+    same crop again keeps no copy.
+
+    Returns the path of the kept copy, or None if there was nothing to keep.
+    """
+    roi = tuple(int(v) for v in roi)
+    rotation = int(rotation)
+    path = config.CROP_ROI_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup = previous = None
+    if path.exists():
+        try:
+            previous = (load_crop_roi(), load_crop_rotation())
+        except Exception:
+            previous = "unreadable"   # still worth keeping, whatever it is
+        if previous != (roi, rotation):
+            backup = _backup_calibration(path)
+    np.savez(str(path), crop_roi=np.array(roi, dtype=np.int32),
+             rotation=np.array(rotation, dtype=np.int32))
+    x, y, w, h = roi
+    rot_str = f" rotation={rotation}°" if rotation else ""
+    print(f"Crop ROI saved: ({x}, {y}) {w}x{h}{rot_str}")
+    print(f"  Saved to {path}")
+    if backup is not None:
+        was = ""
+        if previous != "unreadable":
+            (px, py, pw, ph), prot = previous
+            was = f" ({px}, {py}) {pw}x{ph}" + (f" rotation={prot}°" if prot else "")
+        print(f"  Previous crop{was} kept as {backup.name}")
+        print("  The board calibration is in cropped pixels: with the board EMPTY, run")
+        print("    uv run calibrate --auto --no-undistort")
+    return backup
+
+
 def apply_crop(frame, crop_roi, rotation=0):
     """Crop and optionally rotate a frame. Returns processed frame."""
     if crop_roi is None:
@@ -883,14 +921,7 @@ def calibrate_crop(cap, debug=False):
                     print(f"  Rectangle too small ({crop_w}x{crop_h}) — draw a larger one")
                     continue
 
-                roi = np.array([rx1, ry1, crop_w, crop_h], dtype=np.int32)
-                save_path = config.CROP_ROI_PATH
-                save_path.parent.mkdir(parents=True, exist_ok=True)
-                np.savez(str(save_path), crop_roi=roi,
-                         rotation=np.array(crop_rotation, dtype=np.int32))
-                rot_str = f" rotation={crop_rotation}°" if crop_rotation else ""
-                print(f"Crop ROI saved: ({rx1}, {ry1}) {crop_w}x{crop_h}{rot_str}")
-                print(f"  Saved to {save_path}")
+                save_crop_roi((rx1, ry1, crop_w, crop_h), crop_rotation)
 
                 cv2.destroyWindow(window)
                 return True

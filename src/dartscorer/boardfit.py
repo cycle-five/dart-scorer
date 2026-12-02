@@ -152,7 +152,7 @@ def refine_mapping(image_bgr, start, clicks, click_targets, lens_center, passes=
         if len(points) < MIN_EDGE_POINTS or sectors < MIN_SECTORS_COVERED:
             report["reason"] = (f"found only {len(points)} ring edge points over {sectors} "
                                 f"sectors (need {MIN_EDGE_POINTS} over {MIN_SECTORS_COVERED}); "
-                                "is the board empty, in frame and evenly lit?")
+                                "is the board empty (no darts in it), in frame and evenly lit?")
             return start, report
         current = fit_mapping(points, radii, clicks, click_targets, current, lens_center)
 
@@ -222,13 +222,15 @@ def _initial_mapping(image_bgr):
     """Rough homography from the ring outlines alone. Rotation is arbitrary."""
     rings = _ring_components(image_bgr)
     if len(rings) < 2:
-        return None, "could not find the double and triple rings as two coloured bands"
+        return None, ("could not find the double and triple rings as two unbroken coloured bands; "
+                      "is the board empty (no darts in it), fully in frame and evenly lit?")
     (d_out, d_in), (t_out, t_in) = rings[0], rings[1]
     (ex, ey), (ea, eb), eang = cv2.fitEllipse(d_out.astype(np.float32))
     (tx, ty), (ta, tb), _ = cv2.fitEllipse(t_out.astype(np.float32))
     ratio = (ta * tb) ** 0.5 / (ea * eb) ** 0.5
     if not 0.5 < ratio < 0.75 or np.hypot(tx - ex, ty - ey) > 0.2 * max(ea, eb):
-        return None, "the two largest coloured bands are not a concentric double and triple ring"
+        return None, ("the two largest coloured bands are not a concentric double and triple ring; "
+                      "is the board empty (no darts in it) and fully in frame?")
 
     # Affine start: the double ring's ellipse onto a 170 mm circle.
     cx, cy = config.CANONICAL_CENTER
@@ -341,7 +343,7 @@ def auto_calibrate(image_bgr, lens_center):
         report["n_points"] = len(points)
         if len(points) < MIN_EDGE_POINTS or sectors < MIN_SECTORS_COVERED:
             report["reason"] = (f"found only {len(points)} ring edge points over {sectors} sectors; "
-                                "is the board empty, fully in frame and evenly lit?")
+                                "is the board empty (no darts in it), fully in frame and evenly lit?")
             return None, report
         # "Clicks" generated from the current mapping hold rotation where it is.
         mapping = fit_mapping(points, radii, mapping.to_image_many(targets), targets, mapping,
