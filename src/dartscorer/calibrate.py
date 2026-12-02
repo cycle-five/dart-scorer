@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 from dartscorer import config
 from dartscorer import board
+from dartscorer import conditions
 
 
 # ---------------------------------------------------------------------------
@@ -583,7 +584,8 @@ def calibrate_board(cap, debug=False, use_undistort=True):
              ellipse_center=np.array(center_pt, dtype=np.float64),
              click_points=np.array(_click_points, dtype=np.float64),
              scale_factor=scale_factor,
-             board_roi=board_roi)
+             board_roi=board_roi,
+             **_baseline_for(captured_frame, board.as_mapping(H)))
     print(f"Board homography saved to: {save_path}")
 
     # Tighten the click calibration against the board's own ring edges.
@@ -591,6 +593,15 @@ def calibrate_board(cap, debug=False, use_undistort=True):
 
     print("Board calibration complete.\n")
     return True
+
+
+def _baseline_for(image_bgr, mapping):
+    """The picture baseline to store with a calibration; {} if it cannot be measured."""
+    try:
+        return conditions.baseline_fields(image_bgr, mapping, load_crop_roi(), load_crop_rotation())
+    except Exception as e:
+        print(f"Picture baseline not saved: {e}")
+        return {}
 
 
 def refine_saved_calibration(image_bgr):
@@ -624,9 +635,12 @@ def refine_saved_calibration(image_bgr):
         return False
 
     backup = _backup_calibration(path)
+    for key in [k for k in data if k.startswith("baseline_")]:
+        del data[key]          # an old baseline never outlives the picture it described
     data.update(click_homography=np.asarray(start), homography=mapping.H,
                 lens_k1=mapping.k1, lens_center=np.array(mapping.lens_center),
-                ring_rms_mm=rep["rms_after"])
+                ring_rms_mm=rep["rms_after"],
+                **_baseline_for(image_bgr, mapping))
     np.savez(str(path), **data)
     print(f"Ring refinement: {rep['n_points']} edge points. Ring error "
           f"{rep['rms_before']:.2f} mm -> {rep['rms_after']:.2f} mm rms "
@@ -664,6 +678,7 @@ def auto_calibrate_board(image_bgr):
     path = config.BOARD_HOMOGRAPHY_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     backup = _backup_calibration(path) if path.exists() else None
+    baseline = _baseline_for(image_bgr, mapping)
     targets = np.array(_compute_canonical_destinations(1.0))
     outline = mapping.to_image_many(targets)  # where the bull and outer wire are in the picture
     h, w = image_bgr.shape[:2]
@@ -673,11 +688,15 @@ def auto_calibrate_board(image_bgr):
              lens_k1=mapping.k1, lens_center=np.array(mapping.lens_center),
              ellipse_center=outline[0], click_points=outline, scale_factor=1.0,
              board_roi=np.array([lo[0], lo[1], hi[0], hi[1]], dtype=np.int32),
-             ring_rms_mm=rep["rms_after"], auto=True)
+             ring_rms_mm=rep["rms_after"], auto=True,
+             **baseline)
     print(f"Automatic calibration: {rep['n_points']} ring edge points, ring error "
           f"{rep['rms_after']:.2f} mm rms (worst {rep['worst_after']:.1f} mm), "
           f"lens k1={mapping.k1:+.4f}, 20 is {rep['tilt_deg']:+.1f} degrees from straight up")
     print(f"Saved to {path}" + (f" (previous kept as {backup.name})" if backup else ""))
+    if baseline:
+        print(f"Picture baseline saved: brightness {float(baseline['baseline_brightness']):.0f}, "
+              f"{int(baseline['baseline_ring_points'])} ring edge points.")
     return True
 
 

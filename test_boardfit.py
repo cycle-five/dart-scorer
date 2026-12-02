@@ -221,3 +221,45 @@ def test_saving_a_new_crop_keeps_the_old_one(tmp_path, monkeypatch, capsys):
     assert calibrate.load_crop_rotation() == 90
     out = capsys.readouterr().out
     assert "(89, 0) 632x557" in out and backup.name in out
+
+
+def test_auto_calibration_saves_a_picture_baseline(tmp_path, monkeypatch):
+    from dartscorer import calibrate, conditions
+    path = tmp_path / "board_homography.npz"
+    monkeypatch.setattr(config, "BOARD_HOMOGRAPHY_PATH", path)
+    monkeypatch.setattr(calibrate, "load_crop_roi", lambda: (89, 0, 632, 557))
+    monkeypatch.setattr(calibrate, "load_crop_rotation", lambda: 0)
+    img = render_board(true_mapping(k1=0.0))
+    assert calibrate.auto_calibrate_board(img)
+    b = conditions.load_baseline(path)
+    assert b.crop_known and b.crop == (89, 0, 632, 557) and b.crop_rotation == 0
+    assert b.image_size == (640, 540) and b.brightness > 0 and b.ring_points > 400
+    assert conditions.compare(conditions.measure(img, board.load_board_mapping(path)), b,
+                              (89, 0, 632, 557), 0, (640, 540)) == []
+
+
+def test_refining_saves_a_picture_baseline(tmp_path, monkeypatch):
+    from dartscorer import calibrate, conditions
+    path = tmp_path / "board_homography.npz"
+    monkeypatch.setattr(config, "BOARD_HOMOGRAPHY_PATH", path)
+    monkeypatch.setattr(calibrate, "load_crop_roi", lambda: None)
+    monkeypatch.setattr(calibrate, "load_crop_rotation", lambda: 0)
+    truth = true_mapping(k1=-0.10)
+    clicks, targets, H = click_calibration(truth, noise_px=2.0)
+    np.savez(path, homography=H, click_points=clicks, scale_factor=1.0,
+             baseline_brightness=np.float64(1.0))               # a stale baseline
+    assert calibrate.refine_saved_calibration(render_board(truth))
+    b = conditions.load_baseline(path)
+    assert b.brightness is not None and b.brightness > 1.0 and b.image_size == (640, 540)
+
+
+def test_a_failing_baseline_does_not_fail_the_calibration(tmp_path, monkeypatch, capsys):
+    from dartscorer import calibrate, conditions
+    path = tmp_path / "board_homography.npz"
+    monkeypatch.setattr(config, "BOARD_HOMOGRAPHY_PATH", path)
+    monkeypatch.setattr(calibrate, "load_crop_roi", lambda: None)
+    monkeypatch.setattr(calibrate, "load_crop_rotation", lambda: 0)
+    monkeypatch.setattr(conditions, "baseline_fields", lambda *a, **k: 1 / 0)
+    assert calibrate.auto_calibrate_board(render_board(true_mapping(k1=0.0)))
+    assert "Picture baseline not saved" in capsys.readouterr().out
+    assert board.load_board_mapping(path) is not None
