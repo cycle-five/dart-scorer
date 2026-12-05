@@ -1,0 +1,181 @@
+"""Remotes for the snapshot store: where objects and manifests are kept.
+
+A remote is a flat key space (`objects/ab/<sha256>`, `snapshots/<name>.json`).
+Every backend implements the same five calls; this module holds the interface,
+the folder backend and the reader of `store.toml`.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import tomllib
+from collections.abc import Iterable
+from pathlib import Path, PurePosixPath
+from typing import Protocol
+
+NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+TMP_MARK = ".tmp-"
+
+
+class BackendError(Exception):
+    """A remote could not do what was asked; the message names the remote."""
+
+
+class Backend(Protocol):
+    name: str
+
+    def list(self, prefix: str) -> dict[str, int]:
+        """Key -> size in bytes for every key under prefix; {} when none."""
+
+    def put_many(self, pairs: Iterable[tuple[Path, str]]) -> None:
+        """Upload (local file, key); a key that exists is left as it is."""
+
+    def get_many(self, pairs: Iterable[tuple[str, Path]]) -> None:
+        """Download (key, local file); parent directories are created."""
+
+    def read(self, key: str) -> bytes:
+        """The key's bytes; KeyError when it is missing."""
+
+    def write(self, key: str, data: bytes, overwrite: bool = False) -> None:
+        """Store bytes; FileExistsError when the key exists and not overwrite."""
+
+
+class FolderBackend:
+    """A remote that is a directory (a mounted share, a second disk)."""
+
+    def __init__(self, name: str, path: Path) -> None:
+        self.name = name
+        self.path = Path(path)
+
+    def _target(self, key: str) -> Path:
+        parts = PurePosixPath(key).parts
+        if not key or key.startswith("/") or ".." in parts:
+            raise BackendError(f"remote {self.name}: bad key {key!r}")
+        return self.path.joinpath(*parts)
+
+    def _fail(self, what: str, err: OSError) -> BackendError:
+        return BackendError(f"remote {self.name}: {what}: {err}")
+
+    def _store(self, final: Path, fill) -> None:
+        """Fill a temporary file beside `final`, then move it into place."""
+        final.parent.mkdir(parents=True, exist_ok=True)
+        tmp = final.with_name(f"{final.name}{TMP_MARK}{os.getpid()}")
+        try:
+            fill(tmp)
+            os.replace(tmp, final)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def list(self, prefix: str) -> dict[str, int]:
+        found: dict[str, int] = {}
+        try:
+            if not self.path.is_dir():
+                return found
+            for p in self.path.rglob("*"):
+                if not p.is_file() or TMP_MARK in p.name:
+                    continue
+                key = p.relative_to(self.path).as_posix()
+                if key.startswith(prefix):
+                    found[key] = p.stat().st_size
+        except OSError as err:
+            raise self._fail(f"cannot list {prefix!r}", err) from err
+        return found
+
+    def put_many(self, pairs: Iterable[tuple[Path, str]]) -> None:
+        for src, key in pairs:
+            final = self._target(key)
+            try:
+                if final.exists():
+                    continue
+                self._store(final, lambda tmp, src=src: shutil.copyfile(src, tmp))
+            except OSError as err:
+                raise self._fail(f"cannot put {src} as {key}", err) from err
+
+    def get_many(self, pairs: Iterable[tuple[str, Path]]) -> None:
+        for key, dest in pairs:
+            source = self._target(key)
+            if not source.is_file():
+                raise BackendError(f"remote {self.name}: no such key {key} (wanted for {dest})")
+            try:
+                dest = Path(dest)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, dest)
+            except OSError as err:
+                raise self._fail(f"cannot get {key} into {dest}", err) from err
+
+    def read(self, key: str) -> bytes:
+        source = self._target(key)
+        try:
+            return source.read_bytes()
+        except (FileNotFoundError, NotADirectoryError):
+            raise KeyError(key) from None
+        except OSError as err:
+            raise self._fail(f"cannot read {key}", err) from err
+
+    def write(self, key: str, data: bytes, overwrite: bool = False) -> None:
+        final = self._target(key)
+        try:
+            if not overwrite and final.exists():
+                raise FileExistsError(key)
+            self._store(final, lambda tmp: tmp.write_bytes(data))
+        except OSError as err:
+            if isinstance(err, FileExistsError):
+                raise
+            raise self._fail(f"cannot write {key}", err) from err
+
+
+def _need(name: str, table: dict, field: str, kind: type = str):
+    value = table.get(field)
+    if not isinstance(value, kind) or (kind is str and not value):
+        raise BackendError(f"remote {name}: {field} is missing or not a {kind.__name__}")
+    return value
+
+
+def make_backend(name: str, table: dict) -> Backend:
+    if not NAME_RE.fullmatch(name):
+        raise BackendError(f"remote name {name!r} must match [A-Za-z0-9_-]+")
+    kind = table.get("kind")
+    if kind == "folder":
+        return FolderBackend(name, Path(_need(name, table, "path")))
+    if kind == "ssh":
+        host = _need(name, table, "host")
+        if host.startswith("-") or re.search(r"\s", host):
+            raise BackendError(f"remote {name}: host {host!r} is not a plain host name")
+        if not _need(name, table, "path").startswith("/"):
+            raise BackendError(f"remote {name}: path must be absolute")
+    elif kind == "s3":
+        _need(name, table, "bucket")
+        _need(name, table, "prefix")
+    else:
+        raise BackendError(f"remote {name}: unknown kind {kind!r}")
+    raise BackendError(f"remote {name}: kind {kind!r} is not built yet")
+
+
+def load_remotes(path: Path) -> tuple[dict[str, Backend], list[str]]:
+    """Read store.toml: (remotes by name, default remote names)."""
+    try:
+        with open(path, "rb") as fh:
+            data = tomllib.load(fh)
+    except FileNotFoundError:
+        raise BackendError(
+            f"no remotes file at {path}; copy store.example.toml to store.toml and edit it"
+        ) from None
+    except (OSError, tomllib.TOMLDecodeError) as err:
+        raise BackendError(f"cannot read {path}: {err}") from err
+    tables = data.get("remote", {})
+    if not isinstance(tables, dict):
+        raise BackendError(f"{path}: [remote] must hold one table per remote")
+    remotes: dict[str, Backend] = {}
+    for name, table in tables.items():
+        if not isinstance(table, dict):
+            raise BackendError(f"{path}: remote {name} is not a table")
+        remotes[name] = make_backend(name, table)
+    default = data.get("default", [])
+    if not isinstance(default, list) or not all(isinstance(d, str) for d in default):
+        raise BackendError(f"{path}: default must be a list of remote names")
+    for d in default:
+        if d not in remotes:
+            raise BackendError(f"{path}: default names {d!r}, which is not a remote")
+    return remotes, default
