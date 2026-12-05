@@ -477,6 +477,7 @@ STORE_REMOTES_PATH = PROJECT_ROOT / "store.toml"
 STORE_INDEX_PATH = PROJECT_ROOT / ".store-index.json"
 STORE_SETTLE_SECONDS = 10.0        # a picture or sound modified more recently than this waits for the next snapshot
 STORE_WRITE_ONCE_SUFFIXES = (".png", ".jpg", ".jpeg", ".wav")
+STORE_BATCH_BYTES = 256 * 1024 * 1024   # pictures and sound are copied and sent in batches of about this size
 
 # Root-relative glob patterns; a directory contributes every file under it.
 STORE_INCLUDE = (

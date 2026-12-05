@@ -189,18 +189,25 @@ def do_push(root, backends, **kw):
 class Wrapped:
     """Delegates to a backend; `after_put` runs once put_many has finished."""
 
-    def __init__(self, inner, after_put=None, fail_after=None, fail_list=False):
+    def __init__(self, inner, after_put=None, fail_after=None, fail_list=False,
+                 after_list=None, fail_get=False):
         self.inner, self.after_put = inner, after_put
         self.fail_after, self.fail_list = fail_after, fail_list
+        self.after_list, self.fail_get = after_list, fail_get
+        self.put_calls = []
         self.name = inner.name
 
     def list(self, prefix):
         if self.fail_list:
             raise BackendError(f"remote {self.name}: down")
-        return self.inner.list(prefix)
+        found = self.inner.list(prefix)
+        if self.after_list:
+            self.after_list()
+        return found
 
     def put_many(self, pairs):
         pairs = list(pairs)
+        self.put_calls.append(len(pairs))
         if self.fail_after is not None:
             self.inner.put_many(pairs[: self.fail_after])
             raise BackendError(f"remote {self.name}: dropped")
@@ -209,6 +216,8 @@ class Wrapped:
             self.after_put()
 
     def get_many(self, pairs):
+        if self.fail_get:
+            raise BackendError(f"remote {self.name}: down")
         self.inner.get_many(pairs)
 
     def read(self, key):
@@ -268,14 +277,61 @@ def test_unsettled_picture_waits(tmp_path):
     assert result.ok
 
 
-def test_picture_changed_during_push_is_left_out(tmp_path):
+def objects_match_their_keys(backend):
+    bad = []
+    for key in backend.list("objects/"):
+        if sha(backend.read(key)) != key.rsplit("/", 1)[-1]:
+            bad.append(key)
+    return bad
+
+
+def test_picture_changed_before_it_is_sent_is_left_out_and_never_stored_under_the_old_hash(tmp_path):
+    root, a = make_tree(tmp_path), remote(tmp_path)
+    target = root / "data/frames/1.png"
+    wrapped = Wrapped(a, after_list=lambda: target.write_bytes(b"rewritten, longer"))
+    result = do_push(root, [wrapped])
+    assert result.changed == ["data/frames/1.png"]
+    assert "data/frames/1.png" not in [e.path for e in result.manifest.files]
+    assert not result.ok
+    assert objects_match_their_keys(a) == []
+    assert store.object_key(sha(b"png-one")) not in a.list("objects/")
+
+
+def test_duplicate_of_a_changed_picture_still_points_at_a_true_object(tmp_path):
+    root, a = make_tree(tmp_path), remote(tmp_path)
+    age(touch(root, "data/verified/1.png", b"png-one"))
+    target = root / "data/frames/1.png"
+    wrapped = Wrapped(a, after_list=lambda: target.write_bytes(b"rewritten, longer"))
+    result = do_push(root, [wrapped])
+    assert result.changed == ["data/frames/1.png"]
+    assert objects_match_their_keys(a) == []
+    entry = next(e for e in result.manifest.files if e.path == "data/verified/1.png")
+    assert a.read(store.object_key(entry.sha256)) == b"png-one"
+    again = do_push(root, [a], now=lambda: NOW + 5, settle_seconds=0.0)
+    assert objects_match_their_keys(a) == []
+    assert [e.path for e in again.manifest.files if e.path.endswith("1.png")] == [
+        "data/frames/1.png", "data/verified/1.png"]
+
+
+def test_picture_changed_after_it_is_sent_is_left_out(tmp_path):
     root, a = make_tree(tmp_path), remote(tmp_path)
     target = root / "data/frames/1.png"
     wrapped = Wrapped(a, after_put=lambda: target.write_bytes(b"rewritten, longer"))
     result = do_push(root, [wrapped])
     assert result.changed == ["data/frames/1.png"]
     assert "data/frames/1.png" not in [e.path for e in result.manifest.files]
-    assert not result.ok
+    assert objects_match_their_keys(a) == []
+
+
+def test_pictures_are_sent_in_batches_bounded_by_size(tmp_path):
+    root, a = make_tree(tmp_path), remote(tmp_path)
+    wrapped = Wrapped(a)
+    result = do_push(root, [wrapped], batch_bytes=10)
+    assert result.ok
+    # the two 7-byte pictures cannot share a 10-byte batch; the text files go first, together
+    assert wrapped.put_calls == [2, 1, 1]
+    assert result.sent_files == {"a": 4}
+    assert objects_match_their_keys(a) == []
 
 
 def test_label_file_appended_during_push_is_stored_as_copied(tmp_path):
@@ -585,13 +641,58 @@ def test_pull_of_the_record_when_named_restores_it(tmp_path):
         assert [r[0] for r in c.execute("SELECT n FROM d ORDER BY n")] == [1, 2, 3]
 
 
-def test_pull_with_no_record_rel_treats_the_record_as_a_file(tmp_path):
+def test_pull_refuses_beside_a_wal_file_even_without_a_record_rel(tmp_path):
     a, result = record_snapshot(tmp_path)
     dest = tmp_path / "out"
     touch(dest, "data/dartscorer.db-wal", b"live")
+    with pytest.raises(StoreError, match="in use"):
+        store.pull(a, result.name, dest)
+    assert not (dest / "data/dartscorer.db").exists()
+    assert not (dest / "data/notes.txt").exists()
+
+
+def test_pull_with_no_record_rel_still_treats_the_record_as_a_file(tmp_path):
+    a, result = record_snapshot(tmp_path)
+    dest = tmp_path / "out"
     pulled = store.pull(a, result.name, dest)
     assert not pulled.record_skipped
     assert "data/dartscorer.db" in pulled.written
+
+
+def test_pull_of_the_record_allows_the_empty_wal_a_push_leaves_behind(tmp_path):
+    a, result = record_snapshot(tmp_path)
+    dest = tmp_path / "out"
+    touch(dest, "data/dartscorer.db-wal", b"")
+    touch(dest, "data/dartscorer.db-shm", b"\0" * 32768)
+    touch(dest, "data/dartscorer.db", b"old")
+    pulled = store.pull(a, result.name, dest, only=["data/dartscorer.db"],
+                        record_rel="data/dartscorer.db", force=True)
+    assert pulled.written == ["data/dartscorer.db"]
+
+
+def test_pull_of_the_record_refuses_an_empty_wal_whose_shm_is_locked(tmp_path):
+    import fcntl
+    import subprocess
+    import sys
+    a, result = record_snapshot(tmp_path)
+    dest = tmp_path / "out"
+    touch(dest, "data/dartscorer.db-wal", b"")
+    shm = touch(dest, "data/dartscorer.db-shm", b"\0" * 32768)
+    holder = subprocess.Popen(
+        [sys.executable, "-c",
+         "import fcntl,sys,time\n"
+         "f=open(sys.argv[1],'r+b'); fcntl.lockf(f, fcntl.LOCK_SH)\n"
+         "print('locked', flush=True); sys.stdin.readline()", str(shm)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "locked"
+        with pytest.raises(StoreError, match="in use"):
+            store.pull(a, result.name, dest, only=["data/dartscorer.db"],
+                       record_rel="data/dartscorer.db")
+    finally:
+        holder.stdin.write("\n")
+        holder.stdin.flush()
+        holder.wait(timeout=10)
 
 
 def test_verify_intact_is_empty(tmp_path):
@@ -667,7 +768,7 @@ def test_copy_snapshot_reports_a_failing_remote_as_a_store_error(tmp_path):
     with pytest.raises(StoreError):
         store.copy_snapshot(a, Wrapped(remote(tmp_path, "b"), fail_list=True), result.name)
     with pytest.raises(StoreError):
-        store.copy_snapshot(Wrapped(a, fail_list=True), remote(tmp_path, "c"), "../bad")
+        store.copy_snapshot(Wrapped(a, fail_get=True), remote(tmp_path, "c"), result.name)
 
 
 def test_pull_keeps_a_file_whose_name_ends_in_part(tmp_path):
@@ -706,3 +807,169 @@ def test_pull_refuses_a_corrupt_object_and_writes_nothing(tmp_path):
     with pytest.raises(StoreError):
         store.pull(a, result.name, dest)
     assert not dest.exists() or not [p for p in dest.rglob("*") if p.is_file()]
+
+
+# ---- final review fixes ----
+
+def test_pull_does_not_use_or_remove_a_local_file_named_like_a_temporary(tmp_path):
+    a = remote(tmp_path)
+    src = tmp_path / "src"
+    age(touch(src, "data/a.txt", b"payload"))
+    result = do_push(src, [a])
+    dest = tmp_path / "out"
+    touch(dest, "data/a.txt.part", b"mine")
+    touch(dest, "data/.a.txt.store-part", b"mine too")
+    pulled = store.pull(a, result.name, dest)
+    assert pulled.written == ["data/a.txt"]
+    assert (dest / "data/a.txt.part").read_bytes() == b"mine"
+    assert (dest / "data/.a.txt.store-part").read_bytes() == b"mine too"
+    assert sorted(p.name for p in (dest / "data").iterdir()) == [".a.txt.store-part", "a.txt", "a.txt.part"]
+
+
+def test_pull_does_not_write_through_a_symlink_at_the_old_temporary_name(tmp_path):
+    a = remote(tmp_path)
+    src = tmp_path / "src"
+    age(touch(src, "data/a.txt", b"payload"))
+    result = do_push(src, [a])
+    dest = tmp_path / "out"
+    victim = tmp_path / "outside.txt"
+    victim.write_bytes(b"precious")
+    (dest / "data").mkdir(parents=True)
+    os.symlink(victim, dest / "data/a.txt.part")
+    store.pull(a, result.name, dest)
+    assert victim.read_bytes() == b"precious"
+    assert os.path.islink(dest / "data/a.txt.part")
+
+
+def test_pull_failure_leaves_a_local_part_file_alone(tmp_path):
+    root, a, result = pushed(tmp_path)
+    victim = next(e for e in result.manifest.files if e.path == "data/notes.txt")
+    corrupt(tmp_path, victim)
+    dest = tmp_path / "out"
+    touch(dest, "data/notes.txt.part", b"mine")
+    with pytest.raises(StoreError):
+        store.pull(a, result.name, dest)
+    assert (dest / "data/notes.txt.part").read_bytes() == b"mine"
+    assert sorted(p.name for p in (dest / "data").iterdir() if p.name.startswith(".")) == []
+
+
+def test_pull_keeps_the_usual_file_mode(tmp_path):
+    a = remote(tmp_path)
+    src = tmp_path / "src"
+    age(touch(src, "data/a.txt", b"payload"))
+    result = do_push(src, [a])
+    store.pull(a, result.name, tmp_path / "out")
+    mode = ((tmp_path / "out/data/a.txt").stat().st_mode) & 0o777
+    umask = os.umask(0)
+    os.umask(umask)
+    assert mode == 0o666 & ~umask
+
+
+def test_record_reached_through_a_symlinked_data_directory_is_stored(tmp_path):
+    root, a = tmp_path / "proj", remote(tmp_path)
+    root.mkdir()
+    big = tmp_path / "bigdisk" / "data"
+    make_db(big / "dartscorer.db")
+    os.symlink(big, root / "data")
+    result = do_push(root, [a], record_path=root / "data/dartscorer.db")
+    assert result.record_error is None
+    assert [e.path for e in result.manifest.files] == ["data/dartscorer.db"]
+
+
+def test_record_outside_the_root_is_stored_under_the_fixed_path(tmp_path):
+    root, a = make_tree(tmp_path), remote(tmp_path)
+    db = tmp_path / "elsewhere" / "whatever.db"
+    make_db(db)
+    result = do_push(root, [a], record_path=db)
+    assert result.record_error is None
+    assert "data/dartscorer.db" in [e.path for e in result.manifest.files]
+    assert "data/notes.txt" in [e.path for e in result.manifest.files]
+
+
+def test_record_that_cannot_be_copied_for_any_reason_never_raises(tmp_path, monkeypatch):
+    root, a = make_tree(tmp_path), remote(tmp_path)
+    db = root / "data/dartscorer.db"
+    make_db(db)
+
+    def boom(*args, **kwargs):
+        raise ValueError("odd")
+
+    monkeypatch.setattr(store, "backup_record", boom)
+    result = do_push(root, [a], record_path=db)
+    assert result.record_error and "odd" in result.record_error
+    assert "data/notes.txt" in [e.path for e in result.manifest.files]
+
+
+def test_unreadable_files_are_listed_and_fail_the_push(tmp_path, monkeypatch):
+    root, a = make_tree(tmp_path), remote(tmp_path)
+    secret_pic = root / "data/frames/1.png"
+    secret_txt = root / "data/notes.txt"
+    secret_pic.chmod(0)
+    secret_txt.chmod(0)
+    try:
+        result = do_push(root, [a])
+    finally:
+        secret_pic.chmod(0o644)
+        secret_txt.chmod(0o644)
+    assert sorted(result.unreadable) == ["data/frames/1.png", "data/notes.txt"]
+    assert not result.ok
+    paths = [e.path for e in result.manifest.files]
+    assert "data/frames/1.png" not in paths and "data/notes.txt" not in paths
+    assert "data/frames/2.png" in paths
+
+
+def test_vanished_files_are_listed_and_fail_the_push(tmp_path, monkeypatch):
+    root, a = make_tree(tmp_path), remote(tmp_path)
+    real = store.select
+    monkeypatch.setattr(store, "select", lambda *args, **kw: real(*args, **kw) + ["data/gone.txt", "data/gone.png"])
+    result = do_push(root, [a])
+    assert sorted(result.unreadable) == ["data/gone.png", "data/gone.txt"]
+    assert not result.ok
+
+
+def test_unreadable_directory_is_listed(tmp_path):
+    root, a = make_tree(tmp_path), remote(tmp_path)
+    locked = root / "data/locked"
+    age(touch(root, "data/locked/x.txt", b"x"))
+    locked.chmod(0)
+    try:
+        result = do_push(root, [a])
+    finally:
+        locked.chmod(0o755)
+    assert any("locked" in p for p in result.unreadable)
+    assert not result.ok
+
+
+def test_manifest_name_must_be_a_snapshot_name():
+    good = Manifest("20261201-000000-x_y", NOW, "", ()).to_bytes()
+    assert Manifest.from_bytes(good).name == "20261201-000000-x_y"
+    for bad in ("../x", "x", "20261201-000000/..", ""):
+        with pytest.raises(StoreError):
+            Manifest.from_bytes(Manifest(bad, NOW, "", ()).to_bytes())
+
+
+def test_copy_refuses_a_manifest_filed_under_another_name(tmp_path):
+    root, a, result = pushed(tmp_path)
+    data = a.read(store.snapshot_key(result.name))
+    a.write(store.snapshot_key("20990101-000000"), data)
+    with pytest.raises(StoreError, match="20990101-000000"):
+        store.copy_snapshot(a, remote(tmp_path, "b"), "20990101-000000")
+    with pytest.raises(StoreError):
+        store.load_manifest(a, "20990101-000000")
+
+
+def test_list_snapshots_reports_what_it_skips(tmp_path):
+    root, a, result = pushed(tmp_path)
+    a.write(store.snapshot_key("20990101-000000"), b"not json")
+    skipped = []
+    found = store.list_snapshots(a, skipped=skipped)
+    assert [m.name for m in found] == [result.name]
+    assert skipped == ["20990101-000000"]
+
+
+def test_pull_latest_names_the_snapshot_and_the_manifests_it_skipped(tmp_path):
+    root, a, result = pushed(tmp_path)
+    a.write(store.snapshot_key("20990101-000000"), b"not json")
+    pulled = store.pull(a, "latest", tmp_path / "out")
+    assert pulled.snapshot == result.name
+    assert pulled.skipped_snapshots == ["20990101-000000"]

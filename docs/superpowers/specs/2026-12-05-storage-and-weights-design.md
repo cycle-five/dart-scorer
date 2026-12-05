@@ -136,10 +136,20 @@ under it. The rules:
   copied into a temporary directory, and the copy is what gets hashed and
   uploaded. Appends are whole lines under a lock, so a copy is at worst one
   line behind.
+- A picture or sound file a remote does not have yet is copied into the
+  temporary directory too, in batches of about `STORE_BATCH_BYTES` (256 MiB)
+  so a first push of many gigabytes does not need that much space at once.
+  The copy is hashed and the copy is uploaded under that hash, so no object on
+  a remote ever differs from its key. If the copy does not match the hash
+  taken earlier (the file was rewritten), another path with the same earlier
+  hash is tried; if none matches, every path with it is left out of the
+  manifest, named in the output, and the push ends non-zero. An object already
+  on the remote is skipped without a copy.
 - After the uploads, each picture's size and modification time are compared
   with what was hashed. One that changed is left out of the manifest, named
-  in the output, and the push ends non-zero. Its object stays on the remote
-  under the hash of what was sent, which harms nothing.
+  in the output, and the push ends non-zero.
+- A file that vanished or cannot be read is left out, named in the output,
+  and the push ends non-zero.
 
 ### Backends
 
@@ -383,8 +393,9 @@ Games part A (issue #7) moves to 0.11.0.
   whose label files differ, weights that are not the trained ones);
   `--unverified` is recorded as such.
 - Pushing under change: a picture newer than the settle time is left out; a
-  picture changed during the push is left out and reported; a label file
-  appended to during the push is stored as the copy that was taken.
+  picture rewritten during the push is never stored under the old hash (every
+  object on the remote hashes to its key), is left out and reported; a label
+  file appended to during the push is stored as the copy that was taken.
 - Pull and the record: skipped by default, refused beside `-wal`, restored
   when named.
 - Nothing touches `data/`, `runs/`, the network or the real `store.toml`.
