@@ -9,6 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
 from dartscorer import tipdata  # noqa: E402
 
@@ -259,7 +260,43 @@ def test_tips_json_records_label_hashes_and_counts(tmp_path, monkeypatch):
     sources = json.loads((tip / "tips.json").read_text())["sources"]
     assert [e["sha256"] for e in sources["labels"]] == [_sha(ann), _sha(labels)]
     assert [e["path"] for e in sources["labels"]] == [str(ann), str(labels)]
-    assert sources["frames"] == {"click": 2, "play": 16}
+    # counted in the train split only: the rest is in tips.json "frames"
+    train = {p.stem for p in (tip / "train" / "images").iterdir()}
+    n_play = sum(tipdata.parse_stem(s) is not None and s.endswith("_8x6")
+                 and not s.startswith("20260101") for s in train)
+    assert sources["frames"] == {"click": len(train) - n_play, "play": n_play}
+    assert sources["include_unverified"] is False
+
+
+def test_sources_count_only_train_frames_and_say_include_unverified(tmp_path, monkeypatch):
+    _collector_frames(tmp_path, n=3)
+    labels = _play_rounds(tmp_path, n_rounds=8)
+    tip = _run_main(monkeypatch, tmp_path, labels, "--include-unverified")
+    data = json.loads((tip / "tips.json").read_text())
+    train = {p.stem for p in (tip / "train" / "images").iterdir()}
+    total = len(data["frames"])
+    assert len(train) < total
+    f = data["sources"]["frames"]
+    assert f["click"] + f["play"] == len(train)
+    assert data["sources"]["include_unverified"] is True
+
+
+def test_a_label_file_that_changes_while_building_aborts(tmp_path, monkeypatch):
+    _collector_frames(tmp_path, n=2)
+    labels = _play_rounds(tmp_path, n_rounds=4)
+    real = build.collect_play_frames
+
+    def racing(path):
+        out = real(path)
+        with open(path, "a") as f:
+            f.write("\n")
+        return out
+
+    monkeypatch.setattr(build, "collect_play_frames", racing)
+    with pytest.raises(SystemExit) as e:
+        _run_main(monkeypatch, tmp_path, labels)
+    assert "changed while" in str(e.value)
+    assert not (tmp_path / "tip").exists()
 
 
 def test_tips_json_omits_play_labels_when_not_used(tmp_path, monkeypatch):
@@ -268,7 +305,7 @@ def test_tips_json_omits_play_labels_when_not_used(tmp_path, monkeypatch):
     tip = _run_main(monkeypatch, tmp_path, labels, "--no-play")
     sources = json.loads((tip / "tips.json").read_text())["sources"]
     assert [e["sha256"] for e in sources["labels"]] == [_sha(ann)]
-    assert sources["frames"] == {"click": 2, "play": 0}
+    assert sources["frames"]["play"] == 0
     tip = _run_main(monkeypatch, tmp_path, tmp_path / "missing.jsonl")
     sources = json.loads((tip / "tips.json").read_text())["sources"]
     assert len(sources["labels"]) == 1 and sources["frames"]["play"] == 0

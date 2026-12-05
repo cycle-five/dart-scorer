@@ -40,6 +40,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -256,16 +257,17 @@ def main():
     args = parser.parse_args()
 
     # Hash each label file before reading it, so the hash is of what was read.
-    label_files = []
+    label_files, label_paths = [], []
     annotations = config.DATASET_DIR / "annotations.jsonl"
     if annotations.exists():
         label_files.append(label_source(annotations))
+        label_paths.append(annotations)
     frames, skipped = collect_frames(config.DATASET_DIR,
                                      trusted_only=not args.include_unverified)
-    n_click = len(frames)
     play, play_skipped = {}, Counter()
     if not args.no_play and Path(args.labels).exists():
         label_files.append(label_source(args.labels))
+        label_paths.append(Path(args.labels))
         play, play_skipped = collect_play_frames(args.labels)
     frames.update(play)
     if not frames:
@@ -304,12 +306,20 @@ def main():
     leaks = tipdata.count_leaks(train, val, groups) + tipdata.count_leaks(train + val, test, groups)
     print(f"  rounds shared between splits: {leaks}")
 
+    # A file that grew while it was read (the collector, a label-page save) is
+    # not the file whose hash would be recorded: stop rather than record it.
+    for path, before in zip(label_paths, label_files):
+        if label_source(path)["sha256"] != before["sha256"]:
+            sys.exit(f"{path} changed while the dataset was being built: run this again")
+
     if args.stats:
         return
     write_dataset(config.TIP_DATASET_DIR, frames,
                   {"train": train, "val": val, "test": test}, args.format,
                   sources={"labels": label_files,
-                           "frames": {"click": n_click, "play": len(play)}})
+                           "frames": {"click": sum(s not in play for s in train),
+                                      "play": sum(s in play for s in train)},
+                           "include_unverified": bool(args.include_unverified)})
     print(f"\nWrote {config.TIP_DATASET_DIR} ({args.format}).")
     print("Next: uv run train --tip")
 

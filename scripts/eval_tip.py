@@ -93,13 +93,21 @@ def build_metrics(n_gt, n_found, n_false, frames_exact, errs_px, errs_mm, seg_ok
     }
 
 
-def write_eval_json(path, weights_path, split, n_frames, conf, imgsz, metrics, now):
-    """Write the evaluation record, naming the weights by SHA-256 (atomic)."""
+def file_sha256(path):
     h = hashlib.sha256()
-    with open(weights_path, "rb") as f:
+    with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
-    record = {"format": 1, "weights_sha256": h.hexdigest(), "split": split,
+    return h.hexdigest()
+
+
+def write_eval_json(path, weights_sha256, split, n_frames, conf, imgsz, metrics, now,
+                    dataset_sha256=None):
+    """Write the evaluation record (atomic). The weights are named by the hash
+    taken BEFORE they were evaluated, the dataset by the hash of the tips.json
+    that was evaluated on."""
+    record = {"format": 1, "weights_sha256": weights_sha256, "split": split,
+              "dataset_sha256": dataset_sha256,
               "frames": n_frames, "conf": conf, "imgsz": imgsz, "created": now,
               "metrics": metrics}
     path = str(path)
@@ -139,7 +147,10 @@ def main():
         sys.exit("No tip dataset. Run: uv run python scripts/build_tip_dataset.py")
     if not os.path.exists(args.weights):
         sys.exit(f"No weights at {args.weights}. Run: uv run train --tip")
-    frames = json.loads(meta_path.read_text())["frames"]
+    meta_bytes = meta_path.read_bytes()
+    dataset_sha = hashlib.sha256(meta_bytes).hexdigest()
+    weights_sha = file_sha256(args.weights)   # before the model is loaded
+    frames = json.loads(meta_bytes)["frames"]
     img_dir = config.TIP_DATASET_DIR / args.split / "images"
     paths = image_paths(img_dir)
     stems = sorted(paths)
@@ -226,11 +237,11 @@ def main():
         print("\nNo board homography: skipped scoring accuracy.")
 
     if args.json:
-        write_eval_json(args.json, args.weights, args.split, len(stems), args.conf,
+        write_eval_json(args.json, weights_sha, args.split, len(stems), args.conf,
                         args.imgsz,
                         build_metrics(n_gt, n_found, n_false, frames_exact, errs_px,
                                       errs_mm, seg_ok, n_known),
-                        time.time())
+                        time.time(), dataset_sha256=dataset_sha)
         print(f"Wrote {args.json}")
 
 

@@ -63,9 +63,13 @@ def test_write_eval_json_names_the_weights(tmp_path):
     weights.write_bytes(b"fake weights" * 1000)
     out = tmp_path / "eval.json"
     metrics = evaltip.build_metrics(1, 1, 0, 1, [1.0], [1.0], 1, 1)
-    evaltip.write_eval_json(out, weights, "test", 5, 0.25, 640, metrics, 1234.5)
+    sha = evaltip.file_sha256(weights)
+    assert sha == hashlib.sha256(weights.read_bytes()).hexdigest()
+    evaltip.write_eval_json(out, sha, "test", 5, 0.25, 640, metrics, 1234.5,
+                            dataset_sha256="d" * 64)
     data = json.loads(out.read_text())
-    assert data["weights_sha256"] == hashlib.sha256(weights.read_bytes()).hexdigest()
+    assert data["weights_sha256"] == sha
+    assert data["dataset_sha256"] == "d" * 64
     assert data["format"] == 1 and data["split"] == "test" and data["frames"] == 5
     assert data["conf"] == 0.25 and data["imgsz"] == 640 and data["created"] == 1234.5
     assert data["metrics"] == metrics
@@ -77,7 +81,8 @@ def test_write_eval_json_removes_its_temp_file_on_failure(tmp_path):
     weights.write_bytes(b"w")
     out = tmp_path / "eval.json"
     try:
-        evaltip.write_eval_json(out, weights, "test", 1, 0.25, 640, {"x": object()}, 1.0)
+        evaltip.write_eval_json(out, "a" * 64, "test", 1, 0.25, 640, {"x": object()}, 1.0,
+                                dataset_sha256="d" * 64)
     except TypeError:
         pass
     else:
