@@ -644,3 +644,65 @@ def test_copy_snapshot_between_remotes(tmp_path):
         store.copy_snapshot(a, other, result.name)
     with pytest.raises(StoreError):
         store.copy_snapshot(a, b, "20000101-000000")
+
+
+def corrupt(tmp_path, entry, name="a"):
+    path = tmp_path / f"remote-{name}" / store.object_key(entry.sha256)
+    path.write_bytes(b"x" * entry.size)
+
+
+def test_copy_snapshot_refuses_a_corrupt_source_object(tmp_path):
+    root, a, result = pushed(tmp_path)
+    victim = next(e for e in result.manifest.files if e.path == "data/notes.txt")
+    corrupt(tmp_path, victim)
+    b = remote(tmp_path, "b")
+    with pytest.raises(StoreError, match=victim.sha256[:12]):
+        store.copy_snapshot(a, b, result.name)
+    assert store.object_key(victim.sha256) not in b.list("objects/")
+    assert b.list("snapshots/") == {}
+
+
+def test_copy_snapshot_reports_a_failing_remote_as_a_store_error(tmp_path):
+    root, a, result = pushed(tmp_path)
+    with pytest.raises(StoreError):
+        store.copy_snapshot(a, Wrapped(remote(tmp_path, "b"), fail_list=True), result.name)
+    with pytest.raises(StoreError):
+        store.copy_snapshot(Wrapped(a, fail_list=True), remote(tmp_path, "c"), "../bad")
+
+
+def test_pull_keeps_a_file_whose_name_ends_in_part(tmp_path):
+    a = remote(tmp_path)
+    src = tmp_path / "src"
+    age(touch(src, "data/notes.part", b"same bytes"))
+    age(touch(src, "data/notes2.txt", b"same bytes"))
+    result = do_push(src, [a])
+    assert result.ok
+    dest = tmp_path / "out"
+    store.pull(a, result.name, dest)
+    assert (dest / "data/notes.part").read_bytes() == b"same bytes"
+    assert (dest / "data/notes2.txt").read_bytes() == b"same bytes"
+
+
+def test_pull_compares_normalised_paths(tmp_path):
+    a = remote(tmp_path)
+    put_manifest(a, "20261201-000000", [Entry("data/x.txt", sha(b"1"), 1), Entry("./data//x.txt", sha(b"2"), 1)])
+    with pytest.raises(StoreError):
+        store.pull(a, "20261201-000000", tmp_path / "out")
+
+
+def test_pull_refuses_a_path_that_is_a_parent_of_another(tmp_path):
+    a = remote(tmp_path)
+    put_manifest(a, "20261201-000000", [Entry("data/a", sha(b"1"), 1), Entry("data/a/b", sha(b"2"), 1)])
+    with pytest.raises(StoreError):
+        store.pull(a, "20261201-000000", tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_pull_refuses_a_corrupt_object_and_writes_nothing(tmp_path):
+    root, a, result = pushed(tmp_path)
+    victim = next(e for e in result.manifest.files if e.path == "data/notes.txt")
+    corrupt(tmp_path, victim)
+    dest = tmp_path / "out"
+    with pytest.raises(StoreError):
+        store.pull(a, result.name, dest)
+    assert not dest.exists() or not [p for p in dest.rglob("*") if p.is_file()]

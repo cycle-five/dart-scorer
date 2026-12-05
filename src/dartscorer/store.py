@@ -432,12 +432,18 @@ def _check_paths(manifest: Manifest, dest: Path) -> None:
         pure = PurePosixPath(rel)
         if not rel or pure.is_absolute() or ".." in pure.parts or "\\" in rel or "\0" in rel:
             raise StoreError(f"snapshot {manifest.name}: unsafe path {rel!r}")
-        if rel in seen:
+        norm = pure.as_posix()
+        if norm == ".":
+            raise StoreError(f"snapshot {manifest.name}: unsafe path {rel!r}")
+        if norm in seen:
             raise StoreError(f"snapshot {manifest.name}: path {rel!r} is listed twice")
-        seen.add(rel)
-        target = (dest / rel).resolve()
+        seen.add(norm)
+        target = (dest / norm).resolve()
         if target != base and base not in target.parents:
             raise StoreError(f"snapshot {manifest.name}: path {rel!r} leads outside {dest}")
+    for norm in seen:
+        if any(parent.as_posix() in seen for parent in PurePosixPath(norm).parents):
+            raise StoreError(f"snapshot {manifest.name}: {norm!r} is both a file and a directory")
 
 
 def _kept_name(path: Path, now: float) -> Path:
@@ -501,13 +507,15 @@ def pull(
                 continue
         todo.append(entry)
 
-    parts: dict[str, Path] = {}   # sha -> the first .part file holding that content
+    parts: dict[str, Path] = {}   # sha -> a file holding that content
+    temps: set[Path] = set()      # .part files not yet moved into place
     try:
         first: list[tuple[str, Path]] = []
         for entry in todo:
             if entry.sha256 not in parts:
                 part = (dest / entry.path).with_name((dest / entry.path).name + ".part")
                 parts[entry.sha256] = part
+                temps.add(part)
                 first.append((object_key(entry.sha256), part))
         try:
             backend.get_many(first)
@@ -527,6 +535,7 @@ def pull(
                 result.replaced[entry.path] = kept.relative_to(dest).as_posix()
             if part.parent == final.parent and part.name == final.name + ".part":
                 os.replace(part, final)
+                temps.discard(part)
                 parts[entry.sha256] = final   # later duplicates copy from the finished file
             else:
                 tmp = final.with_name(final.name + ".part")
@@ -537,7 +546,7 @@ def pull(
     except OSError as exc:
         raise StoreError(f"cannot write into {dest}: {exc}") from exc
     finally:
-        for leftover in {p for p in parts.values() if p.name.endswith(".part")}:
+        for leftover in temps:
             leftover.unlink(missing_ok=True)
     return result
 
@@ -599,6 +608,13 @@ def verify(backend: Backend, name: str | None = None, *, deep: bool = False) -> 
 
 def copy_snapshot(source: Backend, target: Backend, name: str) -> int:
     """Copy one snapshot's objects and manifest to another remote; returns objects copied."""
+    try:
+        return _copy_snapshot(source, target, name)
+    except BackendError as exc:
+        raise StoreError(f"cannot copy snapshot {name}: {exc}") from exc
+
+
+def _copy_snapshot(source: Backend, target: Backend, name: str) -> int:
     key = snapshot_key(name)
     try:
         data = source.read(key)
@@ -621,6 +637,9 @@ def copy_snapshot(source: Backend, target: Backend, name: str) -> int:
         with tempfile.TemporaryDirectory(prefix="dartscorer-copy-") as tmp:
             pairs = [(object_key(s), Path(tmp) / s) for s in batch]
             source.get_many(pairs)
+            for s, (_, p) in zip(batch, pairs):
+                if file_sha256(p) != s:
+                    raise StoreError(f"object {s} is corrupt on {source.name}; nothing was copied for it")
             target.put_many((p, k) for k, p in pairs)
     try:
         target.write(key, data)
