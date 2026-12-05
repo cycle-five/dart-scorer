@@ -1,6 +1,7 @@
 """Snapshot store: file selection, hashing and manifests.
 
-Pure and local: nothing here touches a remote.
+Selection, hashing and manifests are pure and local; push, status and list
+talk to the backends they are given, and only ever add keys.
 """
 
 from __future__ import annotations
@@ -9,11 +10,18 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass
+import shutil
+import sqlite3
+import tempfile
+import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
+from urllib.parse import quote
+
+from dartscorer.storebackends import Backend, BackendError
 
 MANIFEST_FORMAT = 1
 _LABEL_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -172,3 +180,216 @@ class HashIndex:
         tmp = self._path.with_name(self._path.name + ".tmp")
         tmp.write_text(json.dumps(self._entries, sort_keys=True, separators=(",", ":")), encoding="utf-8")
         os.replace(tmp, self._path)
+
+
+WRITE_ONCE_DEFAULT = (".png", ".jpg", ".jpeg", ".wav")
+
+
+def backup_record(source: Path, dest: Path) -> None:
+    """Copy a SQLite database consistently with the backup API; source is opened read-only."""
+    src = dst = None
+    try:
+        uri = f"file:{quote(str(Path(source).resolve()))}?mode=ro"
+        src = sqlite3.connect(uri, uri=True)
+        dst = sqlite3.connect(str(dest))
+        src.backup(dst)
+    except (sqlite3.Error, OSError) as exc:
+        raise StoreError(f"cannot copy the record {source}: {exc}") from exc
+    finally:
+        for conn in (dst, src):
+            if conn is not None:
+                conn.close()
+
+
+@dataclass
+class PushResult:
+    name: str
+    manifest: Manifest | None = None
+    sent_files: dict[str, int] = field(default_factory=dict)
+    sent_bytes: dict[str, int] = field(default_factory=dict)
+    unsettled: list[str] = field(default_factory=list)
+    changed: list[str] = field(default_factory=list)
+    record_error: str | None = None
+    errors: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors and not self.changed and self.record_error is None
+
+
+def _is_write_once(rel: str, write_once: Sequence[str]) -> bool:
+    return rel.lower().endswith(tuple(s.lower() for s in write_once))
+
+
+def _split_settled(
+    root: Path, selected: Sequence[str], write_once: Sequence[str], settle_seconds: float,
+    now: Callable[[], float],
+) -> tuple[list[str], list[str], list[str]]:
+    """(write-once files that are settled, other files, write-once files still new)."""
+    settled: list[str] = []
+    others: list[str] = []
+    unsettled: list[str] = []
+    cutoff = now() - settle_seconds
+    for rel in selected:
+        if not _is_write_once(rel, write_once):
+            others.append(rel)
+            continue
+        try:
+            mtime = (root / rel).stat().st_mtime
+        except OSError:
+            continue  # vanished since the selection
+        (unsettled if mtime > cutoff else settled).append(rel)
+    return settled, others, unsettled
+
+
+def _missing_objects(backend: Backend, wanted: dict[str, tuple[Path, int]]) -> list[tuple[str, Path, int]]:
+    have = backend.list("objects/")
+    return [(sha, p, size) for sha, (p, size) in sorted(wanted.items()) if object_key(sha) not in have]
+
+
+def push(
+    root: Path,
+    backends: Sequence[Backend],
+    *,
+    include: Sequence[str],
+    exclude: Sequence[str],
+    label: str | None = None,
+    note: str = "",
+    record_path: Path | None = None,
+    index: HashIndex | None = None,
+    settle_seconds: float = 10.0,
+    write_once: Sequence[str] = WRITE_ONCE_DEFAULT,
+    now: Callable[[], float] = time.time,
+) -> PushResult:
+    root = Path(root)
+    index = index if index is not None else HashIndex(None)
+    name = snapshot_name(now(), label)
+    result = PushResult(name=name)
+    selected = select(root, include, exclude)
+    settled, others, result.unsettled = _split_settled(root, selected, write_once, settle_seconds, now)
+
+    with tempfile.TemporaryDirectory(prefix="dartscorer-store-") as tmp:
+        tmp_root = Path(tmp)
+        entries: dict[str, Entry] = {}
+        objects: dict[str, tuple[Path, int]] = {}   # sha -> (file to upload, size)
+        stats: dict[str, tuple[int, int]] = {}      # write-once rel -> (size, mtime_ns) when hashed
+
+        for rel in others:
+            copy = tmp_root / "files" / rel
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(root / rel, copy)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise StoreError(f"cannot copy {rel}: {exc}") from exc
+            sha = file_sha256(copy)
+            size = copy.stat().st_size
+            entries[rel] = Entry(rel, sha, size)
+            objects.setdefault(sha, (copy, size))
+
+        if record_path is not None and Path(record_path).exists():
+            rel = Path(record_path).resolve().relative_to(root.resolve()).as_posix()
+            copy = tmp_root / "record" / rel
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                backup_record(Path(record_path), copy)
+            except StoreError as exc:
+                result.record_error = str(exc)
+            else:
+                sha = file_sha256(copy)
+                size = copy.stat().st_size
+                entries[rel] = Entry(rel, sha, size)
+                objects.setdefault(sha, (copy, size))
+
+        for rel in settled:
+            path = root / rel
+            try:
+                st = path.stat()
+                sha = index.sha256(root, rel)
+            except OSError:
+                continue
+            stats[rel] = (st.st_size, st.st_mtime_ns)
+            entries[rel] = Entry(rel, sha, st.st_size)
+            objects.setdefault(sha, (path, st.st_size))
+
+        for backend in backends:
+            result.sent_files[backend.name] = 0
+            result.sent_bytes[backend.name] = 0
+            try:
+                missing = _missing_objects(backend, objects)
+                backend.put_many((p, object_key(sha)) for sha, p, _ in missing)
+                result.sent_files[backend.name] = len(missing)
+                result.sent_bytes[backend.name] = sum(size for _, _, size in missing)
+            except BackendError as exc:
+                result.errors[backend.name] = str(exc)
+
+        for rel, (size, mtime_ns) in stats.items():
+            try:
+                st = (root / rel).stat()
+                same = (st.st_size, st.st_mtime_ns) == (size, mtime_ns)
+            except OSError:
+                same = False
+            if not same:
+                result.changed.append(rel)
+                del entries[rel]
+
+        manifest = Manifest(name, now(), note, tuple(sorted(entries.values(), key=lambda e: e.path)))
+        result.manifest = manifest
+        for backend in backends:
+            if backend.name in result.errors:
+                continue
+            try:
+                backend.write(snapshot_key(name), manifest.to_bytes())
+            except FileExistsError:
+                result.errors[backend.name] = f"snapshot {name} already exists on {backend.name}"
+            except BackendError as exc:
+                result.errors[backend.name] = str(exc)
+
+    index.save()
+    return result
+
+
+def status(
+    root: Path,
+    backend: Backend,
+    *,
+    include: Sequence[str],
+    exclude: Sequence[str],
+    index: HashIndex | None = None,
+    settle_seconds: float = 10.0,
+    write_once: Sequence[str] = WRITE_ONCE_DEFAULT,
+    now: Callable[[], float] = time.time,
+) -> list[Entry]:
+    """The files a push would upload now, one entry per distinct content."""
+    root = Path(root)
+    index = index if index is not None else HashIndex(None)
+    selected = select(root, include, exclude)
+    settled, others, _ = _split_settled(root, selected, write_once, settle_seconds, now)
+    have = backend.list("objects/")
+    seen: set[str] = set()
+    pending: list[Entry] = []
+    for rel in sorted(settled + others):
+        try:
+            sha = index.sha256(root, rel) if rel in settled else file_sha256(root / rel)
+            size = (root / rel).stat().st_size
+        except OSError:
+            continue
+        if sha in seen or object_key(sha) in have:
+            continue
+        seen.add(sha)
+        pending.append(Entry(rel, sha, size))
+    index.save()
+    return pending
+
+
+def list_snapshots(backend: Backend) -> list[Manifest]:
+    found: list[Manifest] = []
+    for key in sorted(backend.list("snapshots/")):
+        if not key.endswith(".json"):
+            continue
+        try:
+            found.append(Manifest.from_bytes(backend.read(key)))
+        except (StoreError, KeyError):
+            continue
+    return sorted(found, key=lambda m: m.name, reverse=True)
