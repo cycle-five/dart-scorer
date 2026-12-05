@@ -36,6 +36,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -175,7 +176,22 @@ def label_lines(rec, fmt):
     return lines
 
 
-def write_dataset(out_dir, frames, splits, fmt):
+def label_source(path):
+    """{"path", "sha256"} for a label file: the path relative to the project
+    (forward slashes) when it is inside it, else absolute."""
+    path = Path(path)
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    try:
+        shown = path.resolve().relative_to(Path(config.PROJECT_ROOT).resolve()).as_posix()
+    except ValueError:
+        shown = str(path.resolve())
+    return {"path": shown, "sha256": h.hexdigest()}
+
+
+def write_dataset(out_dir, frames, splits, fmt, sources=None):
     if out_dir.exists():
         shutil.rmtree(out_dir)
     for name, stems in splits.items():
@@ -205,7 +221,10 @@ def write_dataset(out_dir, frames, splits, fmt):
     meta = {stem: {"w": frames[stem]["w"], "h": frames[stem]["h"],
                    "darts": frames[stem]["darts"]}
             for stems in splits.values() for stem in stems}
-    (out_dir / "tips.json").write_text(json.dumps({"format": fmt, "frames": meta}))
+    tips = {"format": fmt, "frames": meta}
+    if sources is not None:
+        tips["sources"] = sources
+    (out_dir / "tips.json").write_text(json.dumps(tips))
 
 
 def main():
@@ -229,10 +248,17 @@ def main():
     parser.add_argument("--stats", action="store_true", help="Report only, write nothing")
     args = parser.parse_args()
 
+    # Hash each label file before reading it, so the hash is of what was read.
+    label_files = []
+    annotations = config.DATASET_DIR / "annotations.jsonl"
+    if annotations.exists():
+        label_files.append(label_source(annotations))
     frames, skipped = collect_frames(config.DATASET_DIR,
                                      trusted_only=not args.include_unverified)
+    n_click = len(frames)
     play, play_skipped = {}, Counter()
     if not args.no_play and Path(args.labels).exists():
+        label_files.append(label_source(args.labels))
         play, play_skipped = collect_play_frames(args.labels)
     frames.update(play)
     if not frames:
@@ -274,7 +300,9 @@ def main():
     if args.stats:
         return
     write_dataset(config.TIP_DATASET_DIR, frames,
-                  {"train": train, "val": val, "test": test}, args.format)
+                  {"train": train, "val": val, "test": test}, args.format,
+                  sources={"labels": label_files,
+                           "frames": {"click": n_click, "play": len(play)}})
     print(f"\nWrote {config.TIP_DATASET_DIR} ({args.format}).")
     print("Next: uv run train --tip")
 

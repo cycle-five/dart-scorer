@@ -24,11 +24,13 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import math
 import os
 import statistics
 import sys
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -68,6 +70,45 @@ def image_paths(img_dir):
     return out
 
 
+def _p90(values):
+    q = sorted(values)
+    return q[int(0.9 * (len(q) - 1))]
+
+
+def build_metrics(n_gt, n_found, n_false, frames_exact, errs_px, errs_mm, seg_ok, n_known):
+    """The numbers of the report as a dict; each value a number or None."""
+    mapped = bool(errs_mm)
+    return {
+        "darts": n_gt,
+        "found": n_found,
+        "false_detections": n_false,
+        "frames_exact": frames_exact,
+        "tip_error_px_median": statistics.median(errs_px) if errs_px else None,
+        "tip_error_px_p90": _p90(errs_px) if errs_px else None,
+        "tip_error_mm_median": statistics.median(errs_mm) if mapped else None,
+        "tip_error_mm_p90": _p90(errs_mm) if mapped else None,
+        "scored_right": seg_ok if mapped else None,
+        "scored_known": n_known if mapped else None,
+        "end_to_end": seg_ok / n_known if mapped and n_known else None,
+    }
+
+
+def write_eval_json(path, weights_path, split, n_frames, conf, imgsz, metrics, now):
+    """Write the evaluation record, naming the weights by SHA-256 (atomic)."""
+    h = hashlib.sha256()
+    with open(weights_path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    record = {"format": 1, "weights_sha256": h.hexdigest(), "split": split,
+              "frames": n_frames, "conf": conf, "imgsz": imgsz, "created": now,
+              "metrics": metrics}
+    path = str(path)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+
+
 def pct(n, d):
     return f"{n}/{d} ({n / d:.1%})" if d else "n/a"
 
@@ -82,6 +123,8 @@ def main():
                         help="Only frames from this day onward")
     parser.add_argument("--max-dist", type=float, default=20.0,
                         help="Max pixels between a prediction and a click to count as found")
+    parser.add_argument("--json", type=str, default=None, metavar="PATH",
+                        help="Also write the numbers as JSON, naming the weights by hash")
     args = parser.parse_args()
 
     from ultralytics import YOLO
@@ -176,6 +219,14 @@ def main():
                 print("  ", *row)
     else:
         print("\nNo board homography: skipped scoring accuracy.")
+
+    if args.json:
+        write_eval_json(args.json, args.weights, args.split, len(stems), args.conf,
+                        args.imgsz,
+                        build_metrics(n_gt, n_found, n_false, frames_exact, errs_px,
+                                      errs_mm, seg_ok, n_known),
+                        time.time())
+        print(f"Wrote {args.json}")
 
 
 if __name__ == "__main__":

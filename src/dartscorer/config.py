@@ -235,6 +235,13 @@ TIP_RUNS_DIR = PROJECT_ROOT / "runs" / "tip"
 TIP_RUN_NAME = "darttip"
 TIP_WEIGHTS_PATH = TIP_RUNS_DIR / TIP_RUN_NAME / "weights" / "best.pt"
 
+# Files beside published weights, and where they are published.
+TRAINED_ON_NAME = "trained_on.json"
+EVAL_JSON_NAME = "eval.json"
+WEIGHTS_INFO_NAME = "weights.json"
+HF_REPO_ID = ""
+PROJECT_URL = "https://github.com/cycle-five/dart-scorer"
+
 # Segment model: 62 classes, predicts the segment directly from appearance.
 SEGMENT_WEIGHTS_PATH = PROJECT_ROOT / "runs" / "detect" / "dartscorer" / "weights" / "best.pt"
 

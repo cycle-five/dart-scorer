@@ -229,3 +229,73 @@ def test_what_the_label_store_writes_is_what_the_builder_reads(tmp_path):
                                    {"tip_x": 5, "tip_y": 1, "segment": None}]
     assert {f["round"] for f in frames.values()} == {rid}
     assert len(set(build.round_groups(frames).values())) == 1
+
+
+def _collector_frames(tmp_path, n=2):
+    """n clicked collector frames (8x6 PNGs) in tmp_path/v3, as collect_frames reads them."""
+    ds = tmp_path / "v3"
+    (ds / "images").mkdir(parents=True, exist_ok=True)
+    (ds / "labels").mkdir(parents=True, exist_ok=True)
+    recs = []
+    for i in range(n):
+        stem = f"20260101_12000{i}_000_raw_8x6"
+        cv2.imwrite(str(ds / "images" / f"{stem}.png"), np.full((6, 8, 3), 90, np.uint8))
+        (ds / "labels" / f"{stem}.txt").write_text("0 0.25 0.5 0.1 0.1\n")
+        recs.append({"filename": f"{stem}.png", "source": "click",
+                     "darts": [{"tip_x": 2, "tip_y": 3, "segment": "S20"}]})
+    (ds / "annotations.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
+    return ds / "annotations.jsonl"
+
+
+def _sha(path):
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def test_tips_json_records_label_hashes_and_counts(tmp_path, monkeypatch):
+    ann = _collector_frames(tmp_path, n=2)
+    labels = _play_rounds(tmp_path, n_rounds=8)
+    tip = _run_main(monkeypatch, tmp_path, labels)
+    sources = json.loads((tip / "tips.json").read_text())["sources"]
+    assert [e["sha256"] for e in sources["labels"]] == [_sha(ann), _sha(labels)]
+    assert [e["path"] for e in sources["labels"]] == [str(ann), str(labels)]
+    assert sources["frames"] == {"click": 2, "play": 16}
+
+
+def test_tips_json_omits_play_labels_when_not_used(tmp_path, monkeypatch):
+    ann = _collector_frames(tmp_path, n=2)
+    labels = _play_rounds(tmp_path, n_rounds=2)
+    tip = _run_main(monkeypatch, tmp_path, labels, "--no-play")
+    sources = json.loads((tip / "tips.json").read_text())["sources"]
+    assert [e["sha256"] for e in sources["labels"]] == [_sha(ann)]
+    assert sources["frames"] == {"click": 2, "play": 0}
+    tip = _run_main(monkeypatch, tmp_path, tmp_path / "missing.jsonl")
+    sources = json.loads((tip / "tips.json").read_text())["sources"]
+    assert len(sources["labels"]) == 1 and sources["frames"]["play"] == 0
+
+
+def test_label_path_inside_the_project_is_relative(tmp_path, monkeypatch):
+    _collector_frames(tmp_path, n=2)
+    labels = _play_rounds(tmp_path, n_rounds=2)
+    monkeypatch.setattr(build.config, "PROJECT_ROOT", tmp_path)
+    tip = _run_main(monkeypatch, tmp_path, labels)
+    sources = json.loads((tip / "tips.json").read_text())["sources"]
+    assert [e["path"] for e in sources["labels"]] == ["v3/annotations.jsonl", "play_labels.jsonl"]
+
+
+def test_frames_key_is_unchanged(tmp_path, monkeypatch):
+    _collector_frames(tmp_path, n=2)
+    labels = _play_rounds(tmp_path, n_rounds=2)
+    tip = _run_main(monkeypatch, tmp_path, labels)
+    data = json.loads((tip / "tips.json").read_text())
+    assert data["format"] == "tipbox"
+    assert len(data["frames"]) == 2 + 4
+    assert data["frames"]["20260101_120000_000_raw_8x6"] == {
+        "w": 8, "h": 6, "darts": [{"tip_x": 2, "tip_y": 3, "segment": "S20"}]}
+
+
+def test_stats_writes_nothing(tmp_path, monkeypatch):
+    _collector_frames(tmp_path, n=2)
+    labels = _play_rounds(tmp_path, n_rounds=2)
+    tip = _run_main(monkeypatch, tmp_path, labels, "--stats")
+    assert not tip.exists()
