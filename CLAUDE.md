@@ -76,6 +76,19 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds
 - Calibration refuses a board with darts in it (a dart across the double ring breaks the band it looks for); the refusal says so. `calibrate --crop` keeps a differing old crop as `crop_roi.<timestamp>.npz`.
 - Spec: `docs/superpowers/specs/2026-12-02-picture-check-design.md`.
 
+## The snapshot store (0.9.0)
+
+- `uv run store` copies the data to remotes: a folder, an SSH host (system `rsync`) or an S3 bucket (`boto3`). Remotes are append-only. No code path deletes or overwrites `objects/...` or `snapshots/...`; only `probe/check` is rewritten.
+- Layout on a remote: `objects/<first two hex>/<sha256>` and `snapshots/<name>.json`. A manifest is written last, so a listed snapshot is complete. Names are `YYYYMMDD-HHMMSS` (UTC) plus an optional `-label`.
+- A snapshot holds what `STORE_INCLUDE` selects and leaves out `STORE_EXCLUDE` (both in `config.py`): the pictures, labels, clicks, play frames, audio, calibration files and the two weights files, not what is rebuilt (`data/tip`, train/val splits, caches) or `data/demo`.
+- The dart record is copied with SQLite's backup API from a read-only connection and stored as `data/dartscorer.db`. The live file is never copied and the record is never written. `pull` skips the record unless it is named with `--only data/dartscorer.db`, and then refuses while `-wal` or `-shm` exist beside it.
+- Pictures and sound settle: one modified in the last `STORE_SETTLE_SECONDS` waits for the next snapshot, and one that changed during the push, vanished or cannot be read is left out of the manifest (exit 1). Every file is copied to a temporary directory first (pictures and sound in batches of about `STORE_BATCH_BYTES`), and the copy is hashed and sent, so no object on a remote differs from its key.
+- `pull` never deletes a local file and never overwrites a differing one without `--force`, which keeps the old file as `<name>.<timestamp>`.
+- `store.toml` (remotes) and `.store-index.json` (hash cache) are gitignored. `store.toml` holds no secrets: ssh uses `~/.ssh/config`, s3 uses an AWS profile.
+- Nothing in the scorer, collector or label page imports the store.
+- Never run `store` against the real data to try it, and never in tests: tests use `tmp_path` and fake backends. `main()` takes `root`, `remotes_path` and `index_path` for this.
+- Docs: `docs/store.md`. Spec: `docs/superpowers/specs/2026-12-05-storage-and-weights-design.md` (Part 2, weights on Hugging Face, is not built).
+
 ## Project layout
 
 ```
@@ -104,6 +117,9 @@ src/dartscorer/     Core package (installed via uv)
   labelpage.py      The Label page (/label): click the tips on saved play frames
   conditions.py     Picture measures (light, colour, focus, ring fit), the calibration baseline, and their comparison
   picturecheck.py   PictureCheck: the scorer's warning band when the picture no longer matches the calibration
+  storebackends.py  Snapshot store remotes: folder, ssh (rsync) and s3 (boto3) backends, and the remotes file loader
+  store.py          Snapshot store: file selection, hash index, push, pull, verify, copy, check
+  storecli.py       `uv run store`: argument parsing, output lines and exit codes
 
 scripts/            Ad-hoc utilities (run with uv run python scripts/...)
   analyze_data.py        Training data distribution heatmap
@@ -122,11 +138,12 @@ scripts/            Ad-hoc utilities (run with uv run python scripts/...)
   backfill_board_positions.py  Fill board positions for pre-0.4.0 darts; --dry-run, --db
 
 obs/                Local files for OBS browser sources (board.html, scoreboard.html)
-docs/               Documentation (ARCHITECTURE.md, V2_PLAN.md, prompt.md)
+store.example.toml  Example remotes file; copy to store.toml (gitignored)
+docs/               Documentation (ARCHITECTURE.md, V2_PLAN.md, prompt.md, store.md)
 old/                Legacy/migration code (v1 classes, converters, classical CV)
 test_board.py       Unit tests (root level)
 test_tipdata.py     Unit tests for splits, tip labels, detector helpers
-test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py, test_playlabels.py, test_labelpage.py, test_build_tip_dataset.py, test_conditions.py, test_picturecheck.py, test_analyze_conditions.py
+test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py, test_playlabels.py, test_labelpage.py, test_build_tip_dataset.py, test_conditions.py, test_picturecheck.py, test_analyze_conditions.py, test_storebackends.py, test_store.py, test_storecli.py
 ```
 
 ## Key commands
@@ -145,10 +162,16 @@ uv run train --epochs 100                                   # Train the 62-class
 uv run train --eval                                         # Evaluate
 uv run scorer --debug                                       # Live scoring (serves history page and the stream overlay; --no-web, --no-browser, --port 8766; --no-fx drops the board effects; --no-picture-check drops the picture warning)
 uv run python scripts/preview_overlay.py --port 8766 --loop # Overlay with no camera (scorer stopped); --scene NAME holds one state
+uv run store check [NAME ...]                               # Try remotes (needs store.toml); never against the real data in tests
+uv run store push [--to NAME ...] [--label L] [--note N]    # Snapshot data/ and the weights to the remotes
+uv run store list|status [--on NAME]                        # Snapshots on a remote; what a push would send
+uv run store pull latest [--from NAME] [--only GLOB ...] [--into DIR] [--force]   # Restore; the record only with --only data/dartscorer.db
+uv run store verify [--on NAME] [--deep] [SNAPSHOT]         # Objects present and right
+uv run store copy SNAPSHOT --from A --to B                  # Resync one remote from another
 uv run dartboard [--db PATH] [--port N] [--no-browser]      # Browse/edit the dart record without the scorer
 uv run python scripts/compare_homography.py --browse        # Compare homography vs labels
 uv run python scripts/generate_dataset_yaml.py              # Regenerate dataset.yaml
-uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_labelpage.py test_build_tip_dataset.py test_conditions.py test_picturecheck.py test_analyze_conditions.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
+uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_labelpage.py test_build_tip_dataset.py test_conditions.py test_picturecheck.py test_analyze_conditions.py test_storebackends.py test_store.py test_storecli.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
 ```
 
 ## Important conventions
