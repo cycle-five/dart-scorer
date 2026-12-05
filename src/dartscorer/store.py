@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from fnmatch import fnmatch
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable, Sequence
 from urllib.parse import quote
 
@@ -393,3 +393,238 @@ def list_snapshots(backend: Backend) -> list[Manifest]:
         except (StoreError, KeyError):
             continue
     return sorted(found, key=lambda m: m.name, reverse=True)
+
+
+def load_manifest(backend: Backend, name: str) -> Manifest:
+    """The named snapshot's manifest; "latest" is the newest one."""
+    if name == "latest":
+        found = list_snapshots(backend)
+        if not found:
+            raise StoreError(f"remote {backend.name} has no snapshots")
+        return found[0]
+    try:
+        return Manifest.from_bytes(backend.read(snapshot_key(name)))
+    except KeyError:
+        raise StoreError(f"remote {backend.name} has no snapshot {name!r}") from None
+    except BackendError as exc:
+        raise StoreError(f"cannot read snapshot {name!r}: {exc}") from exc
+
+
+@dataclass
+class PullResult:
+    written: list[str] = field(default_factory=list)
+    same: list[str] = field(default_factory=list)
+    differing: list[str] = field(default_factory=list)
+    replaced: dict[str, str] = field(default_factory=dict)   # path -> where the old file was kept
+    record_skipped: bool = False
+
+    @property
+    def ok(self) -> bool:
+        return not self.differing
+
+
+def _check_paths(manifest: Manifest, dest: Path) -> None:
+    """Refuse the whole manifest if any path could land outside dest, or is listed twice."""
+    base = dest.resolve()
+    seen: set[str] = set()
+    for entry in manifest.files:
+        rel = entry.path
+        pure = PurePosixPath(rel)
+        if not rel or pure.is_absolute() or ".." in pure.parts or "\\" in rel or "\0" in rel:
+            raise StoreError(f"snapshot {manifest.name}: unsafe path {rel!r}")
+        if rel in seen:
+            raise StoreError(f"snapshot {manifest.name}: path {rel!r} is listed twice")
+        seen.add(rel)
+        target = (dest / rel).resolve()
+        if target != base and base not in target.parents:
+            raise StoreError(f"snapshot {manifest.name}: path {rel!r} leads outside {dest}")
+
+
+def _kept_name(path: Path, now: float) -> Path:
+    stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(now))
+    kept = path.with_name(f"{path.name}.{stamp}")
+    n = 1
+    while kept.exists():
+        kept = path.with_name(f"{path.name}.{stamp}-{n}")
+        n += 1
+    return kept
+
+
+def pull(
+    backend: Backend,
+    name: str,
+    dest: Path,
+    *,
+    only: Sequence[str] = (),
+    force: bool = False,
+    record_rel: str | None = None,
+    index: HashIndex | None = None,
+    now: Callable[[], float] = time.time,
+) -> PullResult:
+    dest = Path(dest)
+    manifest = load_manifest(backend, name)
+    _check_paths(manifest, dest)
+    result = PullResult()
+
+    wanted: list[Entry] = []
+    for entry in manifest.files:
+        if only and not any(fnmatch(entry.path, pat) for pat in only):
+            continue
+        if record_rel is not None and entry.path == record_rel and record_rel not in only:
+            result.record_skipped = True
+            continue
+        wanted.append(entry)
+    if record_rel is not None and any(e.path == record_rel for e in wanted):
+        for suffix in ("-wal", "-shm"):
+            if (dest / (record_rel + suffix)).exists():
+                raise StoreError(
+                    f"{record_rel}{suffix} exists in {dest}: the record looks in use; "
+                    "stop the scorer and move it away before restoring the record"
+                )
+
+    todo: list[Entry] = []
+    for entry in wanted:
+        local = dest / entry.path
+        if local.exists():
+            try:
+                local_sha = (
+                    index.sha256(dest, entry.path) if index is not None and local.is_file()
+                    else file_sha256(local) if local.is_file() else None
+                )
+            except OSError as exc:
+                raise StoreError(f"cannot read {local}: {exc}") from exc
+            if local_sha == entry.sha256:
+                result.same.append(entry.path)
+                continue
+            if not force or not local.is_file():
+                result.differing.append(entry.path)
+                continue
+        todo.append(entry)
+
+    parts: dict[str, Path] = {}   # sha -> the first .part file holding that content
+    try:
+        first: list[tuple[str, Path]] = []
+        for entry in todo:
+            if entry.sha256 not in parts:
+                part = (dest / entry.path).with_name((dest / entry.path).name + ".part")
+                parts[entry.sha256] = part
+                first.append((object_key(entry.sha256), part))
+        try:
+            backend.get_many(first)
+        except BackendError as exc:
+            raise StoreError(f"snapshot {manifest.name}: {exc}") from exc
+        for entry in todo:
+            part = parts[entry.sha256]
+            if file_sha256(part) != entry.sha256:
+                raise StoreError(f"snapshot {manifest.name}: {entry.path} came back corrupt from {backend.name}")
+
+        for entry in todo:
+            final = dest / entry.path
+            part = parts[entry.sha256]
+            if final.exists():
+                kept = _kept_name(final, now())
+                shutil.copy2(final, kept)
+                result.replaced[entry.path] = kept.relative_to(dest).as_posix()
+            if part.parent == final.parent and part.name == final.name + ".part":
+                os.replace(part, final)
+                parts[entry.sha256] = final   # later duplicates copy from the finished file
+            else:
+                tmp = final.with_name(final.name + ".part")
+                final.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(parts[entry.sha256], tmp)
+                os.replace(tmp, final)
+            result.written.append(entry.path)
+    except OSError as exc:
+        raise StoreError(f"cannot write into {dest}: {exc}") from exc
+    finally:
+        for leftover in {p for p in parts.values() if p.name.endswith(".part")}:
+            leftover.unlink(missing_ok=True)
+    return result
+
+
+def _snapshot_names(backend: Backend) -> list[str]:
+    prefix = "snapshots/"
+    return sorted(k[len(prefix):-5] for k in backend.list(prefix) if k.endswith(".json"))
+
+
+def verify(backend: Backend, name: str | None = None, *, deep: bool = False) -> list[str]:
+    """Problems found in one snapshot (or every snapshot); [] when intact."""
+    problems: list[str] = []
+    if name is None:
+        manifests: list[Manifest] = []
+        for snap in _snapshot_names(backend):
+            try:
+                manifests.append(load_manifest(backend, snap))
+            except StoreError as exc:
+                problems.append(f"{snap}: {exc}")
+    else:
+        manifests = [load_manifest(backend, name)]
+    try:
+        have = backend.list("objects/")
+    except BackendError as exc:
+        return problems + [str(exc)]
+
+    suspects: dict[str, Entry] = {}   # sha -> an entry, for the deep check
+    for m in manifests:
+        for e in m.files:
+            key = object_key(e.sha256)
+            if key not in have:
+                problems.append(f"{m.name}: {e.path}: object {e.sha256[:12]} is missing")
+            elif have[key] != e.size:
+                problems.append(f"{m.name}: {e.path}: object is {have[key]} bytes, manifest says {e.size}")
+            elif deep:
+                suspects.setdefault(e.sha256, e)
+    if deep and suspects:
+        bad: dict[str, str] = {}
+        shas = sorted(suspects)
+        for i in range(0, len(shas), 200):
+            batch = shas[i:i + 200]
+            with tempfile.TemporaryDirectory(prefix="dartscorer-verify-") as tmp:
+                pairs = [(object_key(s), Path(tmp) / s) for s in batch]
+                try:
+                    backend.get_many(pairs)
+                except BackendError as exc:
+                    for s in batch:
+                        bad[s] = f"could not be downloaded ({exc})"
+                    continue
+                for s, (_, p) in zip(batch, pairs):
+                    if file_sha256(p) != s:
+                        bad[s] = "content does not match its hash"
+        for m in manifests:
+            for e in m.files:
+                if e.sha256 in bad and have.get(object_key(e.sha256)) == e.size:
+                    problems.append(f"{m.name}: {e.path}: object {e.sha256[:12]} {bad[e.sha256]}")
+    return problems
+
+
+def copy_snapshot(source: Backend, target: Backend, name: str) -> int:
+    """Copy one snapshot's objects and manifest to another remote; returns objects copied."""
+    key = snapshot_key(name)
+    try:
+        data = source.read(key)
+    except KeyError:
+        raise StoreError(f"remote {source.name} has no snapshot {name!r}") from None
+    manifest = Manifest.from_bytes(data)
+    try:
+        existing = target.read(key)
+    except KeyError:
+        existing = None
+    if existing is not None:
+        if existing == data:
+            return 0
+        raise StoreError(f"remote {target.name} already has a different snapshot named {name}")
+
+    have = target.list("objects/")
+    missing = sorted({e.sha256 for e in manifest.files if object_key(e.sha256) not in have})
+    for i in range(0, len(missing), 200):
+        batch = missing[i:i + 200]
+        with tempfile.TemporaryDirectory(prefix="dartscorer-copy-") as tmp:
+            pairs = [(object_key(s), Path(tmp) / s) for s in batch]
+            source.get_many(pairs)
+            target.put_many((p, k) for k, p in pairs)
+    try:
+        target.write(key, data)
+    except FileExistsError:
+        if target.read(key) != data:
+            raise StoreError(f"remote {target.name} already has a different snapshot named {name}") from None
+    return len(missing)

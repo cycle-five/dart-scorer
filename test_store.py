@@ -384,3 +384,263 @@ def test_list_snapshots_newest_first_and_skips_garbage(tmp_path):
     a.write("snapshots/notes.txt", b"ignore me")
     names = [m.name for m in store.list_snapshots(a)]
     assert names == [store.snapshot_name(NOW + 60, "later"), store.snapshot_name(NOW)]
+
+
+# ---- pull, verify, copy ----
+
+def tree_with_extras(tmp_path):
+    root = make_tree(tmp_path)
+    age(touch(root, "data/dup1.txt", b"same"))
+    age(touch(root, "data/dup2.txt", b"same"))
+    age(touch(root, "data/empty.txt", b""))
+    return root
+
+
+def tree_files(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in (root / "data").rglob("*") if p.is_file()}
+
+
+def pushed(tmp_path, **kw):
+    root, a = tree_with_extras(tmp_path), remote(tmp_path)
+    result = do_push(root, [a], **kw)
+    assert result.ok
+    return root, a, result
+
+
+def put_manifest(backend, name, entries):
+    backend.write(store.snapshot_key(name), Manifest(name, NOW, "", tuple(entries)).to_bytes())
+
+
+def make_db(path, rows=(1, 2, 3)):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as c:
+        c.execute("CREATE TABLE d (n INTEGER)")
+        c.executemany("INSERT INTO d VALUES (?)", [(r,) for r in rows])
+        c.commit()
+
+
+def test_pull_into_an_empty_directory_gives_identical_files(tmp_path):
+    root, a, result = pushed(tmp_path)
+    dest = tmp_path / "out"
+    pulled = store.pull(a, result.name, dest)
+    assert pulled.ok
+    assert tree_files(dest) == tree_files(root)
+    assert sorted(pulled.written) == sorted(e.path for e in result.manifest.files)
+    assert not list(dest.rglob("*.part"))
+
+
+def test_pull_leaves_matching_files_alone(tmp_path):
+    root, a, result = pushed(tmp_path)
+    dest = tmp_path / "out"
+    store.pull(a, result.name, dest)
+    target = dest / "data/notes.txt"
+    age(target)
+    before = target.stat().st_mtime_ns
+    again = store.pull(a, result.name, dest)
+    assert "data/notes.txt" in again.same
+    assert again.written == [] and again.differing == []
+    assert target.stat().st_mtime_ns == before
+
+
+def test_pull_does_not_touch_a_differing_file(tmp_path):
+    root, a, result = pushed(tmp_path)
+    dest = tmp_path / "out"
+    touch(dest, "data/notes.txt", b"local edit")
+    pulled = store.pull(a, result.name, dest)
+    assert pulled.differing == ["data/notes.txt"]
+    assert not pulled.ok
+    assert (dest / "data/notes.txt").read_bytes() == b"local edit"
+    assert "data/notes.txt" not in pulled.written
+    assert (dest / "data/frames/1.png").read_bytes() == b"png-one"
+
+
+def test_pull_force_keeps_a_copy(tmp_path):
+    root, a, result = pushed(tmp_path)
+    dest = tmp_path / "out"
+    touch(dest, "data/notes.txt", b"local edit")
+    when = datetime(2026, 12, 5, 13, 14, 15).timestamp()
+    pulled = store.pull(a, result.name, dest, force=True, now=lambda: when)
+    assert pulled.ok
+    assert (dest / "data/notes.txt").read_bytes() == b"hello"
+    kept = dest / pulled.replaced["data/notes.txt"]
+    assert kept.name == "notes.txt.20261205_131415"
+    assert kept.read_bytes() == b"local edit"
+    assert "data/notes.txt" in pulled.written
+
+
+def test_pull_never_deletes_extra_local_files(tmp_path):
+    root, a, result = pushed(tmp_path)
+    dest = tmp_path / "out"
+    touch(dest, "data/mine.txt", b"keep me")
+    touch(dest, "other/thing.bin", b"keep too")
+    store.pull(a, result.name, dest, force=True)
+    assert (dest / "data/mine.txt").read_bytes() == b"keep me"
+    assert (dest / "other/thing.bin").read_bytes() == b"keep too"
+
+
+def test_pull_only_patterns(tmp_path):
+    root, a, result = pushed(tmp_path)
+    dest = tmp_path / "out"
+    pulled = store.pull(a, result.name, dest, only=["data/frames/*.png", "data/notes.txt"])
+    assert sorted(pulled.written) == ["data/frames/1.png", "data/frames/2.png", "data/notes.txt"]
+    assert not (dest / "data/dup1.txt").exists()
+
+
+def test_pull_latest(tmp_path):
+    root, a, first = pushed(tmp_path)
+    touch(root, "data/later.txt", b"later")
+    age(root / "data/later.txt")
+    second = do_push(root, [a], now=lambda: NOW + 60)
+    dest = tmp_path / "out"
+    store.pull(a, "latest", dest)
+    assert (dest / "data/later.txt").read_bytes() == b"later"
+    assert store.load_manifest(a, "latest").name == second.name
+
+
+def test_pull_unknown_snapshot(tmp_path):
+    root, a, result = pushed(tmp_path)
+    with pytest.raises(StoreError):
+        store.pull(a, "20000101-000000", tmp_path / "out")
+    with pytest.raises(StoreError):
+        store.load_manifest(remote(tmp_path, "empty"), "latest")
+    assert not (tmp_path / "out").exists()
+
+
+def test_pull_refuses_a_manifest_with_an_escaping_path(tmp_path):
+    a = remote(tmp_path)
+    good = Entry("data/ok.txt", sha(b"ok"), 2)
+    dest = tmp_path / "out"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    dest.mkdir()
+    (dest / "link").symlink_to(outside)
+    for i, bad in enumerate(["../evil", "/abs/evil", "data/../../evil", "link/evil"]):
+        name = f"2026120{i + 1}-000000"
+        put_manifest(a, name, [good, Entry(bad, sha(b"evil"), 4)])
+        with pytest.raises(StoreError):
+            store.pull(a, name, dest)
+    assert list(outside.iterdir()) == []
+    assert not (tmp_path / "evil").exists()
+    assert [p.name for p in dest.iterdir()] == ["link"]
+
+
+def test_pull_checks_paths_the_only_patterns_leave_out(tmp_path):
+    a = remote(tmp_path)
+    put_manifest(a, "20261201-000000", [Entry("data/ok.txt", sha(b"ok"), 2), Entry("../evil", sha(b"e"), 1)])
+    with pytest.raises(StoreError):
+        store.pull(a, "20261201-000000", tmp_path / "out", only=["data/ok.txt"])
+    assert not (tmp_path / "out").exists()
+
+
+def test_pull_refuses_two_entries_for_one_path(tmp_path):
+    a = remote(tmp_path)
+    put_manifest(a, "20261201-000000", [Entry("data/x.txt", sha(b"1"), 1), Entry("data/x.txt", sha(b"2"), 1)])
+    with pytest.raises(StoreError):
+        store.pull(a, "20261201-000000", tmp_path / "out")
+
+
+def record_snapshot(tmp_path):
+    root, a = make_tree(tmp_path), remote(tmp_path)
+    db = root / "data/dartscorer.db"
+    make_db(db)
+    age(db)
+    result = do_push(root, [a], record_path=db, exclude=["data/dartscorer.db-*"])
+    assert result.ok
+    return a, result
+
+
+def test_pull_skips_the_record_unless_named(tmp_path):
+    a, result = record_snapshot(tmp_path)
+    dest = tmp_path / "out"
+    pulled = store.pull(a, result.name, dest, record_rel="data/dartscorer.db")
+    assert pulled.record_skipped
+    assert not (dest / "data/dartscorer.db").exists()
+    assert (dest / "data/notes.txt").exists()
+    globbed = store.pull(a, result.name, tmp_path / "out2", only=["data/*"], record_rel="data/dartscorer.db")
+    assert globbed.record_skipped
+    assert not (tmp_path / "out2/data/dartscorer.db").exists()
+
+
+def test_pull_of_the_record_refuses_beside_a_wal_file(tmp_path):
+    a, result = record_snapshot(tmp_path)
+    dest = tmp_path / "out"
+    touch(dest, "data/dartscorer.db-wal", b"live")
+    with pytest.raises(StoreError):
+        store.pull(a, result.name, dest, only=["data/dartscorer.db"], record_rel="data/dartscorer.db")
+    shm = tmp_path / "out2"
+    touch(shm, "data/dartscorer.db-shm", b"live")
+    with pytest.raises(StoreError):
+        store.pull(a, result.name, shm, only=["data/dartscorer.db"], record_rel="data/dartscorer.db")
+    assert not (dest / "data/dartscorer.db").exists()
+    assert not (dest / "data/notes.txt").exists()
+
+
+def test_pull_of_the_record_when_named_restores_it(tmp_path):
+    a, result = record_snapshot(tmp_path)
+    dest = tmp_path / "out"
+    pulled = store.pull(a, result.name, dest, only=["data/dartscorer.db"], record_rel="data/dartscorer.db")
+    assert not pulled.record_skipped
+    assert pulled.written == ["data/dartscorer.db"]
+    with closing(sqlite3.connect(dest / "data/dartscorer.db")) as c:
+        assert [r[0] for r in c.execute("SELECT n FROM d ORDER BY n")] == [1, 2, 3]
+
+
+def test_pull_with_no_record_rel_treats_the_record_as_a_file(tmp_path):
+    a, result = record_snapshot(tmp_path)
+    dest = tmp_path / "out"
+    touch(dest, "data/dartscorer.db-wal", b"live")
+    pulled = store.pull(a, result.name, dest)
+    assert not pulled.record_skipped
+    assert "data/dartscorer.db" in pulled.written
+
+
+def test_verify_intact_is_empty(tmp_path):
+    root, a, result = pushed(tmp_path)
+    assert store.verify(a) == []
+    assert store.verify(a, result.name, deep=True) == []
+
+
+def test_verify_reports_a_missing_object(tmp_path):
+    root, a, result = pushed(tmp_path)
+    victim = next(e for e in result.manifest.files if e.path == "data/notes.txt")
+    (tmp_path / "remote-a" / store.object_key(victim.sha256)).unlink()
+    for deep in (False, True):
+        problems = store.verify(a, result.name, deep=deep)
+        assert len(problems) == 1
+        assert result.name in problems[0] and "data/notes.txt" in problems[0]
+
+
+def test_verify_reports_a_wrong_size(tmp_path):
+    root, a, result = pushed(tmp_path)
+    victim = next(e for e in result.manifest.files if e.path == "data/notes.txt")
+    (tmp_path / "remote-a" / store.object_key(victim.sha256)).write_bytes(b"much longer than before")
+    problems = store.verify(a, result.name)
+    assert len(problems) == 1 and "data/notes.txt" in problems[0]
+
+
+def test_verify_deep_reports_corrupt_content_that_shallow_misses(tmp_path):
+    root, a, result = pushed(tmp_path)
+    victim = next(e for e in result.manifest.files if e.path == "data/notes.txt")
+    (tmp_path / "remote-a" / store.object_key(victim.sha256)).write_bytes(b"x" * victim.size)
+    assert store.verify(a, result.name) == []
+    problems = store.verify(a, result.name, deep=True)
+    assert len(problems) == 1 and "data/notes.txt" in problems[0] and result.name in problems[0]
+
+
+def test_copy_snapshot_between_remotes(tmp_path):
+    root, a, result = pushed(tmp_path)
+    b = remote(tmp_path, "b")
+    copied = store.copy_snapshot(a, b, result.name)
+    assert copied == len({e.sha256 for e in result.manifest.files})
+    assert store.load_manifest(b, result.name).digest() == result.manifest.digest()
+    assert b.read(store.snapshot_key(result.name)) == a.read(store.snapshot_key(result.name))
+    dest = tmp_path / "out"
+    assert store.pull(b, result.name, dest).ok
+    assert tree_files(dest) == tree_files(root)
+    assert store.copy_snapshot(a, b, result.name) == 0
+    other = remote(tmp_path, "c")
+    put_manifest(other, result.name, [Entry("data/x.txt", sha(b"1"), 1)])
+    with pytest.raises(StoreError):
+        store.copy_snapshot(a, other, result.name)
+    with pytest.raises(StoreError):
+        store.copy_snapshot(a, b, "20000101-000000")
