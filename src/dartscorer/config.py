@@ -454,3 +454,17 @@ DEBUG = True
 # ---------------------------------------------------------------------------
 # Path to the TTF font file used for rendering text overlays on frames.
 DEFAULT_FONT = cv2.FONT_HERSHEY_SIMPLEX
+
+
+# ---------------------------------------------------------------------------
+# Picture check
+# ---------------------------------------------------------------------------
+PICTURE_CHECK_SECONDS = 5.0        # how often the scorer measures the picture
+PICTURE_CHECK_STRIKES = 3          # consecutive bad (or clean) measurements before a warning shows (or clears)
+PICTURE_MOVED_MM = 1.0             # median ring error above this: the board has moved
+PICTURE_RING_POINTS_SHARE = 0.5    # ring edge points below this share of the baseline: moved
+PICTURE_RING_POINTS_FLOOR = 400    # the same limit when the calibration has no baseline
+PICTURE_MIN_RING_POINTS = 30       # fewer edge points than this: no ring error is reported
+PICTURE_LIGHT_BAND = 0.25          # brightness outside baseline * (1 +/- this)
+PICTURE_COLOUR_SHARE = 0.75        # colour strength below this share of baseline
+PICTURE_FOCUS_SHARE = 0.60         # sharpness below this share of baseline

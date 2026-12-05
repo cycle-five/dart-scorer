@@ -64,6 +64,17 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds
 - Every action has a button and a key that keyboard-navigation extensions leave alone (Delete skip, Backspace undo, arrows frame, PageDown/PageUp round): the owner's browser runs Vimium, which takes the letter keys before the page sees them (`x` closes the tab). `keyAction` in `labelpage.py` is the one key map; keys and buttons both go through `run(action)`.
 - Holding a key must never label frames: auto-repeat of the save, skip and clear keys (`ONCE_ACTIONS`) is ignored, and those actions do nothing while the picture is loading or a save is in flight. Saving a frame with no tips at all takes two deliberate Enters.
 - Spec: `docs/superpowers/specs/2026-12-01-label-play-frames-design.md`.
+## The picture check (0.8.0)
+
+- The scorer compares its live picture with what the board calibration was made on and shows an amber band at the bottom of its window when they differ. `w` dismisses what is showing until restart; `--no-picture-check` turns it off. The band is drawn on the display copy only, never on the saved frame or the overlay picture.
+- `conditions.py` is pure: `measure(image, mapping)` gives brightness, contrast, colour strength and sharpness inside the board, plus how far the rings sit from the calibration; `compare` turns a measurement and a baseline into problems. Kinds, worst first: `crop`, `size`, `moved`, `light`, `colour`, `focus`. Tolerances are the `PICTURE_*` constants in `config.py`.
+- The baseline lives in `board_homography.npz` (`baseline_*` keys), written by every calibration save. A calibration from before 0.8.0 has none: only `crop` (from the lens centre, unrotated crops) and `moved` run, and the scorer says so once at start-up. Recalibrating turns the rest on.
+- `crop` or `size` hides everything else. When `light` fires, `moved` goes by the ring error alone, not the count of ring points.
+- `PictureCheck` (`picturecheck.py`) never raises into the camera loop: on its first internal failure it prints one `picture check: disabled (...)` line and becomes a no-op. One measurement takes about 130 ms, so in the scorer it runs on a worker thread on a copy of the frame, every `PICTURE_CHECK_SECONDS`.
+- A problem shows after `PICTURE_CHECK_STRIKES` consecutive bad measurements (so a hand in front of the board raises nothing) and clears after as many clean ones; `crop` and `size` show at once.
+- Nothing is stored in the record. Every measure can be recomputed from a saved frame; `scripts/analyze_conditions.py` does that to compare training pictures with play frames. The numbers are not model inputs.
+- Calibration refuses a board with darts in it (a dart across the double ring breaks the band it looks for); the refusal says so. `calibrate --crop` keeps a differing old crop as `crop_roi.<timestamp>.npz`.
+- Spec: `docs/superpowers/specs/2026-12-02-picture-check-design.md`.
 
 ## Project layout
 
@@ -91,6 +102,8 @@ src/dartscorer/     Core package (installed via uv)
   overlaypage.py    The two overlay pages (board, scoreboard) and their shared script and stylesheet
   playlabels.py     Play-frame label file (play_labels.jsonl), filters, queue, check after saving
   labelpage.py      The Label page (/label): click the tips on saved play frames
+  conditions.py     Picture measures (light, colour, focus, ring fit), the calibration baseline, and their comparison
+  picturecheck.py   PictureCheck: the scorer's warning band when the picture no longer matches the calibration
 
 scripts/            Ad-hoc utilities (run with uv run python scripts/...)
   analyze_data.py        Training data distribution heatmap
@@ -104,6 +117,7 @@ scripts/            Ad-hoc utilities (run with uv run python scripts/...)
   split_dataset.py       Round-grouped train/val split for the 62-class data
   build_tip_dataset.py   Build data/tip/ from the tip clicks
   eval_tip.py            Tip model accuracy on held-out frames
+  analyze_conditions.py  Lighting, colour and sharpness of training pictures against play frames (reads only)
   seed_record.py         Fill a demo record (never the real one); --live, --force
   backfill_board_positions.py  Fill board positions for pre-0.4.0 darts; --dry-run, --db
 
@@ -112,7 +126,7 @@ docs/               Documentation (ARCHITECTURE.md, V2_PLAN.md, prompt.md)
 old/                Legacy/migration code (v1 classes, converters, classical CV)
 test_board.py       Unit tests (root level)
 test_tipdata.py     Unit tests for splits, tip labels, detector helpers
-test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py, test_playlabels.py, test_labelpage.py, test_build_tip_dataset.py
+test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py, test_playlabels.py, test_labelpage.py, test_build_tip_dataset.py, test_conditions.py, test_picturecheck.py, test_analyze_conditions.py
 ```
 
 ## Key commands
@@ -129,12 +143,12 @@ uv run train --tip --epochs 100                             # Train the tip mode
 uv run python scripts/eval_tip.py                           # Honest accuracy on held-out frames
 uv run train --epochs 100                                   # Train the 62-class segment model
 uv run train --eval                                         # Evaluate
-uv run scorer --debug                                       # Live scoring (serves history page and the stream overlay; --no-web, --no-browser, --port 8766; --no-fx drops the board effects)
+uv run scorer --debug                                       # Live scoring (serves history page and the stream overlay; --no-web, --no-browser, --port 8766; --no-fx drops the board effects; --no-picture-check drops the picture warning)
 uv run python scripts/preview_overlay.py --port 8766 --loop # Overlay with no camera (scorer stopped); --scene NAME holds one state
 uv run dartboard [--db PATH] [--port N] [--no-browser]      # Browse/edit the dart record without the scorer
 uv run python scripts/compare_homography.py --browse        # Compare homography vs labels
 uv run python scripts/generate_dataset_yaml.py              # Regenerate dataset.yaml
-uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_labelpage.py test_build_tip_dataset.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
+uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_labelpage.py test_build_tip_dataset.py test_conditions.py test_picturecheck.py test_analyze_conditions.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
 ```
 
 ## Important conventions

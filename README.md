@@ -212,6 +212,23 @@ Every scored dart is saved to a local record. `uv run scorer` serves a history p
 
 The live window lights up the board cell each dart landed in and flashes the round's total when the third dart lands or the darts are pulled; `--no-fx` turns this off. `uv run python scripts/preview_fx.py --frame IMG --calibration NPZ --out DIR` renders it on a saved frame.
 
+### Picture check
+
+The scorer compares its live picture with what the board calibration was made on. When they differ for about 15 seconds, an amber band at the bottom of the window says what is wrong and how to fix it:
+
+| Warning | Meaning |
+|---------|---------|
+| The crop has changed | `calibrate --crop` was run after the board calibration |
+| The picture is WxH | The picture is not the size the calibration saw |
+| The board has moved | The rings are no longer where the calibration says (a bumped camera) |
+| Darker / brighter | The light differs from calibration by more than a quarter |
+| Washed out | The ring colours are much weaker than at calibration |
+| Blurrier | The picture is much less sharp than at calibration |
+
+`W` hides the warnings showing until the scorer restarts; a warning also clears by itself when the picture recovers. `--no-picture-check` turns the check off. The band is never drawn on saved frames or the stream overlay.
+
+The lighting, colour and focus checks need a calibration made with this version: with the board empty, run `uv run calibrate --auto --no-undistort`. The tolerances are the `PICTURE_*` values in `config.py`.
+
 ### Scoring display
 - Green: YOLO and geometry agree (high confidence)
 - Yellow: Geometry uncertain (near wire)
@@ -224,6 +241,7 @@ The live window lights up the board cell each dart landed in and flashes the rou
 | Q | Quit |
 | R | Reset game |
 | D | Toggle debug overlay |
+| W | Dismiss a picture warning (until restart) |
 
 ## Streaming with OBS
 
@@ -281,6 +299,9 @@ uv run python analyze_resolution.py --confidence
 # Compare homography predictions vs labels
 uv run python compare_homography.py --browse
 uv run python compare_homography.py --report
+
+# Lighting, colour and sharpness of the training pictures against play frames
+uv run python scripts/analyze_conditions.py
 
 # Label browser (web UI)
 uv run python label_analyzer.py

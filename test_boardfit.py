@@ -187,3 +187,99 @@ def test_auto_calibrate_board_writes_a_loadable_file(tmp_path, monkeypatch):
     before = path.read_bytes()
     assert not calibrate.auto_calibrate_board(np.full((*SIZE, 3), 90, np.uint8))
     assert path.read_bytes() == before
+
+
+def test_a_dart_across_the_double_ring_is_named_in_the_refusal():
+    import cv2
+    truth = true_mapping(k1=-0.05)
+    img = render_board(truth)
+    # a dart lying across the double ring: a dark bar from outside the board inwards
+    a = truth.to_image(C + [-190.0, 0.0])
+    b = truth.to_image(C + [-130.0, 0.0])
+    cv2.line(img, tuple(int(v) for v in a), tuple(int(v) for v in b), (35, 35, 35), 14)
+    found, rep = boardfit.auto_calibrate(img, LENS_CENTER)
+    assert found is None and not rep["ok"]
+    assert "darts" in rep["reason"] and "empty" in rep["reason"]
+
+
+def test_saving_a_new_crop_keeps_the_old_one(tmp_path, monkeypatch, capsys):
+    from dartscorer import calibrate
+    path = tmp_path / "crop_roi.npz"
+    monkeypatch.setattr(config, "CROP_ROI_PATH", path)
+
+    assert calibrate.save_crop_roi((89, 0, 632, 557), 0) is None      # nothing to keep yet
+    assert calibrate.load_crop_roi() == (89, 0, 632, 557)
+
+    assert calibrate.save_crop_roi((89, 0, 632, 557), 0) is None      # unchanged: no copy
+    assert list(tmp_path.glob("crop_roi.2*.npz")) == []
+
+    backup = calibrate.save_crop_roi((106, 1, 631, 561), 90)
+    assert backup is not None and backup.exists()
+    assert list(tmp_path.glob("crop_roi.2*.npz")) == [backup]
+    assert tuple(int(v) for v in np.load(backup)["crop_roi"]) == (89, 0, 632, 557)
+    assert calibrate.load_crop_roi() == (106, 1, 631, 561)
+    assert calibrate.load_crop_rotation() == 90
+    out = capsys.readouterr().out
+    assert "(89, 0) 632x557" in out and backup.name in out
+
+
+def test_auto_calibration_saves_a_picture_baseline(tmp_path, monkeypatch):
+    from dartscorer import calibrate, conditions
+    path = tmp_path / "board_homography.npz"
+    monkeypatch.setattr(config, "BOARD_HOMOGRAPHY_PATH", path)
+    monkeypatch.setattr(calibrate, "load_crop_roi", lambda: (89, 0, 632, 557))
+    monkeypatch.setattr(calibrate, "load_crop_rotation", lambda: 0)
+    img = render_board(true_mapping(k1=0.0))
+    assert calibrate.auto_calibrate_board(img)
+    b = conditions.load_baseline(path)
+    assert b.crop_known and b.crop == (89, 0, 632, 557) and b.crop_rotation == 0
+    assert b.image_size == (640, 540) and b.brightness > 0 and b.ring_points > 400
+    assert conditions.compare(conditions.measure(img, board.load_board_mapping(path)), b,
+                              (89, 0, 632, 557), 0, (640, 540)) == []
+
+
+def test_refining_saves_a_picture_baseline(tmp_path, monkeypatch):
+    from dartscorer import calibrate, conditions
+    path = tmp_path / "board_homography.npz"
+    monkeypatch.setattr(config, "BOARD_HOMOGRAPHY_PATH", path)
+    monkeypatch.setattr(calibrate, "load_crop_roi", lambda: None)
+    monkeypatch.setattr(calibrate, "load_crop_rotation", lambda: 0)
+    truth = true_mapping(k1=-0.10)
+    clicks, targets, H = click_calibration(truth, noise_px=2.0)
+    np.savez(path, homography=H, click_points=clicks, scale_factor=1.0,
+             baseline_brightness=np.float64(1.0))               # a stale baseline
+    assert calibrate.refine_saved_calibration(render_board(truth))
+    b = conditions.load_baseline(path)
+    assert b.brightness is not None and b.brightness > 1.0 and b.image_size == (640, 540)
+
+
+def test_a_failing_baseline_does_not_fail_the_calibration(tmp_path, monkeypatch, capsys):
+    from dartscorer import calibrate, conditions
+    path = tmp_path / "board_homography.npz"
+    monkeypatch.setattr(config, "BOARD_HOMOGRAPHY_PATH", path)
+    monkeypatch.setattr(calibrate, "load_crop_roi", lambda: None)
+    monkeypatch.setattr(calibrate, "load_crop_rotation", lambda: 0)
+    monkeypatch.setattr(conditions, "baseline_fields", lambda *a, **k: 1 / 0)
+    assert calibrate.auto_calibrate_board(render_board(true_mapping(k1=0.0)))
+    assert "Picture baseline not saved" in capsys.readouterr().out
+    assert board.load_board_mapping(path) is not None
+
+
+def test_a_failed_crop_save_leaves_the_old_crop(tmp_path, monkeypatch):
+    from dartscorer import calibrate
+    monkeypatch.setattr(config, "CROP_ROI_PATH", tmp_path / "crop_roi.npz")
+    calibrate.save_crop_roi((89, 0, 632, 557), 0)
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(calibrate.np, "savez", boom)
+    try:
+        calibrate.save_crop_roi((106, 1, 631, 561), 90)
+        raised = False
+    except OSError:
+        raised = True
+    assert raised
+    monkeypatch.undo()
+    monkeypatch.setattr(config, "CROP_ROI_PATH", tmp_path / "crop_roi.npz")
+    assert calibrate.load_crop_roi() == (89, 0, 632, 557)
+    assert not (tmp_path / "crop_roi.tmp.npz").exists()

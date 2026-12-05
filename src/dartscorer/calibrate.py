@@ -12,6 +12,7 @@ Usage:
 import argparse
 import math
 import os
+import shutil
 import sys
 import time
 
@@ -22,6 +23,7 @@ import cv2
 import numpy as np
 from dartscorer import config
 from dartscorer import board
+from dartscorer import conditions
 
 
 # ---------------------------------------------------------------------------
@@ -583,7 +585,8 @@ def calibrate_board(cap, debug=False, use_undistort=True):
              ellipse_center=np.array(center_pt, dtype=np.float64),
              click_points=np.array(_click_points, dtype=np.float64),
              scale_factor=scale_factor,
-             board_roi=board_roi)
+             board_roi=board_roi,
+             **_baseline_for(captured_frame, board.as_mapping(H)))
     print(f"Board homography saved to: {save_path}")
 
     # Tighten the click calibration against the board's own ring edges.
@@ -591,6 +594,15 @@ def calibrate_board(cap, debug=False, use_undistort=True):
 
     print("Board calibration complete.\n")
     return True
+
+
+def _baseline_for(image_bgr, mapping):
+    """The picture baseline to store with a calibration; {} if it cannot be measured."""
+    try:
+        return conditions.baseline_fields(image_bgr, mapping, load_crop_roi(), load_crop_rotation())
+    except Exception as e:
+        print(f"Picture baseline not saved: {e}")
+        return {}
 
 
 def refine_saved_calibration(image_bgr):
@@ -623,10 +635,13 @@ def refine_saved_calibration(image_bgr):
         print(f"Ring refinement skipped: {rep['reason']}")
         return False
 
+    baseline = _baseline_for(image_bgr, mapping)    # slow: measure before moving the file aside
     backup = _backup_calibration(path)
+    for key in [k for k in data if k.startswith("baseline_")]:
+        del data[key]          # an old baseline never outlives the picture it described
     data.update(click_homography=np.asarray(start), homography=mapping.H,
                 lens_k1=mapping.k1, lens_center=np.array(mapping.lens_center),
-                ring_rms_mm=rep["rms_after"])
+                ring_rms_mm=rep["rms_after"], **baseline)
     np.savez(str(path), **data)
     print(f"Ring refinement: {rep['n_points']} edge points. Ring error "
           f"{rep['rms_before']:.2f} mm -> {rep['rms_after']:.2f} mm rms "
@@ -637,10 +652,14 @@ def refine_saved_calibration(image_bgr):
 
 def _backup_calibration(path):
     """Move the current calibration aside under a timestamped name."""
-    import time
-    backup = path.with_name(f"{path.stem}.{time.strftime('%Y%m%d_%H%M%S')}.npz")
+    backup = _backup_name(path)
     path.replace(backup)
     return backup
+
+
+def _backup_name(path):
+    import time
+    return path.with_name(f"{path.stem}.{time.strftime('%Y%m%d_%H%M%S')}.npz")
 
 
 def auto_calibrate_board(image_bgr):
@@ -663,6 +682,7 @@ def auto_calibrate_board(image_bgr):
 
     path = config.BOARD_HOMOGRAPHY_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
+    baseline = _baseline_for(image_bgr, mapping)    # slow: measure before moving the file aside
     backup = _backup_calibration(path) if path.exists() else None
     targets = np.array(_compute_canonical_destinations(1.0))
     outline = mapping.to_image_many(targets)  # where the bull and outer wire are in the picture
@@ -673,11 +693,15 @@ def auto_calibrate_board(image_bgr):
              lens_k1=mapping.k1, lens_center=np.array(mapping.lens_center),
              ellipse_center=outline[0], click_points=outline, scale_factor=1.0,
              board_roi=np.array([lo[0], lo[1], hi[0], hi[1]], dtype=np.int32),
-             ring_rms_mm=rep["rms_after"], auto=True)
+             ring_rms_mm=rep["rms_after"], auto=True,
+             **baseline)
     print(f"Automatic calibration: {rep['n_points']} ring edge points, ring error "
           f"{rep['rms_after']:.2f} mm rms (worst {rep['worst_after']:.1f} mm), "
           f"lens k1={mapping.k1:+.4f}, 20 is {rep['tilt_deg']:+.1f} degrees from straight up")
     print(f"Saved to {path}" + (f" (previous kept as {backup.name})" if backup else ""))
+    if baseline:
+        print(f"Picture baseline saved: brightness {float(baseline['baseline_brightness']):.0f}, "
+              f"{int(baseline['baseline_ring_points'])} ring edge points.")
     return True
 
 
@@ -721,6 +745,50 @@ def load_crop_rotation():
     if "rotation" in data:
         return int(data["rotation"])
     return 0
+
+
+def save_crop_roi(roi, rotation=0):
+    """Save the crop (x, y, w, h) and rotation, keeping the one it replaces.
+
+    A crop that differs from the saved one moves the old file aside under a
+    timestamped name first, so an earlier crop can be read back. Saving the
+    same crop again keeps no copy.
+
+    Returns the path of the kept copy, or None if there was nothing to keep.
+    """
+    roi = tuple(int(v) for v in roi)
+    rotation = int(rotation)
+    path = config.CROP_ROI_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup = previous = None
+    if path.exists():
+        try:
+            previous = (load_crop_roi(), load_crop_rotation())
+        except Exception:
+            previous = "unreadable"   # still worth keeping, whatever it is
+        if previous != (roi, rotation):
+            backup = _backup_name(path)
+            shutil.copy2(path, backup)    # copy: the old crop stays if the write below fails
+    tmp = path.with_name(f"{path.stem}.tmp.npz")
+    try:
+        np.savez(str(tmp), crop_roi=np.array(roi, dtype=np.int32),
+                 rotation=np.array(rotation, dtype=np.int32))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    x, y, w, h = roi
+    rot_str = f" rotation={rotation}°" if rotation else ""
+    print(f"Crop ROI saved: ({x}, {y}) {w}x{h}{rot_str}")
+    print(f"  Saved to {path}")
+    if backup is not None:
+        was = ""
+        if previous != "unreadable":
+            (px, py, pw, ph), prot = previous
+            was = f" ({px}, {py}) {pw}x{ph}" + (f" rotation={prot}°" if prot else "")
+        print(f"  Previous crop{was} kept as {backup.name}")
+        print("  The board calibration is in cropped pixels: with the board EMPTY, run")
+        print("    uv run calibrate --auto --no-undistort")
+    return backup
 
 
 def apply_crop(frame, crop_roi, rotation=0):
@@ -883,14 +951,7 @@ def calibrate_crop(cap, debug=False):
                     print(f"  Rectangle too small ({crop_w}x{crop_h}) — draw a larger one")
                     continue
 
-                roi = np.array([rx1, ry1, crop_w, crop_h], dtype=np.int32)
-                save_path = config.CROP_ROI_PATH
-                save_path.parent.mkdir(parents=True, exist_ok=True)
-                np.savez(str(save_path), crop_roi=roi,
-                         rotation=np.array(crop_rotation, dtype=np.int32))
-                rot_str = f" rotation={crop_rotation}°" if crop_rotation else ""
-                print(f"Crop ROI saved: ({rx1}, {ry1}) {crop_w}x{crop_h}{rot_str}")
-                print(f"  Saved to {save_path}")
+                save_crop_roi((rx1, ry1, crop_w, crop_h), crop_rotation)
 
                 cv2.destroyWindow(window)
                 return True
