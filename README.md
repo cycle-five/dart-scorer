@@ -284,6 +284,19 @@ uv run python scripts/preview_overlay.py --port 8766 --loop
 
 It plays scripted rounds on a drawn board with no camera and never touches the real record. `--scene NAME` holds one state (default `three`; also `empty`, `one`, `ton`, `high`, `max`, `spread`, `miss`, `short`), `--frame IMG --calibration NPZ` use a saved frame instead of the drawn board, and `--shots DIR` writes screenshots of the planned moments.
 
+## Backing up the data
+
+`data/` and `runs/` are not in git. The snapshot store copies them to a folder, an SSH host, an S3 bucket, or any mix of the three. A snapshot is a named list of files and hashes, and you can pull it back onto this or another machine. Remotes only grow; nothing is deleted from them.
+
+```bash
+cp store.example.toml store.toml       # then edit it
+uv run store check                     # try each remote
+uv run store push --label tip-v2       # send a snapshot
+uv run store pull latest               # restore onto a new machine
+```
+
+Setting up each kind of remote, every command, and a nightly timer are in [docs/store.md](docs/store.md).
+
 ## Analysis Tools
 
 ```bash
