@@ -499,3 +499,17 @@ class HFHub:
             if b.name == "main" and b.target_commit:
                 return b.target_commit
         raise KeyError("main")
+
+
+def describe_local(weights_path: "str | Path") -> str:
+    """The published tag of the weights file, or "unpublished weights". Never raises, never networks."""
+    try:
+        path = Path(weights_path)
+        info = json.loads(path.with_name(config.WEIGHTS_INFO_NAME).read_text())
+        tag = info.get("tag")
+        if isinstance(info, dict) and isinstance(tag, str) and tag \
+                and info.get("sha256") == file_sha256(path):
+            return tag
+    except Exception:
+        pass
+    return "unpublished weights"

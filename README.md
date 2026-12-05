@@ -195,6 +195,8 @@ Labels are written to `data/play_labels.jsonl`, beside the record (beside the da
 
 `scripts/eval_tip.py` judges play frames from every session against the current calibration, so use `--from YYYYMMDD` to keep to sessions recorded since the last calibration.
 
+`scripts/eval_tip.py --json PATH` also writes the result as JSON; publishing a version needs that file (see [docs/weights.md](docs/weights.md)).
+
 ## Live Scoring
 
 ```bash
@@ -296,6 +298,19 @@ uv run store pull latest               # restore onto a new machine
 ```
 
 Setting up each kind of remote, every command, and a nightly timer are in [docs/store.md](docs/store.md).
+
+## Models
+
+The tip model's weights are published as numbered versions on Hugging Face at `https://huggingface.co/<HF_REPO_ID>` (the id goes in `config.py` once the repo exists). Each version is tied to the snapshot holding the labels it was trained on, and the scorer prints which version it is running.
+
+```bash
+uv run weights list                    # published versions
+uv run weights pull tip-v2             # fetch one onto this machine
+uv run weights which                   # which version the local weights are
+uv run weights publish tip --snapshot NAME   # publish (public, so read docs/weights.md first)
+```
+
+Set-up, the order that makes a verifiable version, and what each refusal means are in [docs/weights.md](docs/weights.md).
 
 ## Analysis Tools
 

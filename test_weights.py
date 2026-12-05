@@ -800,3 +800,46 @@ def test_hfhub_any_library_exception_is_a_weights_error(tmp_path):
                  lambda: hub.commit({"a": b"1"}, "m")):
         with pytest.raises(weights.WeightsError, match="bad thing"):
             call()
+
+
+# --- describe_local ---------------------------------------------------------
+
+def _pulled(tmp_path, tag="tip-v2"):
+    w = tmp_path / "best.pt"
+    w.write_bytes(b"weights")
+    weights.write_info(w, {"tag": tag, "sha256": weights.file_sha256(w),
+                           "snapshot": None, "manifest_sha256": None, "verified": False})
+    return w
+
+
+def test_describe_local_names_a_pulled_version(tmp_path):
+    w = _pulled(tmp_path)
+    assert weights.describe_local(w) == "tip-v2"
+    assert weights.describe_local(str(w)) == "tip-v2"
+
+
+def test_describe_local_after_retraining_is_unpublished(tmp_path):
+    w = _pulled(tmp_path)
+    w.write_bytes(b"retrained")
+    assert weights.describe_local(w) == "unpublished weights"
+
+
+@pytest.mark.parametrize("text", ["", "[]", '{"format": 1, "tag": "tip-v1"}',
+                                  '{"sha256": 5, "tag": "x"}'])
+def test_describe_local_with_garbage_info(tmp_path, text):
+    w = tmp_path / "best.pt"
+    w.write_bytes(b"weights")
+    (tmp_path / config.WEIGHTS_INFO_NAME).write_text(text)
+    assert weights.describe_local(w) == "unpublished weights"
+
+
+def test_describe_local_missing_weights(tmp_path):
+    assert weights.describe_local(tmp_path / "nope.pt") == "unpublished weights"
+
+
+def test_describe_local_does_not_import_huggingface_hub():
+    import subprocess
+    code = ("import sys; from dartscorer import weights; weights.describe_local('x'); "
+            "assert 'huggingface_hub' not in sys.modules")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr

@@ -2,6 +2,8 @@
 
 The store copies the project's data (training pictures, clicks, play frames, calibration, weights and the dart record) to one or more remotes. A snapshot is a named list of files and their hashes, so it fixes exactly what the data was at one moment. You can pull a snapshot back onto this machine or another.
 
+Published model weights are tied to a snapshot: see [weights.md](weights.md).
+
 Remotes only grow. Nothing is ever deleted from one, and nothing is overwritten. Each file is stored under the SHA-256 of its content, so two identical files are stored once and a changed file never replaces its old version.
 
 Things to know before you rely on it:
