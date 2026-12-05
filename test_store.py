@@ -1,5 +1,6 @@
 import hashlib
 import os
+from contextlib import closing
 import sqlite3
 from datetime import datetime, timezone
 
@@ -315,7 +316,7 @@ def test_record_is_stored_as_a_consistent_copy(tmp_path):
     entry = next(e for e in result.manifest.files if e.path == "data/dartscorer.db")
     copy = tmp_path / "fetched.db"
     copy.write_bytes(a.read(store.object_key(entry.sha256)))
-    with sqlite3.connect(copy) as c:
+    with closing(sqlite3.connect(copy)) as c:
         assert [r[0] for r in c.execute("SELECT n FROM d ORDER BY n")] == [1, 2, 3]
     assert not [p for p in result.manifest.files if p.path.endswith("-wal")]
 
