@@ -114,16 +114,30 @@ def test_load_remotes_missing_file(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "body",
+    "body, message",
     [
-        '[remote.a]\nkind = "ftp"\n',
-        'default = ["b"]\n[remote.a]\nkind = "folder"\npath = "/x"\n',
-        '[remote."bad name"]\nkind = "folder"\npath = "/x"\n',
-        '[remote.a]\nkind = "ssh"\nhost = "-oProxyCommand=x"\npath = "/x"\n',
-        '[remote.a]\nkind = "ssh"\nhost = "a b"\npath = "/x"\n',
-        '[remote.a]\nkind = "ssh"\nhost = "h"\npath = "rel/x"\n',
+        ('[remote.a]\nkind = "ftp"\n', "unknown kind"),
+        ('default = ["b"]\n[remote.a]\nkind = "folder"\npath = "/x"\n', "not a remote"),
+        ('[remote."bad name"]\nkind = "folder"\npath = "/x"\n', "must match"),
+        ('[remote.a]\nkind = "ssh"\nhost = "-oProxyCommand=x"\npath = "/x"\n', "not a plain host"),
+        ('[remote.a]\nkind = "ssh"\nhost = "a b"\npath = "/x"\n', "not a plain host"),
+        ('[remote.a]\nkind = "ssh"\nhost = "h"\npath = "rel/x"\n', "path must be absolute"),
+        ('[remote.a]\nkind = "ssh"\npath = "/x"\n', "host is missing"),
+        ('[remote.a]\nkind = "folder"\n', "path is missing"),
+        ('[remote.a]\nkind = "s3"\nprefix = "p"\n', "bucket is missing"),
     ],
 )
-def test_load_remotes_rejects(tmp_path, body):
-    with pytest.raises(BackendError):
+def test_load_remotes_rejects(tmp_path, body, message):
+    with pytest.raises(BackendError, match=message) as e:
         load_remotes(_toml(tmp_path, body))
+    assert "not built yet" not in str(e.value)
+
+
+def test_folder_write_never_replaces_a_key_that_appears_after_the_check(backend, monkeypatch):
+    backend.write("snapshots/s.json", b"one")
+    monkeypatch.setattr(Path, "exists", lambda self: False)
+    with pytest.raises(FileExistsError):
+        backend.write("snapshots/s.json", b"two")
+    monkeypatch.undo()
+    assert backend.read("snapshots/s.json") == b"one"
+    assert list(backend.path.rglob("*.tmp-*")) == []

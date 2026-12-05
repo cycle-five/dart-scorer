@@ -58,13 +58,20 @@ class FolderBackend:
     def _fail(self, what: str, err: OSError) -> BackendError:
         return BackendError(f"remote {self.name}: {what}: {err}")
 
-    def _store(self, final: Path, fill) -> None:
-        """Fill a temporary file beside `final`, then move it into place."""
+    def _store(self, final: Path, fill, overwrite: bool) -> None:
+        """Fill a temporary file beside `final`, then put it in place.
+
+        Without overwrite the move is os.link, which fails with FileExistsError
+        if the key appeared meanwhile, so two writers cannot replace each other.
+        """
         final.parent.mkdir(parents=True, exist_ok=True)
         tmp = final.with_name(f"{final.name}{TMP_MARK}{os.getpid()}")
         try:
             fill(tmp)
-            os.replace(tmp, final)
+            if overwrite:
+                os.replace(tmp, final)
+            else:
+                os.link(tmp, final)
         finally:
             tmp.unlink(missing_ok=True)
 
@@ -87,9 +94,9 @@ class FolderBackend:
         for src, key in pairs:
             final = self._target(key)
             try:
-                if final.exists():
-                    continue
-                self._store(final, lambda tmp, src=src: shutil.copyfile(src, tmp))
+                self._store(final, lambda tmp, src=src: shutil.copyfile(src, tmp), False)
+            except FileExistsError:
+                continue
             except OSError as err:
                 raise self._fail(f"cannot put {src} as {key}", err) from err
 
@@ -119,10 +126,10 @@ class FolderBackend:
         try:
             if not overwrite and final.exists():
                 raise FileExistsError(key)
-            self._store(final, lambda tmp: tmp.write_bytes(data))
+            self._store(final, lambda tmp: tmp.write_bytes(data), overwrite)
+        except FileExistsError:
+            raise
         except OSError as err:
-            if isinstance(err, FileExistsError):
-                raise
             raise self._fail(f"cannot write {key}", err) from err
 
 
