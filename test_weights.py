@@ -177,6 +177,7 @@ class FakeHub:
         self.commit_calls = 0
         self.tag_calls = 0
         self.fail_tag_once = False
+        self.on_commit = None
 
     def head(self):
         if not self.commits:
@@ -200,9 +201,12 @@ class FakeHub:
 
     def commit(self, files, message):
         self.commit_calls += 1
+        if self.on_commit:
+            self.on_commit()
         tree = dict(self.commits[-1]) if self.commits else {}
         for k, v in files.items():
             tree[k] = v if isinstance(v, bytes) else open(v, "rb").read()
+
         self.commits.append(tree)
         return str(len(self.commits) - 1)
 
@@ -270,9 +274,10 @@ def _publish(hub, tmp_path, **kw):
 
 def _refused(hub, tmp_path, match, **kw):
     n = len(hub.commits)
+    t = set(hub.tag_map)
     with pytest.raises(weights.WeightsError, match=match):
         _publish(hub, tmp_path, **kw)
-    assert len(hub.commits) == n and not hub.tag_map
+    assert len(hub.commits) == n and set(hub.tag_map) == t
 
 
 def test_publish_uploads_weights_versions_and_card_in_one_commit_then_tags(tmp_path):
@@ -291,7 +296,9 @@ def test_publish_uploads_weights_versions_and_card_in_one_commit_then_tags(tmp_p
     assert v["date"] == time.strftime("%Y-%m-%d", time.gmtime(NOW))
     assert v["note"] == "first" and v["snapshot"] == mf.name
     assert v["manifest_sha256"] == mf.digest() and v["verified"] is True
-    assert v["frames"] == {"click": 40, "play": 7} and v["end_to_end"] == 0.9
+    assert v["frames"] == {"click": 40, "play": 7} and v["eval"]["end_to_end"] == 0.9
+    assert set(v) == {"tag", "model", "date", "sha256", "snapshot", "manifest_sha256",
+                      "verified", "frames", "eval", "note"}
     info = json.loads((w.parent / config.WEIGHTS_INFO_NAME).read_text())
     assert info == {"format": 1, "tag": "tip-v1", "sha256": sha,
                     "snapshot": mf.name, "manifest_sha256": mf.digest(),
@@ -345,7 +352,7 @@ def test_null_labels_is_refused(tmp_path):
     with pytest.raises(weights.WeightsError, match="label files"):
         weights.publish(hub, "tip", w, manifest=_manifest(), run_dir=run,
                         eval_path=ev, repo_id=REPO, now=NOW)
-    assert not hub.commits
+    assert not hub.commits and not hub.tag_map
 
 
 def test_trained_on_for_other_weights_is_refused(tmp_path):
@@ -360,13 +367,14 @@ def test_label_missing_from_manifest_is_refused(tmp_path):
 
 def test_label_with_other_hash_is_refused(tmp_path):
     mf = _manifest({p: "c" * 64 for p in LABEL_PATHS})
-    _refused(FakeHub(), tmp_path, "annotations.jsonl in snapshot .* is not the file", manifest=mf)
+    _refused(FakeHub(), tmp_path, "annotations.jsonl in snapshot 20261201-120000 is not the file", manifest=mf)
 
 
 def test_absolute_label_path_is_refused(tmp_path):
     labels = [{"path": "/elsewhere/annotations.jsonl", "sha256": "a" * 64}]
-    _refused(FakeHub(), tmp_path, "/elsewhere/annotations.jsonl in snapshot .* is not the file",
-             setup={"labels": labels})
+    mf = _manifest({"/elsewhere/annotations.jsonl": "a" * 64})
+    _refused(FakeHub(), tmp_path, "/elsewhere/annotations.jsonl in snapshot 20261201-120000 is not the file",
+             setup={"labels": labels}, manifest=mf)
 
 
 def test_no_manifest_needs_unverified(tmp_path):
@@ -375,7 +383,7 @@ def test_no_manifest_needs_unverified(tmp_path):
     with pytest.raises(weights.WeightsError, match="--snapshot is required"):
         weights.publish(hub, "tip", w, manifest=None, run_dir=run, eval_path=ev,
                         repo_id=REPO, now=NOW)
-    assert not hub.commits
+    assert not hub.commits and not hub.tag_map
 
 
 def test_same_weights_already_published(tmp_path):
@@ -383,7 +391,7 @@ def test_same_weights_already_published(tmp_path):
     _publish(hub, tmp_path)
     with pytest.raises(weights.WeightsError, match="already published as tip-v1"):
         _publish(hub, tmp_path)
-    assert len(hub.commits) == 1
+    assert len(hub.commits) == 1 and hub.tag_map == {"tip-v1": 0}
 
 
 def test_unknown_model_is_refused(tmp_path):
@@ -515,3 +523,96 @@ def test_card_lists_versions_newest_first_without_local_paths(tmp_path):
     assert card.index("tip-v2") < card.index("tip-v1")
     assert "90%" in card and "40 / 7" in card
     assert str(tmp_path) not in card and "/home/" not in card
+
+
+def test_unverified_ignores_a_trained_on_for_other_weights(tmp_path):
+    hub = FakeHub()
+    run, w, ev, _ = _setup(tmp_path, trained_sha="e" * 64)
+    weights.publish(hub, "tip", w, manifest=None, run_dir=run, eval_path=ev,
+                    unverified=True, repo_id=REPO, now=NOW)
+    (v,) = json.loads(hub.commits[0]["versions.json"])
+    assert v["frames"] is None
+
+
+@pytest.mark.parametrize("labels", [[], ["data/x.jsonl"], [{"path": "data/x.jsonl"}],
+                                    [{"sha256": "a" * 64}], "nope"])
+def test_bad_labels_are_refused_cleanly(tmp_path, labels):
+    hub = FakeHub()
+    run, w, ev, sha = _setup(tmp_path)
+    rec = json.loads((run / config.TRAINED_ON_NAME).read_text())
+    rec["labels"] = labels
+    (run / config.TRAINED_ON_NAME).write_text(json.dumps(rec))
+    with pytest.raises(weights.WeightsError):
+        weights.publish(hub, "tip", w, manifest=_manifest(), run_dir=run,
+                        eval_path=ev, repo_id=REPO, now=NOW)
+    assert not hub.commits and not hub.tag_map
+
+
+def test_empty_labels_say_the_record_does_not_know(tmp_path):
+    run, w, ev, sha = _setup(tmp_path, labels=[])
+    # labels=[] falls back to defaults in _setup, so write it directly
+    rec = json.loads((run / config.TRAINED_ON_NAME).read_text())
+    rec["labels"] = []
+    (run / config.TRAINED_ON_NAME).write_text(json.dumps(rec))
+    with pytest.raises(weights.WeightsError, match="label files"):
+        weights.publish(FakeHub(), "tip", w, manifest=_manifest(), run_dir=run,
+                        eval_path=ev, repo_id=REPO, now=NOW)
+
+
+def test_publish_uploads_the_bytes_it_hashed(tmp_path):
+    hub = FakeHub()
+    run, w, ev, sha = _setup(tmp_path)
+    hub.on_commit = lambda: w.write_bytes(b"changed during the upload")
+    r = weights.publish(hub, "tip", w, manifest=_manifest(), run_dir=run,
+                        eval_path=ev, repo_id=REPO, now=NOW)
+    assert _sha(hub.commits[0]["tip/best.pt"]) == r.sha256 == sha
+
+
+def test_pull_leaves_a_preexisting_download_file_alone(tmp_path):
+    hub = _published_two(tmp_path)
+    dest = tmp_path / "out" / "best.pt"
+    dest.parent.mkdir()
+    stale = dest.parent / "best.pt.download"
+    stale.write_bytes(b"not mine")
+    weights.pull(hub, "tip-v2", dest, now=NOW)
+    assert stale.read_bytes() == b"not mine" and dest.read_bytes() == b"weights-v2"
+    assert sorted(p.name for p in dest.parent.iterdir()) == [
+        "best.pt", "best.pt.download", "weights.json"]
+
+
+def test_pull_creates_the_destination_directory(tmp_path):
+    hub = _published_two(tmp_path)
+    dest = tmp_path / "new" / "dir" / "best.pt"
+    weights.pull(hub, "tip-v1", dest, now=NOW)
+    assert dest.read_bytes() == b"weights-v1"
+
+
+def test_pull_unknown_model_prefix_is_refused(tmp_path):
+    hub = _published_two(tmp_path)
+    hub.commits[1]["versions.json"] = hub.commits[1]["versions.json"].replace(
+        b"tip-v2", b"seg-v2")
+    hub.tag_map["seg-v2"] = 1
+    with pytest.raises(weights.WeightsError, match="seg"):
+        weights.pull(hub, "seg-v2", tmp_path / "best.pt", now=NOW)
+
+
+def test_pull_wraps_download_oserror(tmp_path):
+    hub = _published_two(tmp_path)
+
+    def boom(path, revision, dest):
+        raise OSError("disk full")
+    hub.download = boom
+    dest = tmp_path / "out" / "best.pt"
+    dest.parent.mkdir()
+    with pytest.raises(weights.WeightsError, match="disk full"):
+        weights.pull(hub, "tip-v2", dest, now=NOW)
+    assert list(dest.parent.iterdir()) == []
+
+
+def test_publish_survives_a_weights_info_failure(tmp_path):
+    hub = FakeHub()
+    run, w, ev, sha = _setup(tmp_path)
+    (run / config.WEIGHTS_INFO_NAME).mkdir()
+    r = weights.publish(hub, "tip", w, manifest=_manifest(), run_dir=run,
+                        eval_path=ev, repo_id=REPO, now=NOW)
+    assert r.tag == "tip-v1" and r.info_error and hub.tag_map == {"tip-v1": 0}

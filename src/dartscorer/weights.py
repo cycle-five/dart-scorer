@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -89,7 +90,7 @@ def read_trained_on(run_dir: Path) -> dict | None:
 
 VERSIONS_PATH = "versions.json"
 CARD_PATH = "README.md"
-MODELS = ("tip",)
+MODELS = ("tip",)  # names only; models() is the lookup for the paths
 INFO_FORMAT = 1
 
 
@@ -143,7 +144,8 @@ def render_card(versions: list[dict], repo_id: str) -> str:
     for v in _newest_first(versions):
         fr = v.get("frames")
         frames = f"{fr.get('click')} / {fr.get('play')}" if isinstance(fr, dict) else "-"
-        e2e = v.get("end_to_end")
+        ev = v.get("eval")
+        e2e = ev.get("end_to_end") if isinstance(ev, dict) else None
         e2e_s = f"{e2e * 100:.0f}%" if isinstance(e2e, (int, float)) else "-"
         ok = "yes" if v.get("verified") else "no, see note"
         note = str(v.get("note") or "").replace("|", "/").replace("\n", " ")
@@ -202,7 +204,7 @@ def check_training(trained_on: dict | None, weights_sha: str, manifest: "Manifes
         raise WeightsError(
             "these weights have no training record; publish them once with --unverified")
     labels = trained_on.get("labels")
-    if labels is None:
+    if not labels and isinstance(labels, (list, type(None))):
         raise WeightsError(
             "the training record does not know its label files; "
             "publish these weights once with --unverified")
@@ -210,6 +212,12 @@ def check_training(trained_on: dict | None, weights_sha: str, manifest: "Manifes
         raise WeightsError(
             "trained_on.json is for other weights: retrain or re-run the "
             "evaluation for the file being published")
+    if not isinstance(labels, list) or not all(
+            isinstance(x, dict) and isinstance(x.get("path"), str)
+            and isinstance(x.get("sha256"), str) for x in labels):
+        raise WeightsError(
+            "the training record's label list is malformed; "
+            "publish these weights once with --unverified")
     have = {e.path: e.sha256 for e in manifest.files}
     for lab in labels:
         path = str(lab.get("path"))
@@ -244,6 +252,7 @@ class Published:
     tag: str
     sha256: str
     repaired: bool
+    info_error: str | None = None
 
 
 def write_info(weights_path: Path, version: dict) -> None:
@@ -270,12 +279,33 @@ def publish(hub: Hub, model: str, weights_path: Path, *, manifest: "Manifest | N
     if model not in models():
         raise WeightsError(f"unknown model {model!r}; known: {', '.join(models())}")
     weights_path = Path(weights_path)
-    sha = file_sha256(weights_path)
+    fd, copy_name = tempfile.mkstemp(prefix="weights-", suffix=".pt")
+    os.close(fd)
+    copy = Path(copy_name)
+    try:
+        try:
+            shutil.copyfile(weights_path, copy)
+        except OSError as e:
+            raise WeightsError(f"cannot read {weights_path}: {e}") from e
+        return _publish(hub, model, weights_path, copy, manifest, run_dir,
+                        eval_path, note, unverified, repo_id, now)
+    finally:
+        try:
+            copy.unlink()
+        except OSError:
+            pass
+
+
+def _publish(hub, model, weights_path, copy, manifest, run_dir, eval_path,
+             note, unverified, repo_id, now) -> Published:
+    sha = file_sha256(copy)
     metrics = load_eval(eval_path, weights_path, sha)
     trained_on = read_trained_on(run_dir)
     if unverified:
-        frames = trained_on.get("frames") if trained_on and isinstance(
-            trained_on.get("frames"), dict) else None
+        frames = None
+        if trained_on is not None and trained_on.get("weights_sha256") == sha \
+                and isinstance(trained_on.get("frames"), dict):
+            frames = trained_on["frames"]
     else:
         if manifest is None:
             raise WeightsError(
@@ -288,32 +318,36 @@ def publish(hub: Hub, model: str, weights_path: Path, *, manifest: "Manifest | N
             if v["tag"] in hub.tags():
                 raise WeightsError(f"these weights are already published as {v['tag']}")
             hub.tag(v["tag"], hub.head())
-            write_info(weights_path, v)
-            return Published(v["tag"], sha, True)
+            return Published(v["tag"], sha, True, _try_info(weights_path, v))
     tag = next_tag(versions, model)
     version = {
         "tag": tag,
         "model": model,
-        "sha256": sha,
         "date": time.strftime("%Y-%m-%d", time.gmtime(now)),
-        "created": now,
-        "note": note,
+        "sha256": sha,
         "snapshot": manifest.name if manifest is not None else None,
         "manifest_sha256": manifest.digest() if manifest is not None else None,
         "verified": not unverified,
         "frames": frames,
-        "end_to_end": metrics.get("end_to_end"),
-        "metrics": metrics,
+        "eval": metrics,
+        "note": note,
     }
     versions = versions + [version]
     revision = hub.commit(
-        {f"{model}/best.pt": weights_path,
+        {f"{model}/best.pt": copy,
          VERSIONS_PATH: _dump(versions),
          CARD_PATH: render_card(versions, repo_id).encode("utf-8")},
         f"Publish {tag}")
     hub.tag(tag, revision)
-    write_info(weights_path, version)
-    return Published(tag, sha, False)
+    return Published(tag, sha, False, _try_info(weights_path, version))
+
+
+def _try_info(weights_path: Path, version: dict) -> str | None:
+    try:
+        write_info(weights_path, version)
+    except WeightsError as e:
+        return str(e)
+    return None
 
 
 def pull(hub: Hub, tag: str, dest: Path, *, now: float) -> Path | None:
@@ -328,11 +362,17 @@ def pull(hub: Hub, tag: str, dest: Path, *, now: float) -> Path | None:
         raise WeightsError(
             f"unknown tag {tag!r}; known tags: {', '.join(known) if known else '(none)'}")
     model = tag.rsplit("-v", 1)[0]
-    tmp = dest.with_name(dest.name + ".download")
+    if model not in models():
+        raise WeightsError(f"{tag} is for the model {model!r}, which this project does not know")
     if dest.exists() and file_sha256(dest) == version["sha256"]:
         write_info(dest, version)
         return None
+    tmp = None
     try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(dir=dest.parent, prefix=".", suffix=".download")
+        os.close(fd)
+        tmp = Path(name)
         try:
             hub.download(f"{model}/best.pt", tag, tmp)
         except KeyError:
@@ -340,6 +380,7 @@ def pull(hub: Hub, tag: str, dest: Path, *, now: float) -> Path | None:
         if file_sha256(tmp) != version["sha256"]:
             raise WeightsError(
                 f"the download for {tag} does not match its recorded hash; nothing was changed")
+        os.chmod(tmp, 0o644)
         kept = None
         if dest.exists():
             stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
@@ -350,12 +391,15 @@ def pull(hub: Hub, tag: str, dest: Path, *, now: float) -> Path | None:
                 kept = dest.with_name(f"{dest.stem}.{stamp}-{n}{dest.suffix}")
             shutil.copy2(dest, kept)
         os.replace(tmp, dest)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
+        tmp = None
+    except OSError as e:
+        raise WeightsError(f"cannot pull {tag} to {dest}: {e}") from e
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
     write_info(dest, version)
     return kept
 
