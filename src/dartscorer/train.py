@@ -878,6 +878,14 @@ def train_tip(epochs=100, batch=16, imgsz=640, device=None, patience=30,
 
     results = model.train(**train_args)
     print(f"\nTip training complete: {config.TIP_WEIGHTS_PATH}")
+    try:
+        from dartscorer import weights
+        path = weights.write_trained_on(
+            run_dir, meta_path, config.TIP_WEIGHTS_PATH, time.time(),
+            known=not resume)
+        print(f"Recorded what it was trained on: {path}")
+    except Exception as e:
+        print(f"trained_on.json: not written ({e})")
     print("Check it on unseen frames: uv run python scripts/eval_tip.py")
     return results
 
