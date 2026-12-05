@@ -24,11 +24,13 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import math
 import os
 import statistics
 import sys
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -68,6 +70,58 @@ def image_paths(img_dir):
     return out
 
 
+def _p90(values):
+    q = sorted(values)
+    return q[int(0.9 * (len(q) - 1))]
+
+
+def build_metrics(n_gt, n_found, n_false, frames_exact, errs_px, errs_mm, seg_ok, n_known):
+    """The numbers of the report as a dict; each value a number or None."""
+    mapped = bool(errs_mm)
+    return {
+        "darts": n_gt,
+        "found": n_found,
+        "false_detections": n_false,
+        "frames_exact": frames_exact,
+        "tip_error_px_median": statistics.median(errs_px) if errs_px else None,
+        "tip_error_px_p90": _p90(errs_px) if errs_px else None,
+        "tip_error_mm_median": statistics.median(errs_mm) if mapped else None,
+        "tip_error_mm_p90": _p90(errs_mm) if mapped else None,
+        "scored_right": seg_ok if mapped else None,
+        "scored_known": n_known if mapped else None,
+        "end_to_end": seg_ok / n_known if mapped and n_known else None,
+    }
+
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_eval_json(path, weights_sha256, split, n_frames, conf, imgsz, metrics, now,
+                    dataset_sha256=None):
+    """Write the evaluation record (atomic). The weights are named by the hash
+    taken BEFORE they were evaluated, the dataset by the hash of the tips.json
+    that was evaluated on."""
+    record = {"format": 1, "weights_sha256": weights_sha256, "split": split,
+              "dataset_sha256": dataset_sha256,
+              "frames": n_frames, "conf": conf, "imgsz": imgsz, "created": now,
+              "metrics": metrics}
+    path = str(path)
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            f.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
 def pct(n, d):
     return f"{n}/{d} ({n / d:.1%})" if d else "n/a"
 
@@ -82,6 +136,8 @@ def main():
                         help="Only frames from this day onward")
     parser.add_argument("--max-dist", type=float, default=20.0,
                         help="Max pixels between a prediction and a click to count as found")
+    parser.add_argument("--json", type=str, default=None, metavar="PATH",
+                        help="Also write the numbers as JSON, naming the weights by hash")
     args = parser.parse_args()
 
     from ultralytics import YOLO
@@ -91,7 +147,10 @@ def main():
         sys.exit("No tip dataset. Run: uv run python scripts/build_tip_dataset.py")
     if not os.path.exists(args.weights):
         sys.exit(f"No weights at {args.weights}. Run: uv run train --tip")
-    frames = json.loads(meta_path.read_text())["frames"]
+    meta_bytes = meta_path.read_bytes()
+    dataset_sha = hashlib.sha256(meta_bytes).hexdigest()
+    weights_sha = file_sha256(args.weights)   # before the model is loaded
+    frames = json.loads(meta_bytes)["frames"]
     img_dir = config.TIP_DATASET_DIR / args.split / "images"
     paths = image_paths(img_dir)
     stems = sorted(paths)
@@ -176,6 +235,14 @@ def main():
                 print("  ", *row)
     else:
         print("\nNo board homography: skipped scoring accuracy.")
+
+    if args.json:
+        write_eval_json(args.json, weights_sha, args.split, len(stems), args.conf,
+                        args.imgsz,
+                        build_metrics(n_gt, n_found, n_false, frames_exact, errs_px,
+                                      errs_mm, seg_ok, n_known),
+                        time.time(), dataset_sha256=dataset_sha)
+        print(f"Wrote {args.json}")
 
 
 if __name__ == "__main__":

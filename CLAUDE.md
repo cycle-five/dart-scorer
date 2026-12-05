@@ -87,7 +87,22 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds
 - `store.toml` (remotes) and `.store-index.json` (hash cache) are gitignored. `store.toml` holds no secrets: ssh uses `~/.ssh/config`, s3 uses an AWS profile.
 - Nothing in the scorer, collector or label page imports the store.
 - Never run `store` against the real data to try it, and never in tests: tests use `tmp_path` and fake backends. `main()` takes `root`, `remotes_path` and `index_path` for this.
-- Docs: `docs/store.md`. Spec: `docs/superpowers/specs/2026-12-05-storage-and-weights-design.md` (Part 2, weights on Hugging Face, is not built).
+- Docs: `docs/store.md`. Spec: `docs/superpowers/specs/2026-12-05-storage-and-weights-design.md`.
+
+## Published weights (0.10.0)
+
+- `uv run weights` publishes the tip model to one public Hugging Face model repo as versions `tip-vN`, and pulls, lists and identifies them. Only the tip model is published (`weights.models()`); the repo holds `tip/best.pt`, `versions.json` and a generated `README.md` card. `config.HF_REPO_ID` is `""` until the owner creates the repo; commands that need the hub then exit 2.
+- A publish is public and a tag cannot be fully taken back. Never run `weights publish`, `pull`, `which` or `scrub` for real, and never in tests: tests use `FakeHub` and `tmp_path`. `huggingface_hub` is imported only inside `HFHub`; the scorer never imports it.
+- A claim is checked, not trusted. `publish` refuses unless the evaluation (`eval_tip.py --json`, `runs/tip/darttip/eval.json`) is on the test split, for these exact weights and newer than them, and, unless `--unverified`, `trained_on.json` names these weights and the named snapshot's manifest holds every recorded label file with exactly the recorded hash. Both files also record the SHA-256 of `data/tip/tips.json` (`dataset_sha256`): verified mode needs them equal, unverified mode compares them when both exist. The order is push, build, train, evaluate, publish. `--unverified` skips only the snapshot and training-record checks and records `"verified": false`.
+- `train --tip` writes `trained_on.json` beside the run, from the `tips.json` it read when training STARTED; `labels` and `frames` are `null` when the sources are unknown (resumed run, old `tips.json`, dataset rebuilt during training), and that is refused as unverifiable. `sources.frames` counts the train split only; `sources.include_unverified` marks a dataset built with `--include-unverified`, and the card then stars the count.
+- Privacy: the checkpoint ultralytics saves carries the absolute `data` and `project` paths and `git` metadata (so the owner's home path and login). `publish` refuses, before any hub call, a file whose bytes contain the home directory, the project directory or `/<login>/` (`weights.private_strings`, injectable for tests; no flag skips it, `--unverified` included). `uv run weights scrub tip` (`weights.scrub_checkpoint`) rewrites the checkpoint, checks the new bytes, keeps the old file as `best.<timestamp>.pt` (which still leaks and stays local) and removes the stale `weights.json`; `train --tip` scrubs before `write_trained_on` and deletes the pre-scrub copy it just made. Today's model needs `uv run weights scrub tip`, a fresh `eval_tip.py --json`, then `publish tip --unverified`.
+- The weights are copied to a temporary file first; the hashed bytes are the uploaded bytes. `publish` reads `versions.json` at the head commit, commits with that commit as parent (a moved head or a pre-existing tag refuses before anything is written), and only repairs a missing tag when the head holds these weights (it downloads `tip/best.pt` at the head and hashes it).
+- A publish that committed but did not tag leaves `versions.json` ahead of the tags; running the same command again tags it. Never tag before the commit. When the head is no longer that commit the repair refuses and the tag is made by hand on the commit titled `Publish <tag>` (docs/weights.md). Before the first publish the owner should run the read-only `uv run weights list` against the new repo to prove the login.
+- `pull` downloads beside the destination, checks the hash from `versions.json`, then replaces; a differing old file is kept as `best.<timestamp>.pt`. A bad download changes nothing; a `weights.json` write failure after the replace is reported as a warning, not a failure.
+- `weights.json` beside the weights (`{"format", "tag", "sha256", "snapshot", "manifest_sha256", "verified"}`) is written by `pull` and `publish`. The scorer's only use is `weights.describe_local`: the tag when the file's hash matches, else `unpublished weights`; it never raises and never touches the network. The scorer prints `Weights version: ...` for the tip model only.
+- The card says licence `agpl-3.0`, links `config.PROJECT_URL`, and holds no picture, path, host or user name. A `--note` is printed on it as typed (`|` and line breaks flattened); an unverified version shows `unchecked` as its snapshot.
+- The repo is public: docs use made-up names (`your-name/dart-tip`); no real account or repo id in any committed file.
+- Docs: `docs/weights.md`. Spec: `docs/superpowers/specs/2026-12-05-storage-and-weights-design.md` (Part 2).
 
 ## Project layout
 
@@ -120,6 +135,8 @@ src/dartscorer/     Core package (installed via uv)
   storebackends.py  Snapshot store remotes: folder, ssh (rsync) and s3 (boto3) backends, and the remotes file loader
   store.py          Snapshot store: file selection, hash index, push, pull, verify, copy, check
   storecli.py       `uv run store`: argument parsing, output lines and exit codes
+  weights.py        Published weights: training record, versions, model card, publish/pull/which, HFHub
+  weightscli.py     `uv run weights`: argument parsing, output lines and exit codes
 
 scripts/            Ad-hoc utilities (run with uv run python scripts/...)
   analyze_data.py        Training data distribution heatmap
@@ -139,11 +156,11 @@ scripts/            Ad-hoc utilities (run with uv run python scripts/...)
 
 obs/                Local files for OBS browser sources (board.html, scoreboard.html)
 store.example.toml  Example remotes file; copy to store.toml (gitignored)
-docs/               Documentation (ARCHITECTURE.md, V2_PLAN.md, prompt.md, store.md)
+docs/               Documentation (ARCHITECTURE.md, V2_PLAN.md, prompt.md, store.md, weights.md)
 old/                Legacy/migration code (v1 classes, converters, classical CV)
 test_board.py       Unit tests (root level)
 test_tipdata.py     Unit tests for splits, tip labels, detector helpers
-test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py, test_playlabels.py, test_labelpage.py, test_build_tip_dataset.py, test_conditions.py, test_picturecheck.py, test_analyze_conditions.py, test_storebackends.py, test_store.py, test_storecli.py
+test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py, test_playlabels.py, test_labelpage.py, test_build_tip_dataset.py, test_conditions.py, test_picturecheck.py, test_analyze_conditions.py, test_storebackends.py, test_store.py, test_storecli.py, test_weights.py, test_weightscli.py, test_eval_tip.py
 ```
 
 ## Key commands
@@ -168,10 +185,14 @@ uv run store list|status [--on NAME]                        # Snapshots on a rem
 uv run store pull latest [--from NAME] [--only GLOB ...] [--into DIR] [--force]   # Restore; the record only with --only data/dartscorer.db
 uv run store verify [--on NAME] [--deep] [SNAPSHOT]         # Objects present and right
 uv run store copy SNAPSHOT --from A --to B                  # Resync one remote from another
+uv run python scripts/eval_tip.py --json runs/tip/darttip/eval.json   # Evaluate and write the result publish needs
+uv run weights list|which                                   # Published versions; which one the local weights are (needs HF_REPO_ID)
+uv run weights pull TAG                                     # Fetch a version's weights (never for real in tests)
+uv run weights publish tip --snapshot NAME [--note N]       # Publish the tip model (public: owner only; --unverified for old weights)
 uv run dartboard [--db PATH] [--port N] [--no-browser]      # Browse/edit the dart record without the scorer
 uv run python scripts/compare_homography.py --browse        # Compare homography vs labels
 uv run python scripts/generate_dataset_yaml.py              # Regenerate dataset.yaml
-uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_labelpage.py test_build_tip_dataset.py test_conditions.py test_picturecheck.py test_analyze_conditions.py test_storebackends.py test_store.py test_storecli.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
+uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_labelpage.py test_build_tip_dataset.py test_conditions.py test_picturecheck.py test_analyze_conditions.py test_storebackends.py test_store.py test_storecli.py test_weights.py test_weightscli.py test_eval_tip.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
 ```
 
 ## Important conventions
