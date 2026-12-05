@@ -104,9 +104,14 @@ def write_eval_json(path, weights_path, split, n_frames, conf, imgsz, metrics, n
               "metrics": metrics}
     path = str(path)
     tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        f.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w") as f:
+            f.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
 
 
 def pct(n, d):

@@ -299,3 +299,38 @@ def test_stats_writes_nothing(tmp_path, monkeypatch):
     labels = _play_rounds(tmp_path, n_rounds=2)
     tip = _run_main(monkeypatch, tmp_path, labels, "--stats")
     assert not tip.exists()
+
+
+def test_label_path_through_a_symlinked_data_dir_stays_project_relative(tmp_path, monkeypatch):
+    proj, disk = tmp_path / "proj", tmp_path / "bigdisk"
+    proj.mkdir()
+    (disk / "v3").mkdir(parents=True)
+    (disk / "v3" / "annotations.jsonl").write_text("{}\n")
+    (proj / "data").symlink_to(disk)
+    monkeypatch.setattr(build.config, "PROJECT_ROOT", proj)
+    got = build.label_source(proj / "data" / "v3" / "annotations.jsonl")
+    assert got["path"] == "data/v3/annotations.jsonl"
+
+
+def test_label_path_with_dotdot_and_relative_forms(tmp_path, monkeypatch):
+    proj = tmp_path / "proj"
+    (proj / "data").mkdir(parents=True)
+    f = proj / "data" / "labels.jsonl"
+    f.write_text("{}\n")
+    monkeypatch.setattr(build.config, "PROJECT_ROOT", proj)
+    assert build.label_source(proj / "data" / ".." / "data" / "labels.jsonl")["path"] == "data/labels.jsonl"
+    monkeypatch.chdir(proj)
+    assert build.label_source(Path("data/labels.jsonl"))["path"] == "data/labels.jsonl"
+    outside = tmp_path / "out.jsonl"
+    outside.write_text("{}\n")
+    assert build.label_source(outside)["path"] == str(outside)
+
+
+def test_label_path_inside_the_project_by_resolution_only(tmp_path, monkeypatch):
+    real = tmp_path / "real"
+    (real / "data").mkdir(parents=True)
+    (real / "data" / "x.jsonl").write_text("{}\n")
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    monkeypatch.setattr(build.config, "PROJECT_ROOT", link)
+    assert build.label_source(real / "data" / "x.jsonl")["path"] == "data/x.jsonl"

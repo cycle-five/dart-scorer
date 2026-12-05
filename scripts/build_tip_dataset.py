@@ -184,9 +184,16 @@ def label_source(path):
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
-    try:
-        shown = path.resolve().relative_to(Path(config.PROJECT_ROOT).resolve()).as_posix()
-    except ValueError:
+    shown = None
+    # Unresolved first: a symlinked data/ must still read as data/...
+    for p, root in ((os.path.abspath(path), os.path.abspath(config.PROJECT_ROOT)),
+                    (path.resolve(), Path(config.PROJECT_ROOT).resolve())):
+        try:
+            shown = Path(p).relative_to(root).as_posix()
+            break
+        except ValueError:
+            continue
+    if shown is None:
         shown = str(path.resolve())
     return {"path": shown, "sha256": h.hexdigest()}
 

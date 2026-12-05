@@ -70,3 +70,16 @@ def test_write_eval_json_names_the_weights(tmp_path):
     assert data["conf"] == 0.25 and data["imgsz"] == 640 and data["created"] == 1234.5
     assert data["metrics"] == metrics
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_write_eval_json_removes_its_temp_file_on_failure(tmp_path):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"w")
+    out = tmp_path / "eval.json"
+    try:
+        evaltip.write_eval_json(out, weights, "test", 1, 0.25, 640, {"x": object()}, 1.0)
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("expected TypeError")
+    assert not out.exists() and not list(tmp_path.glob("*.tmp"))
