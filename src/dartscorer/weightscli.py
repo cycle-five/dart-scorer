@@ -130,7 +130,13 @@ def _run(args, hub, remotes_path: Path, out) -> int:
     if cmd == "pull":
         model = args.tag.rsplit("-v", 1)[0]
         dest = _model_path(model)
-        kept = weights.pull(hub, args.tag, dest, now=time.time())
+        had = Path(dest).is_file() and weights.file_sha256(dest) in {
+            v.get("sha256") for v in weights.load_versions(hub, args.tag)
+            if v.get("tag") == args.tag}
+        kept = weights.pull(hub, args.tag, dest, now=time.time(), shown=_shown)
+        if had:
+            out(f"Already have {args.tag} at {_shown(dest)}")
+            return 0
         out(f"Pulled {args.tag} to {_shown(dest)}")
         if kept is not None:
             out(f"Kept the old weights as {kept.name}")

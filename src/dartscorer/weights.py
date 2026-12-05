@@ -92,6 +92,7 @@ VERSIONS_PATH = "versions.json"
 CARD_PATH = "README.md"
 MODELS = ("tip",)  # names only; models() is the lookup for the paths
 INFO_FORMAT = 1
+VERSIONS_FORMAT = 1
 
 
 class Hub(Protocol):
@@ -117,12 +118,14 @@ def load_versions(hub: Hub, revision: str | None = None) -> list[dict]:
     except KeyError:
         return []
     try:
-        versions = json.loads(raw.decode("utf-8"))
+        doc = json.loads(raw.decode("utf-8"))
     except ValueError as e:
         raise WeightsError(f"{VERSIONS_PATH} is not JSON: {e}") from e
-    if not isinstance(versions, list):
-        raise WeightsError(f"{VERSIONS_PATH} is not a list")
-    return versions
+    if not isinstance(doc, dict) or doc.get("format") != VERSIONS_FORMAT \
+            or not isinstance(doc.get("versions"), list):
+        raise WeightsError(
+            f"{VERSIONS_PATH} on the repo is not in a format this version understands")
+    return doc["versions"]
 
 
 def next_tag(versions: list[dict], model: str) -> str:
@@ -335,7 +338,7 @@ def _publish(hub, model, weights_path, copy, manifest, run_dir, eval_path,
     versions = versions + [version]
     revision = hub.commit(
         {f"{model}/best.pt": copy,
-         VERSIONS_PATH: _dump(versions),
+         VERSIONS_PATH: _dump({"format": VERSIONS_FORMAT, "versions": versions}),
          CARD_PATH: render_card(versions, repo_id).encode("utf-8")},
         f"Publish {tag}")
     hub.tag(tag, revision)
@@ -350,7 +353,7 @@ def _try_info(weights_path: Path, version: dict) -> str | None:
     return None
 
 
-def pull(hub: Hub, tag: str, dest: Path, *, now: float) -> Path | None:
+def pull(hub: Hub, tag: str, dest: Path, *, now: float, shown=str) -> Path | None:
     dest = Path(dest)
     try:
         versions = load_versions(hub, tag)
@@ -393,7 +396,7 @@ def pull(hub: Hub, tag: str, dest: Path, *, now: float) -> Path | None:
         os.replace(tmp, dest)
         tmp = None
     except OSError as e:
-        raise WeightsError(f"cannot pull {tag} to {dest}: {e}") from e
+        raise WeightsError(f"cannot pull {tag} to {shown(dest)}: {e}") from e
     finally:
         if tmp is not None:
             try:
@@ -453,14 +456,14 @@ class HFHub:
     def _call(self, fn, *args, **kwargs):
         try:
             return fn(*args, **kwargs)
-        except OSError as exc:
+        except Exception as exc:
             raise self._fail(exc) from exc
 
     def _fetch(self, path: str, revision: str | None) -> str:
         try:
             return self.api.hf_hub_download(
                 self.repo_id, path, revision=revision, repo_type="model")
-        except OSError as exc:
+        except Exception as exc:
             names = {c.__name__ for c in type(exc).__mro__}
             if names & _NOT_FOUND and "LocalEntryNotFoundError" not in names:
                 raise KeyError(path) from exc

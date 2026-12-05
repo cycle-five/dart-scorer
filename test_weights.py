@@ -291,7 +291,7 @@ def test_publish_uploads_weights_versions_and_card_in_one_commit_then_tags(tmp_p
     tree = hub.commits[0]
     assert tree["tip/best.pt"] == b"weights-v1"
     assert REPO.encode() in tree["README.md"]
-    (v,) = json.loads(tree["versions.json"])
+    (v,) = json.loads(tree["versions.json"])["versions"]
     assert v["tag"] == "tip-v1" and v["model"] == "tip" and v["sha256"] == sha
     assert v["date"] == time.strftime("%Y-%m-%d", time.gmtime(NOW))
     assert v["note"] == "first" and v["snapshot"] == mf.name
@@ -407,7 +407,7 @@ def test_unverified_is_recorded_as_such(tmp_path):
     run, w, ev, _ = _setup(tmp_path, with_trained=False)
     weights.publish(hub, "tip", w, manifest=None, run_dir=run, eval_path=ev,
                     unverified=True, repo_id=REPO, now=NOW)
-    (v,) = json.loads(hub.commits[0]["versions.json"])
+    (v,) = json.loads(hub.commits[0]["versions.json"])["versions"]
     assert v["verified"] is False and v["snapshot"] is None
     assert v["manifest_sha256"] is None and v["frames"] is None
     assert "no, see note" in hub.commits[0]["README.md"].decode()
@@ -416,7 +416,7 @@ def test_unverified_is_recorded_as_such(tmp_path):
     mf = _manifest()
     weights.publish(hub2, "tip", w, manifest=mf, run_dir=run, eval_path=ev,
                     unverified=True, repo_id=REPO, now=NOW)
-    (v2,) = json.loads(hub2.commits[0]["versions.json"])
+    (v2,) = json.loads(hub2.commits[0]["versions.json"])["versions"]
     assert v2["verified"] is False and v2["snapshot"] == mf.name
     assert v2["manifest_sha256"] == mf.digest()
 
@@ -530,7 +530,7 @@ def test_unverified_ignores_a_trained_on_for_other_weights(tmp_path):
     run, w, ev, _ = _setup(tmp_path, trained_sha="e" * 64)
     weights.publish(hub, "tip", w, manifest=None, run_dir=run, eval_path=ev,
                     unverified=True, repo_id=REPO, now=NOW)
-    (v,) = json.loads(hub.commits[0]["versions.json"])
+    (v,) = json.loads(hub.commits[0]["versions.json"])["versions"]
     assert v["frames"] is None
 
 
@@ -773,3 +773,30 @@ def test_hfhub_does_not_import_huggingface_hub_at_module_level():
     code = ("import sys; import dartscorer.weights; "
             "sys.exit(1 if 'huggingface_hub' in sys.modules else 0)")
     assert subprocess.run([sys.executable, "-c", code]).returncode == 0
+
+
+def test_versions_json_top_level_shape(tmp_path):
+    hub = FakeHub()
+    _publish(hub, tmp_path)
+    doc = json.loads(hub.commits[0]["versions.json"])
+    assert set(doc) == {"format", "versions"} and doc["format"] == 1
+    assert isinstance(doc["versions"], list)
+
+
+@pytest.mark.parametrize("bad", [b"[]", b'{"format": 2, "versions": []}',
+                                 b'{"format": 1, "versions": {}}'])
+def test_unknown_versions_format_is_refused(tmp_path, bad):
+    hub = FakeHub()
+    hub.commits.append({"versions.json": bad})
+    with pytest.raises(weights.WeightsError, match="not in a format"):
+        weights.load_versions(hub)
+    _refused(hub, tmp_path, "not in a format")
+
+
+def test_hfhub_any_library_exception_is_a_weights_error(tmp_path):
+    hub, api = _hf(tmp_path)
+    api.error = ValueError("bad thing")
+    for call in (lambda: hub.read("versions.json"), hub.tags, lambda: hub.tag("t", "r"),
+                 lambda: hub.commit({"a": b"1"}, "m")):
+        with pytest.raises(weights.WeightsError, match="bad thing"):
+            call()

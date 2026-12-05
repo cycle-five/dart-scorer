@@ -118,7 +118,7 @@ def test_publish_unverified_needs_no_snapshot_and_no_remotes_file(env):
     assert env.run("publish", "tip", "--unverified", "--note", "first") == 0
     assert env.lines[0].startswith("Published tip-v1")
     assert env.run("list") == 0
-    assert env.lines[0].endswith("unverified") or "unverified" in env.lines[0]
+    assert env.lines[0].endswith("  unverified")
 
 
 def test_publish_unknown_snapshot_exits_1_with_one_line(env):
@@ -215,5 +215,24 @@ def test_list_without_an_evaluation_figure(env):
     env.train(e2e=None)
     assert env.run("publish", "tip", "--unverified") == 0
     assert env.run("list") == 0
-    assert "-  end to end" in env.text or "- end to end" in env.text
+    assert "  - end to end  " in env.text
     assert "%" not in env.text
+
+
+def test_pull_of_matching_weights_says_already_have(env):
+    env.train(b"weights-1")
+    assert env.run("publish", "tip", "--unverified") == 0
+    assert env.run("pull", "tip-v1") == 0
+    assert env.lines == ["Already have tip-v1 at runs/tip/run/weights/best.pt"]
+
+
+def test_pull_error_shows_project_relative_path(env, monkeypatch):
+    env.train(b"weights-1")
+    assert env.run("publish", "tip", "--unverified") == 0
+    env.weights_path.write_bytes(b"other")
+    import shutil
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(weights.shutil, "copy2", boom)
+    assert env.run("pull", "tip-v1") == 1
+    assert "runs/tip/run/weights/best.pt" in env.text and str(env.root) not in env.text
