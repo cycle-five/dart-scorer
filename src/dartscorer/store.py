@@ -647,3 +647,19 @@ def _copy_snapshot(source: Backend, target: Backend, name: str) -> int:
         if target.read(key) != data:
             raise StoreError(f"remote {target.name} already has a different snapshot named {name}") from None
     return len(missing)
+
+
+def check_remote(backend: Backend) -> list[str]:
+    """Try a remote: write probe/check, read it back, list probe/. [] when it all works."""
+    payload = b"dartscorer store probe\n"
+    try:
+        backend.write("probe/check", payload, overwrite=True)
+        if backend.read("probe/check") != payload:
+            return [f"{backend.name}: the probe file read back different from what was written"]
+        if "probe/check" not in backend.list("probe/"):
+            return [f"{backend.name}: the probe file is not in the listing of probe/"]
+    except KeyError:
+        return [f"{backend.name}: the probe file was written but cannot be read back"]
+    except (BackendError, OSError) as exc:
+        return [str(exc)]
+    return []
