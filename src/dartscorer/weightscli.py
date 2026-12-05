@@ -35,6 +35,9 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("tag")
 
     sub.add_parser("which", help="which published version the local weights are")
+
+    s = sub.add_parser("scrub", help="remove this machine's paths from the local weights file")
+    s.add_argument("model")
     return p
 
 
@@ -65,7 +68,7 @@ def main(
         return exc.code if isinstance(exc.code, int) else 2
     remotes_path = Path(config.STORE_REMOTES_PATH if remotes_path is None else remotes_path)
     try:
-        if hub is None:
+        if hub is None and args.command != "scrub":
             if not config.HF_REPO_ID:
                 raise _Usage("no Hugging Face repo is set: put its id in HF_REPO_ID in "
                              "src/dartscorer/config.py (see docs/weights.md)")
@@ -133,13 +136,30 @@ def _run(args, hub, remotes_path: Path, out) -> int:
         had = Path(dest).is_file() and weights.file_sha256(dest) in {
             v.get("sha256") for v in weights.load_versions(hub, args.tag)
             if v.get("tag") == args.tag}
-        kept = weights.pull(hub, args.tag, dest, now=time.time(), shown=_shown)
+        warnings: list[str] = []
+        kept = weights.pull(hub, args.tag, dest, now=time.time(), shown=_shown,
+                            warn=warnings.append)
         if had:
             out(f"Already have {args.tag} at {_shown(dest)}")
-            return 0
-        out(f"Pulled {args.tag} to {_shown(dest)}")
-        if kept is not None:
-            out(f"Kept the old weights as {kept.name}")
+        else:
+            out(f"Pulled {args.tag} to {_shown(dest)}")
+            if kept is not None:
+                out(f"Kept the old weights as {kept.name}")
+        for w in warnings:
+            out(f"weights.json: not written ({w})")
+        return 0
+
+    if cmd == "scrub":
+        path = _model_path(args.model)
+        if not Path(path).is_file():
+            raise WeightsError(f"no weights file at {_shown(path)}")
+        kept = weights.scrub_checkpoint(path, now=time.time())
+        if kept is None:
+            out(f"Nothing to scrub in {_shown(path)}")
+        else:
+            eval_path = Path(path).parent.parent / config.EVAL_JSON_NAME
+            out(f"Scrubbed {_shown(path)}; kept the old file as {kept.name}. "
+                f"Evaluate again: uv run python scripts/eval_tip.py --json {_shown(eval_path)}")
         return 0
 
     if cmd == "which":

@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 
 import pytest
 
@@ -57,10 +58,11 @@ class Env:
         (self.run_dir / config.TRAINED_ON_NAME).write_text(json.dumps({
             "format": 1, "weights_sha256": sha, "created": 1.0,
             "labels": [{"path": p, "sha256": _sha(d)} for p, d in LABELS.items()],
-            "frames": {"click": 40, "play": 7}}))
+            "dataset_sha256": "d" * 64, "frames": {"click": 40, "play": 7}}))
         ev = self.run_dir / config.EVAL_JSON_NAME
         ev.write_text(json.dumps({
-            "format": 1, "weights_sha256": sha, "split": "val", "frames": 10,
+            "format": 1, "weights_sha256": sha, "split": "test", "frames": 10,
+            "dataset_sha256": "d" * 64,
             "conf": 0.25, "imgsz": 640, "created": 2.0,
             "metrics": {"darts": 30, "end_to_end": e2e}}))
         t = os.path.getmtime(self.weights_path) + 10
@@ -85,12 +87,15 @@ def env(tmp_path, monkeypatch):
 def test_publish_then_list_then_which(env):
     sha = env.train()
     snap = env.snapshot()
+    before = time.strftime("%Y-%m-%d", time.gmtime())
     assert env.run("which") == 0
     assert env.lines == ["tip  runs/tip/run/weights/best.pt  unpublished"]
     assert env.run("publish", "tip", "--snapshot", snap) == 0
     assert env.lines[0] == f"Published tip-v1 ({sha[:12]}) to (test)"
     assert env.run("list") == 0
-    assert env.lines == [f"tip-v1  {env.lines[0].split()[1]}  87.5% end to end  {snap}  verified"]
+    day = env.lines[0].split()[1]
+    assert day in {before, time.strftime("%Y-%m-%d", time.gmtime())}
+    assert env.lines == [f"tip-v1  {day}  87.5% end to end  {snap}  verified"]
     assert env.run("which") == 0
     assert env.lines == ["tip  runs/tip/run/weights/best.pt  tip-v1"]
     assert (env.weights_path.parent / config.WEIGHTS_INFO_NAME).exists()
@@ -198,9 +203,9 @@ def test_no_command_is_usage_error(env):
     assert env.run() == 2
 
 
-def test_empty_repo_id_exits_2_and_says_how(env):
+def test_empty_repo_id_exits_2_and_says_how(env, monkeypatch):
     for argv in (["list"], ["which"], ["pull", "tip-v1"], ["publish", "tip", "--unverified"]):
-        sys.modules.pop("huggingface_hub", None)
+        monkeypatch.delitem(sys.modules, "huggingface_hub", raising=False)
         assert env.run(*argv, hub=False) == 2
         assert "HF_REPO_ID" in env.text and len(env.lines) == 1
         assert "huggingface_hub" not in sys.modules
@@ -236,3 +241,57 @@ def test_pull_error_shows_project_relative_path(env, monkeypatch):
     monkeypatch.setattr(weights.shutil, "copy2", boom)
     assert env.run("pull", "tip-v1") == 1
     assert "runs/tip/run/weights/best.pt" in env.text and str(env.root) not in env.text
+
+
+
+def test_pull_tells_when_weights_json_could_not_be_written(env, monkeypatch):
+    env.train(b"weights-1")
+    assert env.run("publish", "tip", "--unverified") == 0
+    env.weights_path.write_bytes(b"other")
+
+    def boom(*a, **k):
+        raise weights.WeightsError("disk full")
+    monkeypatch.setattr(weights, "write_info", boom)
+    assert env.run("pull", "tip-v1") == 0
+    assert env.lines[0].startswith("Pulled tip-v1")
+    assert env.lines[-1] == "weights.json: not written (disk full)"
+    assert env.weights_path.read_bytes() == b"weights-1"
+
+
+# --- scrub
+
+def _leaky(env, monkeypatch):
+    import torch
+    monkeypatch.setenv("HOME", str(env.tmp / "home"))
+    env.weights_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"train_args": {"data": str(env.root / "data" / "tip" / "dataset.yaml")},
+                "git": {"root": str(env.root)}, "model": None}, env.weights_path)
+
+
+def test_scrub_needs_no_hub_and_no_repo_id(env, monkeypatch):
+    _leaky(env, monkeypatch)
+    assert env.run("scrub", "tip", hub=False) == 0
+    stamp = time.strftime("%Y%m%d")
+    assert len(env.lines) == 1
+    line = env.lines[0]
+    assert line.startswith("Scrubbed runs/tip/run/weights/best.pt; kept the old file as best.")
+    assert line.endswith("Evaluate again: uv run python scripts/eval_tip.py --json "
+                         "runs/tip/run/" + config.EVAL_JSON_NAME)
+    assert stamp in line and str(env.root) not in line
+    assert str(env.root).encode() not in env.weights_path.read_bytes()
+
+
+def test_scrub_with_nothing_to_scrub(env, monkeypatch):
+    monkeypatch.setenv("HOME", str(env.tmp / "home"))
+    env.train(b"clean bytes")
+    assert env.run("scrub", "tip", hub=False) == 0
+    assert env.lines == ["Nothing to scrub in runs/tip/run/weights/best.pt"]
+
+
+def test_scrub_without_weights_exits_1(env):
+    assert env.run("scrub", "tip", hub=False) == 1
+    assert len(env.lines) == 1 and "best.pt" in env.text
+
+
+def test_scrub_of_an_unknown_model_is_usage_error(env):
+    assert env.run("scrub", "nope", hub=False) == 2

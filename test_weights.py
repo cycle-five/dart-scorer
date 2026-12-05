@@ -199,10 +199,14 @@ class FakeHub:
     def read(self, path, revision=None):
         return self._tree(revision)[path]
 
-    def commit(self, files, message):
+    def commit(self, files, message, parent):
         self.commit_calls += 1
         if self.on_commit:
             self.on_commit()
+        expected = str(len(self.commits) - 1) if self.commits else None
+        if parent != expected:
+            raise weights.WeightsError(
+                f"the repo changed while publishing (expected {parent}, now {expected})")
         tree = dict(self.commits[-1]) if self.commits else {}
         for k, v in files.items():
             tree[k] = v if isinstance(v, bytes) else open(v, "rb").read()
@@ -237,38 +241,51 @@ def _manifest(hashes=None, name="20261201-120000"):
         files=tuple(store_mod.Entry(p, h, 1) for p, h in hashes.items()))
 
 
-def _setup(tmp_path, data=b"weights-v1", labels=None, trained_sha=None,
-           with_trained=True, with_eval=True, eval_sha=None, e2e=0.9):
+_UNSET = object()
+DS = "d" * 64
+
+
+def _setup(tmp_path, data=b"weights-v1", labels=_UNSET, trained_sha=None,
+           with_trained=True, with_eval=True, eval_sha=None, e2e=0.9,
+           eval_delta=10, split="test", eval_ds=DS, trained_ds=DS, frames=_UNSET,
+           metrics=None):
     run = tmp_path / "run"
-    run.mkdir(exist_ok=True)
+    run.mkdir(parents=True, exist_ok=True)
     w = run / "best.pt"
     w.write_bytes(data)
     sha = _sha(data)
     if with_trained:
-        labels = labels if labels is not None else [
+        labels = labels if labels is not _UNSET else [
             {"path": p, "sha256": "a" * 64} for p in LABEL_PATHS]
         rec = {"format": 1, "weights_sha256": trained_sha or sha, "created": 1.0,
-               "labels": labels, "frames": {"click": 40, "play": 7}}
+               "labels": labels,
+               "frames": {"click": 40, "play": 7} if frames is _UNSET else frames}
+        if trained_ds is not None:
+            rec["dataset_sha256"] = trained_ds
         (run / config.TRAINED_ON_NAME).write_text(json.dumps(rec))
     ev = run / config.EVAL_JSON_NAME
     if with_eval:
-        ev.write_text(json.dumps({
-            "format": 1, "weights_sha256": eval_sha or sha, "split": "val",
+        doc = {
+            "format": 1, "weights_sha256": eval_sha or sha, "split": split,
             "frames": 10, "conf": 0.25, "imgsz": 640, "created": 2.0,
-            "metrics": {"darts": 30, "found": 29, "false_detections": 1,
-                        "frames_exact": 8, "tip_error_px_median": 2.0,
-                        "tip_error_px_p90": 5.0, "tip_error_mm_median": 1.0,
-                        "tip_error_mm_p90": 2.5, "scored_right": 27,
-                        "scored_known": 30, "end_to_end": e2e}}))
-        t = os.path.getmtime(w) + 10
+            "metrics": metrics if metrics is not None else {
+                "darts": 30, "found": 29, "false_detections": 1,
+                "frames_exact": 8, "tip_error_px_median": 2.0,
+                "tip_error_px_p90": 5.0, "tip_error_mm_median": 1.0,
+                "tip_error_mm_p90": 2.5, "scored_right": 27,
+                "scored_known": 30, "end_to_end": e2e}}
+        if eval_ds is not None:
+            doc["dataset_sha256"] = eval_ds
+        ev.write_text(json.dumps(doc))
+        t = os.path.getmtime(w) + eval_delta
         os.utime(ev, (t, t))
     return run, w, ev, sha
 
 
-def _publish(hub, tmp_path, **kw):
+def _publish(hub, tmp_path, model="tip", **kw):
     mf = kw.pop("manifest", _manifest())
     run, w, ev, _ = _setup(tmp_path, **kw.pop("setup", {}))
-    return weights.publish(hub, "tip", w, manifest=mf, run_dir=run, eval_path=ev,
+    return weights.publish(hub, model, w, manifest=mf, run_dir=run, eval_path=ev,
                            repo_id=REPO, now=NOW, **kw)
 
 
@@ -325,14 +342,7 @@ def test_no_eval_is_refused(tmp_path):
 
 
 def test_old_eval_is_refused(tmp_path):
-    hub = FakeHub()
-    run, w, ev, sha = _setup(tmp_path)
-    t = os.path.getmtime(w) - 100
-    os.utime(ev, (t, t))
-    with pytest.raises(weights.WeightsError, match="eval_tip.py --json"):
-        weights.publish(hub, "tip", w, manifest=_manifest(), run_dir=run,
-                        eval_path=ev, repo_id=REPO, now=NOW)
-    assert not hub.commits and not hub.tag_map
+    _refused(FakeHub(), tmp_path, "eval_tip.py --json", setup={"eval_delta": -100})
 
 
 def test_eval_for_other_weights_is_refused(tmp_path):
@@ -344,15 +354,7 @@ def test_no_trained_on_is_refused(tmp_path):
 
 
 def test_null_labels_is_refused(tmp_path):
-    hub = FakeHub()
-    run, w, ev, sha = _setup(tmp_path)
-    rec = json.loads((run / config.TRAINED_ON_NAME).read_text())
-    rec["labels"] = None
-    (run / config.TRAINED_ON_NAME).write_text(json.dumps(rec))
-    with pytest.raises(weights.WeightsError, match="label files"):
-        weights.publish(hub, "tip", w, manifest=_manifest(), run_dir=run,
-                        eval_path=ev, repo_id=REPO, now=NOW)
-    assert not hub.commits and not hub.tag_map
+    _refused(FakeHub(), tmp_path, "label files", setup={"labels": None})
 
 
 def test_trained_on_for_other_weights_is_refused(tmp_path):
@@ -378,28 +380,18 @@ def test_absolute_label_path_is_refused(tmp_path):
 
 
 def test_no_manifest_needs_unverified(tmp_path):
-    hub = FakeHub()
-    run, w, ev, _ = _setup(tmp_path)
-    with pytest.raises(weights.WeightsError, match="--snapshot is required"):
-        weights.publish(hub, "tip", w, manifest=None, run_dir=run, eval_path=ev,
-                        repo_id=REPO, now=NOW)
-    assert not hub.commits and not hub.tag_map
+    _refused(FakeHub(), tmp_path, "--snapshot is required", manifest=None)
 
 
 def test_same_weights_already_published(tmp_path):
     hub = FakeHub()
     _publish(hub, tmp_path)
-    with pytest.raises(weights.WeightsError, match="already published as tip-v1"):
-        _publish(hub, tmp_path)
+    _refused(hub, tmp_path, "already published as tip-v1")
     assert len(hub.commits) == 1 and hub.tag_map == {"tip-v1": 0}
 
 
 def test_unknown_model_is_refused(tmp_path):
-    hub = FakeHub()
-    run, w, ev, _ = _setup(tmp_path)
-    with pytest.raises(weights.WeightsError):
-        weights.publish(hub, "nope", w, manifest=_manifest(), run_dir=run,
-                        eval_path=ev, repo_id=REPO, now=NOW)
+    _refused(FakeHub(), tmp_path, "unknown model 'nope'", model="nope")
 
 
 def test_unverified_is_recorded_as_such(tmp_path):
@@ -410,7 +402,7 @@ def test_unverified_is_recorded_as_such(tmp_path):
     (v,) = json.loads(hub.commits[0]["versions.json"])["versions"]
     assert v["verified"] is False and v["snapshot"] is None
     assert v["manifest_sha256"] is None and v["frames"] is None
-    assert "no, see note" in hub.commits[0]["README.md"].decode()
+    assert "| unchecked | no |" in hub.commits[0]["README.md"].decode()
     # with a manifest
     hub2 = FakeHub()
     mf = _manifest()
@@ -537,26 +529,11 @@ def test_unverified_ignores_a_trained_on_for_other_weights(tmp_path):
 @pytest.mark.parametrize("labels", [[], ["data/x.jsonl"], [{"path": "data/x.jsonl"}],
                                     [{"sha256": "a" * 64}], "nope"])
 def test_bad_labels_are_refused_cleanly(tmp_path, labels):
-    hub = FakeHub()
-    run, w, ev, sha = _setup(tmp_path)
-    rec = json.loads((run / config.TRAINED_ON_NAME).read_text())
-    rec["labels"] = labels
-    (run / config.TRAINED_ON_NAME).write_text(json.dumps(rec))
-    with pytest.raises(weights.WeightsError):
-        weights.publish(hub, "tip", w, manifest=_manifest(), run_dir=run,
-                        eval_path=ev, repo_id=REPO, now=NOW)
-    assert not hub.commits and not hub.tag_map
+    _refused(FakeHub(), tmp_path, ".", setup={"labels": labels})
 
 
 def test_empty_labels_say_the_record_does_not_know(tmp_path):
-    run, w, ev, sha = _setup(tmp_path, labels=[])
-    # labels=[] falls back to defaults in _setup, so write it directly
-    rec = json.loads((run / config.TRAINED_ON_NAME).read_text())
-    rec["labels"] = []
-    (run / config.TRAINED_ON_NAME).write_text(json.dumps(rec))
-    with pytest.raises(weights.WeightsError, match="label files"):
-        weights.publish(FakeHub(), "tip", w, manifest=_manifest(), run_dir=run,
-                        eval_path=ev, repo_id=REPO, now=NOW)
+    _refused(FakeHub(), tmp_path, "label files", setup={"labels": []})
 
 
 def test_publish_uploads_the_bytes_it_hashed(tmp_path):
@@ -702,7 +679,7 @@ def test_hfhub_commit_sends_one_commit_with_three_operations(tmp_path):
     big = tmp_path / "best.pt"
     big.write_bytes(b"W")
     oid = hub.commit({"tip/best.pt": big, "versions.json": b"[]", "README.md": b"card"},
-                     "Publish tip-v1")
+                     "Publish tip-v1", None)
     assert oid == "deadbeef"
     (call,) = api.calls
     name, repo, ops, msg, rtype = call
@@ -748,7 +725,7 @@ def test_hfhub_not_found_is_key_error(tmp_path, exc):
 def test_hfhub_auth_failure_says_hf_auth_login(tmp_path):
     hub, api = _hf(tmp_path)
     api.error = HfHubHTTPError("forbidden", 403)
-    for call in (lambda: hub.commit({"a": b"1"}, "m"), lambda: hub.tag("t", "r"),
+    for call in (lambda: hub.commit({"a": b"1"}, "m", None), lambda: hub.tag("t", "r"),
                  hub.tags, hub.head, lambda: hub.read("versions.json")):
         with pytest.raises(weights.WeightsError, match="hf auth login") as e:
             call()
@@ -762,7 +739,7 @@ def test_hfhub_missing_repo_and_other_failures_are_weights_errors(tmp_path):
         hub.tags()
     api.error = HfHubHTTPError("server broke", 500)
     with pytest.raises(weights.WeightsError, match="server broke"):
-        hub.commit({"a": b"1"}, "m")
+        hub.commit({"a": b"1"}, "m", None)
     api.error = OSError("network down")
     with pytest.raises(weights.WeightsError, match="network down"):
         hub.tag("t", "r")
@@ -797,7 +774,7 @@ def test_hfhub_any_library_exception_is_a_weights_error(tmp_path):
     hub, api = _hf(tmp_path)
     api.error = ValueError("bad thing")
     for call in (lambda: hub.read("versions.json"), hub.tags, lambda: hub.tag("t", "r"),
-                 lambda: hub.commit({"a": b"1"}, "m")):
+                 lambda: hub.commit({"a": b"1"}, "m", None)):
         with pytest.raises(weights.WeightsError, match="bad thing"):
             call()
 
@@ -843,3 +820,344 @@ def test_describe_local_does_not_import_huggingface_hub():
             "assert 'huggingface_hub' not in sys.modules")
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+# ------------------------------------------------- final review: I1, I2, I3, M-items
+
+def test_repair_refuses_when_the_head_holds_other_weights(tmp_path):
+    hub = FakeHub()
+    hub.fail_tag_once = True
+    with pytest.raises(weights.WeightsError, match="tag"):
+        _publish(hub, tmp_path)                       # W1 committed, not tagged
+    assert _publish(hub, tmp_path, setup={"data": b"weights-v2"}).tag == "tip-v2"
+    n = len(hub.commits)
+    with pytest.raises(weights.WeightsError, match=r"older commit.*Publish tip-v1"):
+        _publish(hub, tmp_path)                       # W1 again: the head is W2
+    assert len(hub.commits) == n and "tip-v1" not in hub.tag_map
+    assert hub.commits[hub.tag_map["tip-v2"]]["tip/best.pt"] == b"weights-v2"
+
+
+def test_repair_tags_the_head_when_it_holds_these_weights(tmp_path):
+    hub = FakeHub()
+    hub.fail_tag_once = True
+    with pytest.raises(weights.WeightsError):
+        _publish(hub, tmp_path)
+    r = _publish(hub, tmp_path)
+    assert r.repaired and hub.tag_map == {"tip-v1": 0}
+
+
+def test_a_stale_read_is_refused_before_any_commit(tmp_path):
+    hub = FakeHub()
+    _publish(hub, tmp_path)
+    hub.commits.append(dict(hub.commits[-1]))   # a website edit nobody tagged
+    hub.head = lambda: "0"        # what a stale cache or a lost race looks like
+    _refused(hub, tmp_path, "repo changed", setup={"data": b"weights-v3"})
+
+
+def test_a_commit_that_lands_during_the_publish_is_refused(tmp_path):
+    hub = _published_two(tmp_path)
+    hub.on_commit = lambda: hub.commits.append(dict(hub.commits[-1]))
+    n = len(hub.commits)
+    with pytest.raises(weights.WeightsError, match="repo changed"):
+        _publish(hub, tmp_path, setup={"data": b"weights-v3"})
+    assert len(hub.commits) == n + 1 and set(hub.tag_map) == {"tip-v1", "tip-v2"}
+
+
+def test_a_tag_that_already_exists_is_refused_before_any_commit(tmp_path):
+    hub = FakeHub()
+    _publish(hub, tmp_path)
+    hub.tag_map["tip-v2"] = 0       # somebody made it by hand
+    _refused(hub, tmp_path, "tip-v2 already exists", setup={"data": b"weights-v2"})
+    assert hub.commit_calls == 1
+
+
+def test_publish_on_an_empty_repo_commits_with_no_parent(tmp_path):
+    hub = FakeHub()
+    assert _publish(hub, tmp_path).tag == "tip-v1"
+
+
+@pytest.mark.parametrize("kw,match", [
+    ({"split": "val"}, "test split"),
+    ({"split": "train"}, "test split"),
+])
+def test_an_evaluation_off_the_test_split_is_refused(tmp_path, kw, match):
+    _refused(FakeHub(), tmp_path, match, setup=kw)
+    _refused(FakeHub(), tmp_path, match, setup=kw, unverified=True, manifest=None)
+
+
+def test_a_rebuilt_dataset_between_training_and_evaluation_is_refused(tmp_path):
+    _refused(FakeHub(), tmp_path, r"rebuilt.*build, train, evaluate, publish",
+             setup={"eval_ds": "e" * 64})
+
+
+@pytest.mark.parametrize("kw", [{"eval_ds": None}, {"trained_ds": None}])
+def test_verified_needs_both_dataset_hashes(tmp_path, kw):
+    _refused(FakeHub(), tmp_path, "dataset", setup=kw)
+
+
+def test_unverified_compares_dataset_hashes_only_when_both_are_there(tmp_path):
+    for kw in ({"eval_ds": None}, {"trained_ds": None}):
+        hub = FakeHub()
+        assert _publish(hub, tmp_path / "a", manifest=None, unverified=True,
+                        setup=kw).tag == "tip-v1"
+    _refused(FakeHub(), tmp_path / "b", "rebuilt", manifest=None, unverified=True,
+             setup={"eval_ds": "e" * 64})
+
+
+def test_write_trained_on_records_the_dataset_hash(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    tips = _tips(tmp_path)
+    rec = json.loads(weights.write_trained_on(
+        run_dir, tips, _weights(tmp_path), 1.0).read_text())
+    assert rec["dataset_sha256"] == hashlib.sha256(tips.read_bytes()).hexdigest()
+
+
+def test_write_trained_on_uses_the_sources_it_was_given_at_the_start(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    tips = _tips(tmp_path)
+    start_sha = hashlib.sha256(tips.read_bytes()).hexdigest()
+    rec = json.loads(weights.write_trained_on(
+        run_dir, tips, _weights(tmp_path), 1.0, sources=SOURCES,
+        dataset_sha256=start_sha).read_text())
+    assert rec["labels"] == SOURCES["labels"] and rec["dataset_sha256"] == start_sha
+    # the dataset was rebuilt while training: the new sources are not the trained ones
+    tips.write_text(json.dumps({"format": "box", "sources": {"labels": [], "frames": {}}}))
+    rec = json.loads(weights.write_trained_on(
+        run_dir, tips, _weights(tmp_path), 1.0, sources=SOURCES,
+        dataset_sha256=start_sha).read_text())
+    assert rec["labels"] is None and rec["frames"] is None
+    assert rec["dataset_sha256"] == start_sha
+
+
+def test_write_trained_on_resumed_has_no_dataset_hash(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    rec = json.loads(weights.write_trained_on(
+        run_dir, _tips(tmp_path), _weights(tmp_path), 1.0, known=False).read_text())
+    assert rec["dataset_sha256"] is None
+
+
+def test_write_trained_on_marks_unverified_frames(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    src = {**SOURCES, "include_unverified": True}
+    rec = json.loads(weights.write_trained_on(
+        run_dir, _tips(tmp_path, src), _weights(tmp_path), 1.0).read_text())
+    assert rec["frames"] == {"click": 40, "play": 7, "include_unverified": True}
+
+
+def test_train_tip_reads_tips_json_at_the_start(tmp_path, monkeypatch, capsys):
+    data = _tip_dataset(tmp_path, monkeypatch)
+    tips = data / "tips.json"
+    tips.write_text(json.dumps({"format": "box", "sources": SOURCES}))
+    start_sha = hashlib.sha256(tips.read_bytes()).hexdigest()
+
+    class Rebuilding:
+        def __init__(self, *a, **k):
+            pass
+
+        def train(self, **k):
+            tips.write_text(json.dumps({"format": "box", "sources": {"labels": [], "frames": {}}}))
+
+    mod = types.ModuleType("ultralytics")
+    mod.YOLO = Rebuilding
+    monkeypatch.setitem(sys.modules, "ultralytics", mod)
+    w = config.TIP_WEIGHTS_PATH
+    w.parent.mkdir(parents=True)
+    w.write_bytes(b"abc")
+    train.train_tip(epochs=1)
+    rec = weights.read_trained_on(config.TIP_RUNS_DIR / config.TIP_RUN_NAME)
+    assert rec["dataset_sha256"] == start_sha and rec["labels"] is None
+
+
+def test_train_tip_without_a_rebuild_records_the_sources(tmp_path, monkeypatch):
+    data = _tip_dataset(tmp_path, monkeypatch)
+    (data / "tips.json").write_text(json.dumps({"format": "box", "sources": SOURCES}))
+    _stub_ultralytics(monkeypatch)
+    w = config.TIP_WEIGHTS_PATH
+    w.parent.mkdir(parents=True)
+    w.write_bytes(b"abc")
+    train.train_tip(epochs=1)
+    rec = weights.read_trained_on(config.TIP_RUNS_DIR / config.TIP_RUN_NAME)
+    assert rec["labels"] == SOURCES["labels"] and rec["frames"] == SOURCES["frames"]
+
+
+# --- M3: malformed versions.json entries
+
+@pytest.mark.parametrize("entry", [
+    "tip-v1", None, {"model": "tip", "sha256": "a" * 64},
+    {"tag": "tip-v1", "model": "tip"}, {"tag": 1, "model": "tip", "sha256": "a" * 64},
+    {"tag": "tip-v1", "model": "tip", "sha256": 5}])
+def test_a_malformed_versions_entry_is_a_weights_error(tmp_path, entry):
+    hub = FakeHub()
+    doc = {"format": 1, "versions": [entry]}
+    hub.commits.append({"versions.json": json.dumps(doc).encode()})
+    with pytest.raises(weights.WeightsError, match=r"versions.json.*entry"):
+        weights.load_versions(hub)
+    _refused(hub, tmp_path, "entry")
+
+
+def test_head_of_a_repo_without_main_is_a_weights_error(tmp_path):
+    hub, api = _hf(tmp_path)
+    api.refs = _Refs(branches=(("dev", "abc"),))
+    with pytest.raises(weights.WeightsError, match="main"):
+        hub.head()
+
+
+# --- M4: only known, well-typed fields reach versions.json
+
+def test_unknown_or_mistyped_metrics_do_not_reach_versions_json(tmp_path):
+    hub = FakeHub()
+    m = {"darts": 30, "end_to_end": 0.9, "secret": "/somewhere/x", "found": None}
+    _publish(hub, tmp_path, setup={"metrics": m})
+    (v,) = json.loads(hub.commits[0]["versions.json"])["versions"]
+    assert v["eval"] == {"darts": 30, "end_to_end": 0.9, "found": None}
+    _refused(FakeHub(), tmp_path / "b", "metric", setup={"metrics": {"darts": "lots"}})
+    _refused(FakeHub(), tmp_path / "c", "metric", setup={"metrics": {"darts": True}})
+
+
+def test_frames_are_checked_and_copied(tmp_path):
+    hub = FakeHub()
+    _publish(hub, tmp_path, setup={"frames": {"click": 4, "play": 2, "x": "/home/y"}})
+    (v,) = json.loads(hub.commits[0]["versions.json"])["versions"]
+    assert v["frames"] == {"click": 4, "play": 2}
+    bads = ({"click": "4", "play": 2}, {"click": 4}, [1, 2], None, {"click": True, "play": 1})
+    for i, bad in enumerate(bads):
+        _refused(FakeHub(), tmp_path / f"bad{i}", "frame", setup={"frames": bad})
+
+
+def test_unverified_frames_flag_is_kept_only_when_true(tmp_path):
+    hub = FakeHub()
+    _publish(hub, tmp_path, setup={"frames": {"click": 4, "play": 2, "include_unverified": True}})
+    (v,) = json.loads(hub.commits[0]["versions.json"])["versions"]
+    assert v["frames"] == {"click": 4, "play": 2, "include_unverified": True}
+    card = hub.commits[0]["README.md"].decode()
+    assert "4 / 2 *" in card and "* includes frames whose tips were not clicked by a person" in card
+    hub2 = FakeHub()
+    _publish(hub2, tmp_path / "b", setup={"frames": {"click": 4, "play": 2, "include_unverified": False}})
+    (v2,) = json.loads(hub2.commits[0]["versions.json"])["versions"]
+    assert v2["frames"] == {"click": 4, "play": 2}
+    assert "includes frames" not in hub2.commits[0]["README.md"].decode()
+
+
+def test_a_bad_frame_list_in_unverified_mode_is_dropped(tmp_path):
+    hub = FakeHub()
+    _publish(hub, tmp_path, manifest=None, unverified=True, setup={"frames": {"click": "x"}})
+    (v,) = json.loads(hub.commits[0]["versions.json"])["versions"]
+    assert v["frames"] is None
+
+
+# --- M5/M6: what the card says
+
+def test_card_columns_and_unverified_rows(tmp_path):
+    hub = FakeHub()
+    _publish(hub, tmp_path, manifest=_manifest(), unverified=True, note="")
+    _publish(hub, tmp_path, manifest=_manifest(), unverified=True, note="first | try\nit",
+             setup={"data": b"weights-v2"})
+    card = hub.commits[1]["README.md"].decode()
+    assert "training frames (click / play)" in card
+    rows = [r for r in card.splitlines() if r.startswith("| tip-v")]
+    assert rows[0].endswith("| unchecked | no, see note | first / try it |")
+    assert rows[1].endswith("| unchecked | no |  |")
+    assert "20261201-120000" not in card
+
+
+def test_verified_row_shows_its_snapshot(tmp_path):
+    hub = FakeHub()
+    _publish(hub, tmp_path)
+    assert "| 20261201-120000 | yes |" in hub.commits[0]["README.md"].decode()
+
+
+# --- M7: pull after the replace
+
+def test_pull_reports_a_weights_info_failure_after_the_replace(tmp_path, monkeypatch):
+    hub = _published_two(tmp_path)
+    dest = tmp_path / "out" / "best.pt"
+    dest.parent.mkdir()
+
+    def boom(*a, **k):
+        raise weights.WeightsError("disk full")
+    monkeypatch.setattr(weights, "write_info", boom)
+    seen = []
+    assert weights.pull(hub, "tip-v2", dest, now=NOW, warn=seen.append) is None
+    assert dest.read_bytes() == b"weights-v2" and seen == ["disk full"]
+
+
+# --- the temporary copy
+
+def test_the_temporary_copy_is_removed(tmp_path, monkeypatch):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(__import__("tempfile"), "tempdir", str(scratch))
+    hub = FakeHub()
+    _publish(hub, tmp_path / "a")
+    assert list(scratch.iterdir()) == []
+    with pytest.raises(weights.WeightsError):
+        _publish(hub, tmp_path / "b", setup={"eval_ds": "e" * 64})
+    assert list(scratch.iterdir()) == []
+    hub.on_commit = lambda: (_ for _ in ()).throw(weights.WeightsError("boom"))
+    with pytest.raises(weights.WeightsError):
+        _publish(hub, tmp_path / "c", setup={"data": b"weights-v3"})
+    assert list(scratch.iterdir()) == []
+
+
+# --- the real library's exception classes (M9)
+
+def _real_exc(cls, status=None):
+    try:
+        import httpx2 as httpx
+    except ImportError:
+        httpx = pytest.importorskip("httpx")
+    req = httpx.Request("GET", "https://example.invalid/x")
+    resp = httpx.Response(status or 404, request=req)
+    try:
+        return cls("msg", response=resp)
+    except TypeError:
+        return cls("msg")
+
+
+@pytest.mark.parametrize("name", ["RemoteEntryNotFoundError", "RevisionNotFoundError"])
+def test_real_not_found_errors_are_key_errors(tmp_path, name):
+    errors = pytest.importorskip("huggingface_hub.errors")
+    hub, api = _hf(tmp_path)
+    api.error = _real_exc(getattr(errors, name))
+    with pytest.raises(KeyError):
+        hub.read("versions.json")
+
+
+def test_real_offline_error_is_not_mistaken_for_a_missing_file(tmp_path):
+    errors = pytest.importorskip("huggingface_hub.errors")
+    hub, api = _hf(tmp_path)
+    api.error = errors.LocalEntryNotFoundError("offline, not cached")
+    with pytest.raises(weights.WeightsError):
+        hub.read("versions.json")
+
+
+@pytest.mark.parametrize("name,status,text", [
+    ("RepositoryNotFoundError", 401, "hf auth login"),
+    ("GatedRepoError", 403, "hf auth login"),
+    ("HfHubHTTPError", 403, "hf auth login"),
+    ("HfHubHTTPError", 500, REPO)])
+def test_real_http_errors_become_weights_errors(tmp_path, name, status, text):
+    errors = pytest.importorskip("huggingface_hub.errors")
+    hub, api = _hf(tmp_path)
+    api.error = _real_exc(getattr(errors, name), status)
+    with pytest.raises(weights.WeightsError, match=text):
+        hub.tags()
+
+
+def test_hfhub_commit_passes_the_parent(tmp_path):
+    hub, api = _hf(tmp_path)
+    api_kwargs = {}
+    orig = api.create_commit
+
+    def spy(repo_id, **kw):
+        api_kwargs.update(kw)
+        return orig(repo_id, **kw)
+    api.create_commit = spy
+    hub.commit({"a": b"1"}, "m", "abc123")
+    assert api_kwargs["parent_commit"] == "abc123"
+    hub.commit({"a": b"1"}, "m", None)
+    assert api_kwargs["parent_commit"] is None
