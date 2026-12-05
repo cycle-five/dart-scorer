@@ -308,7 +308,10 @@ uv run weights list                    # published versions
 uv run weights pull tip-v2             # fetch one onto this machine
 uv run weights which                   # which version the local weights are
 uv run weights publish tip --snapshot NAME   # publish (public, so read docs/weights.md first)
+uv run weights scrub tip               # remove this machine's paths from the local weights
 ```
+
+The order is push, build, train, evaluate on the test split, publish. `publish` refuses a weights file that carries this machine's paths (home directory, project directory, login name); `uv run weights scrub tip` removes them. Today's model needs `weights scrub tip`, a fresh `eval_tip.py --json`, then `publish tip --unverified`; run the read-only `uv run weights list` against the new repo first to prove the login.
 
 Set-up, the order that makes a verifiable version, and what each refusal means are in [docs/weights.md](docs/weights.md).
 
