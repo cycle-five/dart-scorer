@@ -1,3 +1,4 @@
+import shlex
 import shutil
 from pathlib import Path
 
@@ -179,7 +180,7 @@ def test_ssh_commands_never_use_a_shell_string(tmp_path):
     for argv, kw in zip(rec.calls, rec.kwargs):
         assert isinstance(argv, list) and all(isinstance(a, str) for a in argv)
         assert "shell" not in kw
-    assert rec.calls[0][:3] == ["ssh", "box", "--"]
+    assert rec.calls[0][:5] == ["ssh", "-o", "BatchMode=yes", "box", "--"]
 
 
 def test_ssh_rsync_uses_from0_ignore_existing_and_double_dash(tmp_path):
@@ -214,6 +215,40 @@ def test_ssh_missing_rsync_is_reported(tmp_path):
     b = SSHBackend("s", "box", "/srv/store", run=Recorder(raises=FileNotFoundError("rsync")))
     with pytest.raises(BackendError, match="rsync is not installed"):
         b.put_many([(_file(tmp_path, "a", b"x"), "objects/ab/k")])
+
+
+@pytest.mark.parametrize("host", ["", "-oProxyCommand=x", "a b", "a\tb"])
+def test_ssh_backend_rejects_a_bad_host_when_built_directly(host):
+    with pytest.raises(BackendError, match="not a plain host name"):
+        SSHBackend("s", host, "/srv/store")
+
+
+def test_ssh_quotes_an_awkward_path_for_the_remote_shell(tmp_path):
+    path = "/srv/a b; $(x)"
+    rec = Recorder()
+    b = SSHBackend("s", "box", path, run=rec)
+    b.read("snapshots/x.json")
+    b.put_many([(_file(tmp_path, "a", b"x"), "objects/ab/k")])
+    ssh_argv, rsync_argv = rec.calls
+    assert ssh_argv[ssh_argv.index("--") + 1 :] == [
+        "sh", "-c", shlex.quote('[ -f "$1" ] || exit 44; cat "$1"'), "sh",
+        shlex.quote(f"{path}/snapshots/x.json"),
+    ]
+    assert f"box:{path}/" in rsync_argv
+    assert "'" not in rsync_argv[rsync_argv.index("--") + 2]
+
+
+def test_ssh_and_rsync_never_wait_at_a_prompt(tmp_path):
+    rec = Recorder()
+    b = SSHBackend("s", "box", "/srv/store", run=rec)
+    b.list("objects/")
+    b.put_many([(_file(tmp_path, "a", b"x"), "objects/ab/k")])
+    with pytest.raises(BackendError):
+        b.get_many([("objects/ab/k", tmp_path / "o")])
+    ssh_argv, put_argv, get_argv = rec.calls
+    assert ssh_argv[:3] == ["ssh", "-o", "BatchMode=yes"]
+    for argv in (put_argv, get_argv):
+        assert argv[argv.index("-e") + 1] == "ssh -o BatchMode=yes"
 
 
 def test_make_backend_builds_ssh():

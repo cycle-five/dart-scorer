@@ -20,6 +20,9 @@ from typing import Protocol
 
 NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 TMP_MARK = ".tmp-"
+# an unattended push must fail at once, not wait at a password or host-key prompt
+SSH_OPTIONS = ["-o", "BatchMode=yes"]
+RSYNC_SSH = "ssh -o BatchMode=yes"
 
 
 class BackendError(Exception):
@@ -154,6 +157,8 @@ class SSHBackend:
         run: Callable = subprocess.run,
         local: bool = False,
     ) -> None:
+        if not host or host.startswith("-") or re.search(r"\s", host):
+            raise BackendError(f"remote {name}: host {host!r} is not a plain host name")
         self.name = name
         self.host = host
         self.path = path.rstrip("/") or "/"
@@ -186,12 +191,12 @@ class SSHBackend:
         if self.local:
             return self._exec(["sh", "-c", script, "sh", arg], ok)
         remote = ["sh", "-c", script, "sh", arg]
-        return self._exec(["ssh", self.host, "--", *(shlex.quote(a) for a in remote)], ok)
+        return self._exec(["ssh", *SSH_OPTIONS, self.host, "--", *(shlex.quote(a) for a in remote)], ok)
 
     def _rsync(self, flags: list[str], listfile: Path, source: str, dest: str) -> None:
         argv = ["rsync", "-a", *flags, "--from0", f"--files-from={listfile}"]
         if not self.local:
-            argv.append("-s")
+            argv += ["-s", "-e", RSYNC_SSH]
         self._exec([*argv, "--", source, dest])
 
     def _remote(self) -> str:
@@ -251,7 +256,7 @@ class SSHBackend:
             listfile.write_bytes(b"".join(k.encode() + b"\0" for k, _ in pairs))
             argv = ["rsync", "-a", "--from0", f"--files-from={listfile}"]
             if not self.local:
-                argv.append("-s")
+                argv += ["-s", "-e", RSYNC_SSH]
             try:
                 self._exec([*argv, "--", self._remote(), f"{root}/"])
                 failure = None
@@ -304,8 +309,6 @@ def make_backend(name: str, table: dict) -> Backend:
         return FolderBackend(name, Path(_need(name, table, "path")))
     if kind == "ssh":
         host = _need(name, table, "host")
-        if host.startswith("-") or re.search(r"\s", host):
-            raise BackendError(f"remote {name}: host {host!r} is not a plain host name")
         path = _need(name, table, "path")
         if not path.startswith("/"):
             raise BackendError(f"remote {name}: path must be absolute")
