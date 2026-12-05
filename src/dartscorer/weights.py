@@ -416,3 +416,83 @@ def which(hub: Hub, paths: dict[str, Path]) -> dict[str, str | None]:
         out[model] = next((v["tag"] for v in versions
                            if v.get("model") == model and v.get("sha256") == sha), None)
     return out
+
+
+_NOT_FOUND = {"EntryNotFoundError", "RemoteEntryNotFoundError", "RevisionNotFoundError"}
+
+
+class HFHub:
+    """The Hub interface over one Hugging Face model repo.
+
+    huggingface_hub is imported only here, when an api is not injected and when
+    an operation needs its classes; errors are recognised by class name so that
+    the module imports without it.
+    """
+
+    def __init__(self, repo_id: str, *, api=None):
+        self.repo_id = repo_id
+        if api is None:
+            from huggingface_hub import HfApi
+            api = HfApi()
+        self.api = api
+
+    def _fail(self, exc: BaseException) -> WeightsError:
+        names = {c.__name__ for c in type(exc).__mro__}
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        what = f"Hugging Face repo {self.repo_id}"
+        if "RepositoryNotFoundError" in names:
+            return WeightsError(
+                f"{what} was not found or is not visible to you: check the repo id "
+                f"(HF_REPO_ID in config.py) and run `hf auth login` if it is private")
+        if status in (401, 403):
+            return WeightsError(
+                f"{what} refused the request ({status}): run `hf auth login` with a "
+                "token that can write to it")
+        return WeightsError(f"{what}: {exc}")
+
+    def _call(self, fn, *args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except OSError as exc:
+            raise self._fail(exc) from exc
+
+    def _fetch(self, path: str, revision: str | None) -> str:
+        try:
+            return self.api.hf_hub_download(
+                self.repo_id, path, revision=revision, repo_type="model")
+        except OSError as exc:
+            names = {c.__name__ for c in type(exc).__mro__}
+            if names & _NOT_FOUND and "LocalEntryNotFoundError" not in names:
+                raise KeyError(path) from exc
+            raise self._fail(exc) from exc
+
+    def read(self, path: str, revision: str | None = None) -> bytes:
+        return Path(self._fetch(path, revision)).read_bytes()
+
+    def download(self, path: str, revision: str, dest: Path) -> None:
+        shutil.copyfile(self._fetch(path, revision), dest)
+
+    def commit(self, files: "dict[str, bytes | Path]", message: str) -> str:
+        from huggingface_hub import CommitOperationAdd
+        ops = [CommitOperationAdd(path_in_repo=name,
+                                  path_or_fileobj=data if isinstance(data, bytes) else str(data))
+               for name, data in files.items()]
+        info = self._call(self.api.create_commit, self.repo_id, operations=ops,
+                          commit_message=message, repo_type="model")
+        return info.oid
+
+    def tag(self, name: str, revision: str) -> None:
+        self._call(self.api.create_tag, self.repo_id, tag=name, revision=revision,
+                   repo_type="model")
+
+    def _refs(self):
+        return self._call(self.api.list_repo_refs, self.repo_id, repo_type="model")
+
+    def tags(self) -> set[str]:
+        return {t.name for t in self._refs().tags}
+
+    def head(self) -> str:
+        for b in self._refs().branches:
+            if b.name == "main" and b.target_commit:
+                return b.target_commit
+        raise KeyError("main")

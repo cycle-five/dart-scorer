@@ -616,3 +616,160 @@ def test_publish_survives_a_weights_info_failure(tmp_path):
     r = weights.publish(hub, "tip", w, manifest=_manifest(), run_dir=run,
                         eval_path=ev, repo_id=REPO, now=NOW)
     assert r.tag == "tip-v1" and r.info_error and hub.tag_map == {"tip-v1": 0}
+
+
+# ---------------------------------------------------------------- Task 4: HFHub
+
+class _Resp:
+    def __init__(self, status):
+        self.status_code = status
+
+
+class EntryNotFoundError(OSError):
+    pass
+
+
+class RevisionNotFoundError(OSError):
+    pass
+
+
+class RepositoryNotFoundError(OSError):
+    def __init__(self, msg="repo"):
+        super().__init__(msg)
+        self.response = _Resp(401)
+
+
+class HfHubHTTPError(OSError):
+    def __init__(self, msg, status):
+        super().__init__(msg)
+        self.response = _Resp(status)
+
+
+class _Ref:
+    def __init__(self, name, target=None):
+        self.name = name
+        self.target_commit = target
+
+
+class _Refs:
+    def __init__(self, tags=(), branches=()):
+        self.tags = [_Ref(t) for t in tags]
+        self.branches = [_Ref(n, c) for n, c in branches]
+
+
+class FakeApi:
+    def __init__(self, tmp_path):
+        self.tmp = tmp_path
+        self.calls = []
+        self.error = None
+        self.refs = _Refs(tags=("tip-v1",), branches=(("main", "abc123"),))
+        self.files = {}
+
+    def _maybe_fail(self):
+        if self.error is not None:
+            raise self.error
+
+    def create_commit(self, repo_id, *, operations, commit_message, repo_type=None, **kw):
+        self.calls.append(("create_commit", repo_id, operations, commit_message, repo_type))
+        self._maybe_fail()
+        return types.SimpleNamespace(oid="deadbeef")
+
+    def create_tag(self, repo_id, *, tag, revision=None, repo_type=None, **kw):
+        self.calls.append(("create_tag", repo_id, tag, revision, repo_type))
+        self._maybe_fail()
+
+    def list_repo_refs(self, repo_id, *, repo_type=None, **kw):
+        self.calls.append(("list_repo_refs", repo_id, repo_type))
+        self._maybe_fail()
+        return self.refs
+
+    def hf_hub_download(self, repo_id, filename, *, revision=None, repo_type=None, **kw):
+        self.calls.append(("hf_hub_download", repo_id, filename, revision, repo_type))
+        self._maybe_fail()
+        p = self.tmp / "cache" / filename.replace("/", "_")
+        p.parent.mkdir(exist_ok=True)
+        p.write_bytes(self.files[filename])
+        return str(p)
+
+
+def _hf(tmp_path):
+    api = FakeApi(tmp_path)
+    return weights.HFHub(REPO, api=api), api
+
+
+def test_hfhub_commit_sends_one_commit_with_three_operations(tmp_path):
+    hub, api = _hf(tmp_path)
+    big = tmp_path / "best.pt"
+    big.write_bytes(b"W")
+    oid = hub.commit({"tip/best.pt": big, "versions.json": b"[]", "README.md": b"card"},
+                     "Publish tip-v1")
+    assert oid == "deadbeef"
+    (call,) = api.calls
+    name, repo, ops, msg, rtype = call
+    assert (name, repo, msg, rtype) == ("create_commit", REPO, "Publish tip-v1", "model")
+    assert sorted(o.path_in_repo for o in ops) == ["README.md", "tip/best.pt", "versions.json"]
+    by = {o.path_in_repo: o.path_or_fileobj for o in ops}
+    assert by["versions.json"] == b"[]" and str(by["tip/best.pt"]) == str(big)
+
+
+def test_hfhub_tag_and_tags_and_head(tmp_path):
+    hub, api = _hf(tmp_path)
+    hub.tag("tip-v2", "deadbeef")
+    assert api.calls[-1] == ("create_tag", REPO, "tip-v2", "deadbeef", "model")
+    assert hub.tags() == {"tip-v1"}
+    assert hub.head() == "abc123"
+    api.refs = _Refs()
+    with pytest.raises(KeyError):
+        hub.head()
+
+
+def test_hfhub_read_and_download(tmp_path):
+    hub, api = _hf(tmp_path)
+    api.files["versions.json"] = b"[1]"
+    assert hub.read("versions.json") == b"[1]"
+    assert api.calls[-1] == ("hf_hub_download", REPO, "versions.json", None, "model")
+    assert hub.read("versions.json", "tip-v1") == b"[1]"
+    api.files["tip/best.pt"] = b"WW"
+    dest = tmp_path / "out.bin"
+    hub.download("tip/best.pt", "tip-v1", dest)
+    assert dest.read_bytes() == b"WW"
+
+
+@pytest.mark.parametrize("exc", [EntryNotFoundError("x"), RevisionNotFoundError("x")])
+def test_hfhub_not_found_is_key_error(tmp_path, exc):
+    hub, api = _hf(tmp_path)
+    api.error = exc
+    with pytest.raises(KeyError):
+        hub.read("versions.json")
+    with pytest.raises(KeyError):
+        hub.download("tip/best.pt", "tip-v1", tmp_path / "o")
+
+
+def test_hfhub_auth_failure_says_hf_auth_login(tmp_path):
+    hub, api = _hf(tmp_path)
+    api.error = HfHubHTTPError("forbidden", 403)
+    for call in (lambda: hub.commit({"a": b"1"}, "m"), lambda: hub.tag("t", "r"),
+                 hub.tags, hub.head, lambda: hub.read("versions.json")):
+        with pytest.raises(weights.WeightsError, match="hf auth login") as e:
+            call()
+        assert REPO in str(e.value)
+
+
+def test_hfhub_missing_repo_and_other_failures_are_weights_errors(tmp_path):
+    hub, api = _hf(tmp_path)
+    api.error = RepositoryNotFoundError()
+    with pytest.raises(weights.WeightsError, match=REPO):
+        hub.tags()
+    api.error = HfHubHTTPError("server broke", 500)
+    with pytest.raises(weights.WeightsError, match="server broke"):
+        hub.commit({"a": b"1"}, "m")
+    api.error = OSError("network down")
+    with pytest.raises(weights.WeightsError, match="network down"):
+        hub.tag("t", "r")
+
+
+def test_hfhub_does_not_import_huggingface_hub_at_module_level():
+    import subprocess
+    code = ("import sys; import dartscorer.weights; "
+            "sys.exit(1 if 'huggingface_hub' in sys.modules else 0)")
+    assert subprocess.run([sys.executable, "-c", code]).returncode == 0
