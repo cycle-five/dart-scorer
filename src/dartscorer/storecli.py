@@ -8,7 +8,7 @@ from typing import Callable, Sequence
 
 from dartscorer import config
 from dartscorer.store import (
-    HashIndex, StoreError, check_remote, copy_snapshot, list_snapshots, load_manifest,
+    HashIndex, RECORD_REL, StoreError, check_remote, copy_snapshot, list_snapshots, load_manifest,
     pull, push, status, verify,
 )
 from dartscorer.storebackends import Backend, BackendError, load_remotes
@@ -109,7 +109,7 @@ def main(
     except _Usage as exc:
         out(str(exc))
         return 2
-    except (StoreError, BackendError) as exc:
+    except (StoreError, BackendError, OSError) as exc:
         out(str(exc))
         return 1
 
@@ -119,9 +119,10 @@ def _run(args, root, default_root, index_path, remotes, default, out) -> int:
 
     if cmd == "check":
         names = args.names or sorted(remotes)
+        picked = [(name, _pick(remotes, name)) for name in names]   # every name is known before any is tried
         bad = 0
-        for name in names:
-            problems = check_remote(_pick(remotes, name))
+        for name, backend in picked:
+            problems = check_remote(backend)
             if problems:
                 bad += 1
                 out("\n".join(problems) if all(p.startswith(name) for p in problems)
@@ -131,11 +132,11 @@ def _run(args, root, default_root, index_path, remotes, default, out) -> int:
         return 1 if bad else 0
 
     if cmd == "push":
-        names = args.to if args.to else default
+        names = list(dict.fromkeys(args.to if args.to else default))
         if not names:
             raise _Usage(f"no --to given and no default in the remotes file; {_known(remotes)}")
         backends = [_pick(remotes, n) for n in names]
-        record = config.RECORD_DB_PATH if default_root else root / "data" / "dartscorer.db"
+        record = config.RECORD_DB_PATH if default_root else root / RECORD_REL
         result = push(
             root, backends,
             include=config.STORE_INCLUDE, exclude=config.STORE_EXCLUDE,
@@ -143,6 +144,7 @@ def _run(args, root, default_root, index_path, remotes, default, out) -> int:
             index=HashIndex(index_path),
             settle_seconds=config.STORE_SETTLE_SECONDS,
             write_once=config.STORE_WRITE_ONCE_SUFFIXES,
+            batch_bytes=config.STORE_BATCH_BYTES,
         )
         for b in backends:
             out(f"{b.name}: sent {result.sent_files.get(b.name, 0)} files, "
@@ -154,6 +156,8 @@ def _run(args, root, default_root, index_path, remotes, default, out) -> int:
             out(f"{len(result.unsettled)} new pictures left for the next snapshot")
         for rel in result.changed:
             out(f"changed while being sent, left out of the snapshot: {rel}")
+        for rel in result.unreadable:
+            out(f"unreadable, left out of the snapshot: {rel}")
         if result.record_error:
             out(f"record: {result.record_error}")
         for name, err in result.errors.items():
@@ -162,7 +166,10 @@ def _run(args, root, default_root, index_path, remotes, default, out) -> int:
 
     if cmd == "list":
         backend = _pick_one(remotes, default, args.on)
-        found = list_snapshots(backend)
+        skipped: list[str] = []
+        found = list_snapshots(backend, skipped)
+        for snap in skipped:
+            out(f"{backend.name}: snapshot {snap} is unreadable, skipped")
         if not found:
             out(f"No snapshots on {backend.name}.")
         for m in found:
@@ -185,14 +192,16 @@ def _run(args, root, default_root, index_path, remotes, default, out) -> int:
 
     if cmd == "pull":
         backend = _pick_one(remotes, default, args.source)
-        record_rel = None
-        if args.into is None:
-            record_rel = config.RECORD_DB_PATH.relative_to(config.PROJECT_ROOT).as_posix()
         dest = Path(args.into) if args.into is not None else root
+        into_project = args.into is None or dest.resolve() == root.resolve()
+        record_rel = RECORD_REL if into_project else None
         result = pull(
             backend, args.snapshot, dest, only=args.only, force=args.force,
-            record_rel=record_rel, index=HashIndex(index_path) if args.into is None else None,
+            record_rel=record_rel, index=HashIndex(index_path) if into_project else None,
         )
+        out(f"Pulled snapshot {result.snapshot} from {backend.name}")
+        for snap in result.skipped_snapshots:
+            out(f"{backend.name}: snapshot {snap} is unreadable, skipped")
         out(f"{len(result.written)} files written, {len(result.same)} unchanged")
         for rel, kept in result.replaced.items():
             out(f"{rel}: replaced; the old file is kept as {kept}")
@@ -210,6 +219,9 @@ def _run(args, root, default_root, index_path, remotes, default, out) -> int:
                 out(p)
             return 1
         count = 1 if args.snapshot else len([k for k in backend.list("snapshots/") if k.endswith(".json")])
+        if count == 0:
+            out(f"No snapshots on {backend.name}.")
+            return 0
         out(f"{backend.name}: {count} snapshots intact")
         return 0
 

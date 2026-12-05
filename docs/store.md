@@ -8,7 +8,7 @@ Things to know before you rely on it:
 
 - A remote cannot be browsed by file name. Files are stored under their hash. Use `uv run store list` and `uv run store pull`.
 - `status` does not count the dart record. It lists the files a push would send, and the record is copied separately at push time.
-- A picture or sound file written in the last 10 seconds waits for the next snapshot.
+- A picture or sound file written in the last 10 seconds waits for the next snapshot. What is sent is a copy, hashed after it is copied, so a picture rewritten during a push is left out and reported, never stored under the wrong hash.
 - The store does not encrypt. Use the encryption your disk or bucket offers.
 - The scorer, the collector and the label page do not use the store. They read and write local files as before.
 
@@ -40,7 +40,7 @@ path = "/mnt/backup/dartscorer"
 
 ### An SSH host
 
-A host and a path. Transfers use the system `rsync` over SSH. The host needs `rsync`, `find`, `cat`, `mv` and `mkdir` and a POSIX shell. Sign-in is whatever your `~/.ssh/config` and agent provide (keys, `ProxyJump`, host aliases). No password is stored.
+A host and a path. Transfers use the system `rsync` over SSH. The host needs `rsync`, GNU `find` (the list uses `-printf`; BusyBox and BSD `find` will not do) and `cat` and a POSIX shell. Sign-in is whatever your `~/.ssh/config` and agent provide (keys, `ProxyJump`, host aliases). No password is stored.
 
 Make the directory on the host first, in a place your SSH user can write. For example, on a ZFS host:
 
@@ -69,9 +69,11 @@ profile = "dartscorer"
 
 Use a bucket of its own. A bucket whose lifecycle rules expire objects will delete your data. Give the user that the profile signs in as get, put and list on the prefix, and no delete. The store never deletes, so it does not need the permission.
 
+A key that a remote's kind does not use (a typo such as `prefx`) is an error that names the key and the allowed ones, so a misspelling cannot quietly change where data goes.
+
 ## Commands
 
-Every command exits 0 on success, 1 on a failure and 2 when the command line names something that does not exist (an unknown remote, or no remote given and no default).
+Every command exits 0 on success, 1 on a failure and 2 when the command line is wrong: it names something that does not exist (an unknown remote, or no remote given and no default) or has a usage error.
 
 ### push
 
@@ -84,7 +86,7 @@ uv run store push --to nas s3
 
 Without `--to` it goes to the `default` remotes. A snapshot is named `YYYYMMDD-HHMMSS` in UTC, plus `-LABEL` when you give one. A label may use letters, digits, `-` and `_`. A name that already exists on a remote is refused.
 
-The output has one line per remote (`nas: sent 120 files, 340.2 MB`), then `Snapshot NAME (N files, SIZE)`. It also reports pictures left for the next snapshot, files that changed while being sent (they are left out of the manifest), and a record that could not be read. Any of the last two, or a failure on a remote, makes the exit code 1. With several remotes, a failure on one does not stop the others. A second run picks up where a failed one stopped, because objects already present are skipped.
+The output has one line per remote (`nas: sent 120 files, 340.2 MB`), then `Snapshot NAME (N files, SIZE)`. It also reports pictures left for the next snapshot, files that changed while being sent or could not be read (they are left out of the manifest), and a record that could not be read. Any of the last three, or a failure on a remote, makes the exit code 1. With several remotes, a failure on one does not stop the others. A second run picks up where a failed one stopped, because objects already present are skipped.
 
 What a snapshot holds is set by `STORE_INCLUDE` and `STORE_EXCLUDE` in `src/dartscorer/config.py`. In short: the training pictures and labels, the clicks, play frames and play labels, audio, calibration files, the two weights files, and the dart record. It leaves out what can be rebuilt (`data/tip`, the train and val splits, caches) and `data/demo`.
 
@@ -126,7 +128,9 @@ A pull into the project skips the dart record and says so. Ask for it by name:
 uv run store pull latest --only data/dartscorer.db
 ```
 
-That refuses while `-wal` or `-shm` files exist beside the record, because something has it open. Replacing an existing record needs `--force`. With `--into` another directory, the record is an ordinary file.
+That refuses while the record looks in use: a `-wal` file with content beside it, a `-shm` with no `-wal`, or a `-shm` that another process has locked. The empty `-wal` and the `-shm` that a push leaves beside the record (SQLite makes them when it opens the record read-only) do not count. The same refusal applies to any file restored next to such sidecars, wherever the destination is. Replacing an existing record needs `--force`. `--into` the project directory (by any path) is the same as no `--into`. With `--into` another directory, the record is an ordinary file, but the refusal above still applies.
+
+A pull prints `Pulled snapshot NAME from REMOTE` first. `latest` skips a snapshot whose manifest cannot be read, and says which.
 
 ### verify
 

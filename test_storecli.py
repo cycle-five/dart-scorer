@@ -196,3 +196,70 @@ def test_check_remote_returns_problems(tmp_path):
     f = tmp_path / "f"
     f.write_text("x")
     assert store.check_remote(FolderBackend("bad", f))
+
+
+# ---- final review fixes ----
+
+def test_pull_into_the_project_directory_by_path_gets_the_record_rules(env):
+    env.run("push")
+    db = env.root / "data" / "dartscorer.db"
+    wal = env.root / "data" / "dartscorer.db-wal"
+    wal.write_bytes(b"live")
+    before = db.read_bytes()
+    assert env.run("pull", "latest", "--into", str(env.root), "--force") == 0
+    assert "The dart record was not restored" in env.text
+    assert db.read_bytes() == before
+    assert env.run("pull", "latest", "--into", str(env.root / "data" / ".."), "--force",
+                   "--only", "data/dartscorer.db") == 1
+    assert "in use" in env.text
+    assert db.read_bytes() == before and wal.read_bytes() == b"live"
+
+
+def test_pull_says_which_snapshot_it_restored(env, tmp_path):
+    env.run("push", "--label", "one")
+    (env.a / "snapshots" / "29990101-000000.json").write_bytes(b"garbage")
+    assert env.run("pull", "latest", "--into", str(tmp_path / "out")) == 0
+    assert "-one from a" in env.lines[0]
+    assert "29990101-000000" in env.text and "unreadable" in env.text
+
+
+def test_list_says_which_manifests_it_skipped(env):
+    env.run("push")
+    (env.a / "snapshots" / "29990101-000000.json").write_bytes(b"garbage")
+    assert env.run("list") == 0
+    assert "29990101-000000" in env.text and "unreadable" in env.text
+
+
+def test_push_reports_unreadable_files_and_exits_1(env):
+    secret = env.root / "data" / "frames" / "one.png"
+    secret.chmod(0)
+    try:
+        assert env.run("push") == 1
+    finally:
+        secret.chmod(0o644)
+    assert "unreadable, left out of the snapshot: data/frames/one.png" in env.text
+
+
+def test_push_to_the_same_remote_twice_writes_one_snapshot(env):
+    assert env.run("push", "--to", "a", "a") == 0
+    assert len(list((env.a / "snapshots").iterdir())) == 1
+
+
+def test_verify_on_an_empty_remote_says_so(env):
+    assert env.run("verify") == 0
+    assert env.text == "No snapshots on a."
+
+
+def test_check_validates_every_name_before_trying_any(env):
+    assert env.run("check", "a", "nope") == 2
+    assert env.lines == ["no remote named 'nope'; remotes that exist: a, b"]
+
+
+def test_a_disk_error_prints_one_line_and_exits_1(env, monkeypatch):
+    def boom(self):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(store.HashIndex, "save", boom)
+    assert env.run("push") == 1
+    assert "No space left on device" in env.text
+    assert "Traceback" not in env.text
