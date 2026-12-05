@@ -15,8 +15,11 @@ import subprocess
 import tempfile
 import tomllib
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 from typing import Protocol
+
+from botocore.exceptions import BotoCoreError, ClientError
 
 NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 TMP_MARK = ".tmp-"
@@ -27,6 +30,12 @@ RSYNC_SSH = "ssh -o BatchMode=yes"
 
 class BackendError(Exception):
     """A remote could not do what was asked; the message names the remote."""
+
+
+def _check_key(name: str, key: str) -> None:
+    parts = PurePosixPath(key).parts
+    if not key or key.startswith("/") or ".." in parts or "\0" in key or "\n" in key:
+        raise BackendError(f"remote {name}: bad key {key!r}")
 
 
 class Backend(Protocol):
@@ -166,9 +175,7 @@ class SSHBackend:
         self.local = local
 
     def _check_key(self, key: str) -> None:
-        parts = PurePosixPath(key).parts
-        if not key or key.startswith("/") or ".." in parts or "\0" in key or "\n" in key:
-            raise BackendError(f"remote {self.name}: bad key {key!r}")
+        _check_key(self.name, key)
 
     def _exec(self, argv: list[str], ok: tuple[int, ...] = (0,)):
         try:
@@ -294,6 +301,149 @@ class SSHBackend:
             self._put([(src, key)], ignore_existing=not overwrite)
 
 
+_MISSING_CODES = {"404", "NoSuchKey", "NotFound"}
+
+
+def _is_missing(err: ClientError) -> bool:
+    return str(err.response.get("Error", {}).get("Code", "")) in _MISSING_CODES
+
+
+def _s3_errors() -> tuple[type[BaseException], ...]:
+    from boto3.exceptions import Boto3Error
+
+    return (BotoCoreError, ClientError, Boto3Error, OSError)
+
+
+class S3Backend:
+    """A remote in an S3 bucket (or an S3-compatible service via endpoint_url).
+
+    Keys live under `<prefix>/`. The class only reads and adds, and
+    `put_many` never uploads a key that is already there.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        bucket: str,
+        prefix: str = "",
+        *,
+        profile: str | None = None,
+        endpoint_url: str | None = None,
+        client=None,
+        workers: int = 8,
+    ) -> None:
+        self.name = name
+        self.bucket = bucket
+        self.prefix = prefix.strip("/")
+        self.workers = max(1, workers)
+        if client is None:
+            import boto3
+
+            client = boto3.Session(profile_name=profile).client("s3", endpoint_url=endpoint_url)
+        self.client = client
+
+    def _full(self, key: str) -> str:
+        _check_key(self.name, key)
+        return f"{self.prefix}/{key}" if self.prefix else key
+
+    def _fail(self, what: str, key: str, err: BaseException) -> BackendError:
+        return BackendError(f"remote {self.name}: cannot {what} {key}: {err}")
+
+    def _each(self, jobs: list[Callable[[], None]]) -> None:
+        with ThreadPoolExecutor(max_workers=self.workers) as pool:
+            futures = [pool.submit(job) for job in jobs]
+            for future in futures:
+                future.result()
+
+    def list(self, prefix: str) -> dict[str, int]:
+        full = self._full(prefix) if prefix else (f"{self.prefix}/" if self.prefix else "")
+        strip = len(self.prefix) + 1 if self.prefix else 0
+        found: dict[str, int] = {}
+        try:
+            pages = self.client.get_paginator("list_objects_v2").paginate(
+                Bucket=self.bucket, Prefix=full
+            )
+            for page in pages:
+                for item in page.get("Contents", []):
+                    found[item["Key"][strip:]] = item["Size"]
+        except _s3_errors() as err:
+            raise self._fail("list", repr(prefix), err) from err
+        return found
+
+    def put_many(self, pairs: Iterable[tuple[Path, str]]) -> None:
+        pairs = list(pairs)
+        if not pairs:
+            return
+        for _, key in pairs:
+            self._full(key)
+        common = os.path.commonprefix([key for _, key in pairs])
+        have = self.list(common)
+        todo = {key: src for src, key in pairs if key not in have}
+
+        def upload(src: Path, key: str) -> Callable[[], None]:
+            def job() -> None:
+                try:
+                    self.client.upload_file(str(src), self.bucket, self._full(key))
+                except _s3_errors() as err:
+                    raise self._fail("put", key, err) from err
+
+            return job
+
+        self._each([upload(src, key) for key, src in todo.items()])
+
+    def get_many(self, pairs: Iterable[tuple[str, Path]]) -> None:
+        def download(key: str, dest: Path) -> Callable[[], None]:
+            def job() -> None:
+                part = dest.with_name(dest.name + ".part")
+                try:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    self.client.download_file(self.bucket, self._full(key), str(part))
+                    os.replace(part, dest)
+                except ClientError as err:
+                    if _is_missing(err):
+                        raise BackendError(
+                            f"remote {self.name}: no such key {key} (wanted for {dest})"
+                        ) from None
+                    raise self._fail("get", key, err) from err
+                except _s3_errors() as err:
+                    raise self._fail("get", key, err) from err
+                finally:
+                    part.unlink(missing_ok=True)
+
+            return job
+
+        jobs = [download(key, Path(dest)) for key, dest in pairs]
+        self._each(jobs)
+
+    def read(self, key: str) -> bytes:
+        full = self._full(key)
+        try:
+            return self.client.get_object(Bucket=self.bucket, Key=full)["Body"].read()
+        except ClientError as err:
+            if _is_missing(err):
+                raise KeyError(key) from None
+            raise self._fail("read", key, err) from err
+        except _s3_errors() as err:
+            raise self._fail("read", key, err) from err
+
+    def write(self, key: str, data: bytes, overwrite: bool = False) -> None:
+        full = self._full(key)
+        try:
+            if not overwrite:
+                try:
+                    self.client.head_object(Bucket=self.bucket, Key=full)
+                except ClientError as err:
+                    if not _is_missing(err):
+                        raise
+                else:
+                    raise FileExistsError(key)
+            self.client.put_object(Bucket=self.bucket, Key=full, Body=data)
+        except FileExistsError:
+            raise
+        except _s3_errors() as err:
+            raise self._fail("write", key, err) from err
+
+
 def _need(name: str, table: dict, field: str, kind: type = str):
     value = table.get(field)
     if not isinstance(value, kind) or (kind is str and not value):
@@ -313,12 +463,15 @@ def make_backend(name: str, table: dict) -> Backend:
         if not path.startswith("/"):
             raise BackendError(f"remote {name}: path must be absolute")
         return SSHBackend(name, host, path)
-    elif kind == "s3":
-        _need(name, table, "bucket")
-        _need(name, table, "prefix")
-    else:
-        raise BackendError(f"remote {name}: unknown kind {kind!r}")
-    raise BackendError(f"remote {name}: kind {kind!r} is not built yet")
+    if kind == "s3":
+        bucket = _need(name, table, "bucket")
+        extra = {}
+        for field in ("profile", "endpoint_url"):
+            if field in table:
+                extra[field] = _need(name, table, field)
+        prefix = _need(name, table, "prefix") if "prefix" in table else ""
+        return S3Backend(name, bucket, prefix, **extra)
+    raise BackendError(f"remote {name}: unknown kind {kind!r}")
 
 
 def load_remotes(path: Path) -> tuple[dict[str, Backend], list[str]]:

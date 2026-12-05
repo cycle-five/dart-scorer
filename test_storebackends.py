@@ -257,52 +257,6 @@ def test_make_backend_builds_ssh():
     assert (b.name, b.host, b.path) == ("s", "box", "/srv/store")
 
 
-@pytest.fixture(params=["folder", "ssh"])
-def both(request, tmp_path):
-    if request.param == "folder":
-        return FolderBackend("r", tmp_path / "remote")
-    if shutil.which("rsync") is None:
-        pytest.skip("rsync not installed")
-    return SSHBackend("r", "unused", str(tmp_path / "remote"), local=True)
-
-
-def test_both_round_trip(tmp_path, both):
-    a = _file(tmp_path, "a", b"alpha")
-    b = _file(tmp_path, "b", b"bravo!!")
-    both.put_many([(a, "objects/ab/aaa"), (b, "objects/cd/bbb")])
-    assert both.list("objects/") == {"objects/ab/aaa": 5, "objects/cd/bbb": 7}
-    assert both.list("objects/ab/") == {"objects/ab/aaa": 5}
-    out1 = tmp_path / "out" / "x" / "a"
-    out2 = tmp_path / "out" / "b"
-    both.get_many([("objects/ab/aaa", out1), ("objects/cd/bbb", out2)])
-    assert out1.read_bytes() == b"alpha"
-    assert out2.read_bytes() == b"bravo!!"
-
-
-def test_both_put_leaves_an_existing_key_alone(tmp_path, both):
-    both.put_many([(_file(tmp_path, "a", b"first"), "objects/ab/k")])
-    both.put_many([(_file(tmp_path, "b", b"second"), "objects/ab/k")])
-    assert both.read("objects/ab/k") == b"first"
-
-
-def test_both_write_read_and_overwrite(both):
-    both.write("snapshots/s.json", b"one")
-    with pytest.raises(FileExistsError):
-        both.write("snapshots/s.json", b"two")
-    assert both.read("snapshots/s.json") == b"one"
-    both.write("probe/check", b"a")
-    both.write("probe/check", b"b", overwrite=True)
-    assert both.read("probe/check") == b"b"
-
-
-def test_both_missing_key_and_empty_prefix(tmp_path, both):
-    assert both.list("objects/") == {}
-    with pytest.raises(KeyError):
-        both.read("objects/ab/none")
-    with pytest.raises(BackendError, match="objects/ab/none"):
-        both.get_many([("objects/ab/none", tmp_path / "out")])
-
-
 @needs_rsync
 def test_ssh_list_ignores_temporaries(tmp_path):
     b = SSHBackend("r", "x", str(tmp_path / "remote"), local=True)
@@ -323,3 +277,223 @@ def test_ssh_awkward_names(tmp_path):
     b.get_many(outs)
     for n in names:
         assert (tmp_path / "back" / n).read_bytes() == n.encode()
+
+
+# --- S3 backend ----------------------------------------------------------
+
+import inspect  # noqa: E402
+import io  # noqa: E402
+
+from botocore.exceptions import ClientError  # noqa: E402
+
+from dartscorer.storebackends import S3Backend  # noqa: E402
+
+
+def _client_error(code, op="Op"):
+    return ClientError({"Error": {"Code": code, "Message": code}}, op)
+
+
+class FakeS3:
+    """An in-memory stand-in for the boto3 S3 client calls the backend makes."""
+
+    def __init__(self, page_size=1000, fail=None):
+        self.objects: dict[str, bytes] = {}
+        self.page_size = page_size
+        self.fail = fail  # error raised by every call when set
+        self.calls: list[str] = []
+
+    def _go(self, name):
+        self.calls.append(name)
+        if self.fail:
+            raise self.fail
+
+    def get_paginator(self, op):
+        assert op == "list_objects_v2"
+        outer = self
+
+        class Paginator:
+            def paginate(self, Bucket, Prefix):
+                outer._go("list")
+                keys = sorted(k for k in outer.objects if k.startswith(Prefix))
+                for i in range(0, len(keys), outer.page_size):
+                    yield {"Contents": [{"Key": k, "Size": len(outer.objects[k])} for k in keys[i : i + outer.page_size]]}
+                if not keys:
+                    yield {"KeyCount": 0}
+
+        return Paginator()
+
+    def upload_file(self, Filename, Bucket, Key):
+        self._go("upload_file")
+        self.objects[Key] = Path(Filename).read_bytes()
+
+    def download_file(self, Bucket, Key, Filename):
+        self._go("download_file")
+        if Key not in self.objects:
+            raise _client_error("404", "HeadObject")
+        Path(Filename).write_bytes(self.objects[Key])
+
+    def get_object(self, Bucket, Key):
+        self._go("get_object")
+        if Key not in self.objects:
+            raise _client_error("NoSuchKey", "GetObject")
+        return {"Body": io.BytesIO(self.objects[Key])}
+
+    def head_object(self, Bucket, Key):
+        self._go("head_object")
+        if Key not in self.objects:
+            raise _client_error("404", "HeadObject")
+        return {"ContentLength": len(self.objects[Key])}
+
+    def put_object(self, Bucket, Key, Body):
+        self._go("put_object")
+        self.objects[Key] = Body
+
+
+@pytest.fixture(params=["folder", "ssh", "s3"])
+def every(request, tmp_path):
+    if request.param == "folder":
+        return FolderBackend("r", tmp_path / "remote")
+    if request.param == "s3":
+        return S3Backend("r", "bkt", "pre/fix", client=FakeS3())
+    if shutil.which("rsync") is None:
+        pytest.skip("rsync not installed")
+    return SSHBackend("r", "unused", str(tmp_path / "remote"), local=True)
+
+
+def test_every_backend_round_trip(tmp_path, every):
+    a = _file(tmp_path, "a", b"alpha")
+    b = _file(tmp_path, "b", b"bravo!!")
+    every.put_many([(a, "objects/ab/aaa"), (b, "objects/cd/bbb")])
+    assert every.list("objects/") == {"objects/ab/aaa": 5, "objects/cd/bbb": 7}
+    assert every.list("objects/ab/") == {"objects/ab/aaa": 5}
+    out1 = tmp_path / "out" / "x" / "a"
+    out2 = tmp_path / "out" / "b"
+    every.get_many([("objects/ab/aaa", out1), ("objects/cd/bbb", out2)])
+    assert out1.read_bytes() == b"alpha"
+    assert out2.read_bytes() == b"bravo!!"
+
+
+def test_every_backend_put_leaves_an_existing_key_alone(tmp_path, every):
+    every.put_many([(_file(tmp_path, "a", b"first"), "objects/ab/k")])
+    every.put_many([(_file(tmp_path, "b", b"second"), "objects/ab/k")])
+    assert every.read("objects/ab/k") == b"first"
+
+
+def test_every_backend_write_read_and_overwrite(every):
+    every.write("snapshots/s.json", b"one")
+    with pytest.raises(FileExistsError):
+        every.write("snapshots/s.json", b"two")
+    assert every.read("snapshots/s.json") == b"one"
+    every.write("probe/check", b"a")
+    every.write("probe/check", b"b", overwrite=True)
+    assert every.read("probe/check") == b"b"
+
+
+def test_every_backend_missing_key_and_empty_prefix(tmp_path, every):
+    assert every.list("objects/") == {}
+    with pytest.raises(KeyError):
+        every.read("objects/ab/none")
+    with pytest.raises(BackendError, match="objects/ab/none"):
+        every.get_many([("objects/ab/none", tmp_path / "out")])
+    assert not (tmp_path / "out").exists()
+
+
+def test_s3_prefix_is_applied_and_stripped(tmp_path):
+    fake = FakeS3()
+    b = S3Backend("r", "bkt", "/pre/fix/", client=fake)
+    b.put_many([(_file(tmp_path, "a", b"x"), "objects/ab/k")])
+    b.write("snapshots/s.json", b"{}")
+    assert sorted(fake.objects) == ["pre/fix/objects/ab/k", "pre/fix/snapshots/s.json"]
+    assert b.list("objects/") == {"objects/ab/k": 1}
+    assert b.list("") == {"objects/ab/k": 1, "snapshots/s.json": 2}
+
+
+def test_s3_empty_prefix_adds_nothing(tmp_path):
+    fake = FakeS3()
+    b = S3Backend("r", "bkt", client=fake)
+    b.put_many([(_file(tmp_path, "a", b"x"), "objects/ab/k")])
+    assert list(fake.objects) == ["objects/ab/k"]
+    assert b.list("objects/") == {"objects/ab/k": 1}
+
+
+def test_s3_lists_more_than_one_page(tmp_path):
+    fake = FakeS3(page_size=2)
+    b = S3Backend("r", "bkt", "p", client=fake)
+    keys = [f"objects/ab/k{i}" for i in range(5)]
+    b.put_many([(_file(tmp_path, f"f{i}", b"x"), k) for i, k in enumerate(keys)])
+    assert sorted(b.list("objects/")) == keys
+
+
+def test_s3_put_skips_keys_already_there(tmp_path):
+    fake = FakeS3()
+    b = S3Backend("r", "bkt", "p", client=fake)
+    b.put_many([(_file(tmp_path, "a", b"x"), "objects/ab/k1")])
+    fake.calls.clear()
+    b.put_many([(_file(tmp_path, "a", b"x"), "objects/ab/k1"), (_file(tmp_path, "b", b"y"), "objects/ab/k2")])
+    assert fake.calls.count("upload_file") == 1
+    assert fake.calls.count("list") == 1
+
+
+def test_s3_get_leaves_no_part_file(tmp_path):
+    b = S3Backend("r", "bkt", "p", client=FakeS3())
+    b.write("objects/ab/k", b"data")
+    b.get_many([("objects/ab/k", tmp_path / "o" / "k")])
+    assert sorted(p.name for p in (tmp_path / "o").iterdir()) == ["k"]
+
+
+@pytest.mark.parametrize("call", ["list", "read", "write", "put", "get"])
+def test_s3_other_client_error_is_a_backend_error(tmp_path, call):
+    b = S3Backend("rem", "bkt", "p", client=FakeS3(fail=_client_error("AccessDenied")))
+    src = _file(tmp_path, "a", b"x")
+    calls = {
+        "list": lambda: b.list("objects/"),
+        "read": lambda: b.read("objects/ab/k"),
+        "write": lambda: b.write("snapshots/s.json", b"x", overwrite=True),
+        "put": lambda: b.put_many([(src, "objects/ab/k")]),
+        "get": lambda: b.get_many([("objects/ab/k", tmp_path / "o")]),
+    }
+    with pytest.raises(BackendError, match="rem") as e:
+        calls[call]()
+    if call != "list":
+        assert "k" in str(e.value) or "s.json" in str(e.value)
+
+
+def test_s3_head_error_other_than_missing_is_a_backend_error():
+    fake = FakeS3()
+    b = S3Backend("rem", "bkt", client=fake)
+    fake.head_object = lambda **kw: (_ for _ in ()).throw(_client_error("403"))
+    with pytest.raises(BackendError, match="rem"):
+        b.write("snapshots/s.json", b"x")
+
+
+def test_s3_rejects_bad_keys():
+    b = S3Backend("r", "bkt", "p", client=FakeS3())
+    for key in ("", "/abs", "a/../b"):
+        with pytest.raises(BackendError):
+            b.read(key)
+
+
+def test_s3_class_has_no_delete_calls():
+    assert "delete" not in inspect.getsource(S3Backend).lower()
+
+
+def test_make_backend_builds_s3_without_touching_the_network(monkeypatch):
+    import boto3
+
+    seen = {}
+
+    class Session:
+        def __init__(self, profile_name=None):
+            seen["profile"] = profile_name
+
+        def client(self, service, endpoint_url=None):
+            seen["service"], seen["endpoint"] = service, endpoint_url
+            return FakeS3()
+
+    monkeypatch.setattr(boto3, "Session", Session)
+    b = storebackends.make_backend(
+        "s", {"kind": "s3", "bucket": "bkt", "prefix": "p", "profile": "prof", "endpoint_url": "https://example.invalid"}
+    )
+    assert isinstance(b, S3Backend)
+    assert (b.name, b.bucket, b.prefix) == ("s", "bkt", "p")
+    assert seen == {"profile": "prof", "service": "s3", "endpoint": "https://example.invalid"}
