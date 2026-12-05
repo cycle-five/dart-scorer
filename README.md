@@ -392,3 +392,11 @@ All tunable constants live in `config.py`:
 - Video trigger parameters
 - Bounding box expansion fractions (resolution-relative)
 - File paths (dataset, calibration, logs)
+
+## Licence
+
+Copyright (C) 2026 Cycle Five.
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It comes with no warranty. The full text is in [LICENSE](LICENSE).
+
+The models are trained with [Ultralytics YOLO](https://github.com/ultralytics/ultralytics), which is AGPL-3.0; trained weights are published under the same licence.
