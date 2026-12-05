@@ -41,7 +41,7 @@ def test_force_removes_only_its_own_files(tmp_path):
     d = tmp_path / "demo"
     (d / "frames" / "1").mkdir(parents=True)
     (d / "frames" / "1" / "a.jpg").write_bytes(b"x")
-    for name in ("demo.db", "demo.db-wal", "demo.db-shm", "keep.txt"):
+    for name in ("demo.db", "demo.db-wal", "demo.db-shm", config.RECORD_LABELS_NAME, "keep.txt"):
         (d / name).write_text("x")
     (tmp_path / "keep_sibling.txt").write_text("x")
     seed_record.reset_target(d / "demo.db")

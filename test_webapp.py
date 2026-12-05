@@ -509,3 +509,157 @@ def test_stream_viewer_leaves(live_server):
         stop.set()
         conn.close()
         feeder.join()
+
+
+# -- the label routes ------------------------------------------------------
+
+def _rounds_url(server, query):
+    return f"{server.base}/api/label/rounds?{query}"
+
+
+def _labelled(tips=((2, 2),), width=8, height=8):
+    return {"state": "labelled", "tips": [list(t) for t in tips], "width": width, "height": height}
+
+
+def test_label_page_is_served(server):
+    status, headers, body = _do(urllib.request.Request(server.base + "/label"))
+    assert status == 200
+    assert headers["Content-Type"].startswith("text/html")
+    assert body
+
+
+def test_label_rounds_lists_the_round(server):
+    one = {"id": 1, "session_id": 1, "number": 1, "frames": 1, "done": 0}
+    status, body = get(_rounds_url(server, "filter=all&session=all"))
+    assert status == 200 and body["rounds"] == [one]
+    status, body = get(_rounds_url(server, "filter=unsure&session=all"))
+    assert status == 200 and body["rounds"] == [one]
+    status, body = get(_rounds_url(server, "filter=wrong&session=1"))
+    assert status == 200 and body["rounds"] == []
+
+
+@pytest.mark.parametrize("query", [
+    "", "filter=all", "session=all", "filter=nope&session=all",
+    "filter=all&session=x", "filter=all&filter=all&session=all"])
+def test_label_rounds_bad_query_is_400(server, query):
+    status, body = get(_rounds_url(server, query))
+    assert status == 400 and "error" in body
+
+
+def test_label_rounds_unknown_session_is_404(server):
+    status, _ = get(_rounds_url(server, "filter=all&session=99"))
+    assert status == 404
+
+
+def test_label_round_detail_and_404(server):
+    status, body = get(server.base + "/api/label/rounds/1")
+    assert status == 200
+    assert [f["dart_id"] for f in body["frames"]] == [1]
+    assert [f["dart_id"] for f in body["frameless"]] == [2, 3]
+    status, _ = get(server.base + "/api/label/rounds/99")
+    assert status == 404
+
+
+def test_round_never_carries_the_model_tip_outside_check(server):
+    status, text = _do(urllib.request.Request(server.base + "/api/label/rounds/1"))[::2]
+    assert status == 200
+    assert b"tip_x" not in text and b"tip_y" not in text
+    assert json.loads(text)["frames"][0]["label"] is None
+    status, body = post(server.base + "/api/label/frames/1", _labelled())
+    assert status == 200
+    assert body["frame"]["label"]["check"]["darts"][0]["model"] == [10.0, 20.0]
+    status, text = _do(urllib.request.Request(server.base + "/api/label/rounds/1"))[::2]
+    assert b"tip_x" not in text and b"tip_y" not in text
+    frame = json.loads(text)["frames"][0]
+    assert frame["label"]["check"]["darts"][0]["model"] == [10, 20]
+    assert frame["label"]["tips"] == [[2, 2]]
+
+
+def test_label_save_roundtrip_and_file(server):
+    url = server.base + "/api/label/frames/1"
+    status, body = post(url, _labelled())
+    assert status == 200 and body["frame"]["label"]["state"] == "labelled"
+    lines = (server.db.parent / "play_labels.jsonl").read_text().splitlines()
+    assert len(lines) == 1 and json.loads(lines[0])["source"] == "click"
+    _, rounds = get(_rounds_url(server, "filter=all&session=all"))
+    assert rounds["rounds"][0]["done"] == 1
+    status, body = post(url, {"state": "cleared"})
+    assert status == 200 and body["frame"]["label"] is None
+    _, rounds = get(_rounds_url(server, "filter=all&session=all"))
+    assert rounds["rounds"][0]["done"] == 0
+    status, body = post(url, {"state": "excluded"})
+    assert status == 200 and body["frame"]["label"]["state"] == "excluded"
+
+
+@pytest.mark.parametrize("body", [
+    {"state": "nope"},
+    {"state": "labelled", "tips": [[9, 9]], "width": 8, "height": 8},
+    {"state": "labelled", "tips": [], "width": 8},
+])
+def test_label_save_bad_body_is_400(server, body):
+    status, resp = post(server.base + "/api/label/frames/1", body)
+    assert status == 400 and "error" in resp
+    assert not (server.db.parent / "play_labels.jsonl").exists()
+
+
+def test_label_save_unknown_or_frameless_dart_is_404(server):
+    for dart_id in (99, 2):
+        status, _ = post(f"{server.base}/api/label/frames/{dart_id}", _labelled())
+        assert status == 404
+
+
+def test_label_save_needs_json(server):
+    status, _ = post(server.base + "/api/label/frames/1", b'{"state": "excluded"}', ctype="text/plain")
+    assert status == 415
+
+
+def test_label_routes_check_the_host(server):
+    status, data = _raw(server, "GET", "/api/label/rounds?filter=all&session=all", {"Host": "evil.example"})
+    assert status == 403
+    body = json.dumps({"state": "excluded"}).encode()
+    status, data = _raw(server, "POST", "/api/label/frames/1", {
+        "Host": "evil.example", "Content-Type": "application/json",
+        "Content-Length": str(len(body))}, body)
+    assert status == 403
+    assert not (server.db.parent / "play_labels.jsonl").exists()
+
+
+def _record_snapshot(db):
+    con = sqlite3.connect(db)
+    try:
+        return (con.execute("PRAGMA user_version").fetchone(),
+                con.execute("SELECT * FROM darts ORDER BY id").fetchall())
+    finally:
+        con.close()
+
+
+def test_label_does_not_touch_the_record(server):
+    before = _record_snapshot(server.db)
+    for body in (_labelled(), {"state": "excluded"}, {"state": "cleared"}):
+        assert post(server.base + "/api/label/frames/1", body)[0] == 200
+    assert _record_snapshot(server.db) == before
+
+
+def test_make_server_carries_the_label_settings(tmp_path):
+    httpd = make_server(0, tmp_path / "r.db", tmp_path / "frames", mapping="m", calibrated_at=5.0)
+    try:
+        assert (httpd.mapping, httpd.calibrated_at) == ("m", 5.0)
+        assert httpd.labels_path == tmp_path / "play_labels.jsonl"
+    finally:
+        httpd.server_close()
+    other = tmp_path / "x.jsonl"
+    httpd = make_server(0, tmp_path / "r.db", tmp_path / "frames", labels_path=other)
+    try:
+        assert httpd.labels_path == other
+    finally:
+        httpd.server_close()
+
+
+def test_label_page_is_the_real_page(server):
+    status, _headers, body = _do(urllib.request.Request(server.base + "/label"))
+    assert status == 200 and b"<title>Label</title>" in body and b"not built yet" not in body
+
+
+def test_history_page_links_to_label(server):
+    status, _headers, body = _do(urllib.request.Request(server.base + "/"))
+    assert status == 200 and b"/label" in body and b"l label" in body

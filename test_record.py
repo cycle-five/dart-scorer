@@ -834,3 +834,36 @@ def test_round_darts_are_live_in_position_order(tmp_path):
     m = rec.add_missed_dart(rid, "m", position=1)["id"]
     assert [d["id"] for d in rec.round_darts(rid)] == [m, a, c]
     assert rec.round_darts(rid + 99) == []
+
+
+def test_label_rows_newest_round_first_with_frame_flag(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    s1 = rec.start_session("w.pt", "tip")
+    r1 = rec.start_round(s1)
+    a = rec.add_scored_dart(r1, segment="S20", tip=(1, 2), yolo_confidence=.9, geo_confidence=1.0,
+                            geo_agrees=True, frame_path="frames/1/a.jpg")
+    r2 = rec.start_round(s1)
+    b = rec.add_scored_dart(r2, segment="S5", tip=(3, 4), yolo_confidence=.9, geo_confidence=.2,
+                            geo_agrees=False)
+    rows = rec.label_rows()
+    assert [r["id"] for r in rows] == [b["id"], a["id"]]
+    assert rows[1]["has_frame"] is True and rows[0]["has_frame"] is False
+    assert rows[0]["geo_agrees"] is False and rows[0]["round_number"] == 2
+    assert rec.label_rows(session_id=s1 + 1) == []
+    rec.close()
+
+
+def test_label_round_lists_every_dart_in_capture_order(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    sid, rid = new_round(rec)
+    a = scored(rec, rid, "S1")
+    b = scored(rec, rid, "S2", geo=0.3, agrees=False)
+    rec.delete(a["id"])
+    out = rec.label_round(rid)
+    assert [d["id"] for d in out["darts"]] == [a["id"], b["id"]]
+    assert out["darts"][0]["status"] == "deleted"
+    assert out["darts"][1]["flag"] == "!geo" and out["darts"][1]["tip_x"] == 10.0
+    assert out["id"] == rid and out["session_id"] == sid and out["number"] == 1
+    assert out["session_started_at"] > 0 and out["started_at"] > 0
+    assert rec.label_round(rid + 99) is None
+    rec.close()

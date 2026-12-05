@@ -165,11 +165,12 @@ def check_safe_target(db_path) -> str | None:
 
 
 def reset_target(db_path) -> None:
-    """--force: delete the db, its WAL/SHM files and <db dir>/frames. Nothing else."""
+    """--force: delete the db, its WAL/SHM files, <db dir>/frames and the play labels. Nothing else."""
     db = Path(db_path)
     for suffix in ("", "-wal", "-shm"):
         Path(str(db) + suffix).unlink(missing_ok=True)
     shutil.rmtree(db.parent / "frames", ignore_errors=True)
+    (db.parent / config.RECORD_LABELS_NAME).unlink(missing_ok=True)
 
 
 def main() -> None:

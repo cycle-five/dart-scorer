@@ -457,3 +457,10 @@ def test_typed_correction_rewrites_the_dart():
     assert apply_correction(det, "t20") and (det["segment"], det["score"]) == ("T20", 60)
     assert apply_correction(det, "m") and (det["segment"], det["score"]) == ("MISS", 0)
     assert not apply_correction(det, "t25") and det["segment"] == "MISS"   # invalid: unchanged
+
+
+def test_play_stem_parses_back():
+    s = tipdata.play_stem(1796082569.069, 632, 557)
+    assert "_play_632x557" in s
+    assert tipdata.parse_stem(s) == (pytest.approx(1796082569.069, abs=1e-3), 632, 557)
+    assert tipdata.stem_day(s) == s[:8]

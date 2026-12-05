@@ -360,6 +360,9 @@ function buildHeader() {
     b.addEventListener("click", () => setView(v));
     tabs.appendChild(b);
   }
+  const lab = el("button", null, "Label");
+  lab.addEventListener("click", () => { location.href = "/label"; });
+  tabs.appendChild(lab);
   h.appendChild(tabs);
   const sel = el("select");
   sel.disabled = state.view === "stats" && state.scope !== "session";
@@ -917,14 +920,14 @@ function buildAll() {
   if (state.offline) frag.appendChild(el("div", "banner", "cannot reach the server; retrying…"));
   if (state.view === "stats") {
     frag.appendChild(buildStats());
-    frag.appendChild(el("div", "hint", "h history · s stats"));
+    frag.appendChild(el("div", "hint", "h history · s stats · l label"));
     return frag;
   }
   const rounds = visibleRounds();
   if (!state.session) frag.appendChild(el("div", "empty", "No sessions yet. Throw some darts."));
   else if (!rounds.length) frag.appendChild(el("div", "empty", state.onlyReview ? "Nothing needs review." : "No darts in this session yet."));
   for (const v of rounds) frag.appendChild(buildRound(v));
-  frag.appendChild(el("div", "hint", "j/k move · Enter edit · y right · x not a dart · u restore · Esc close · s stats"));
+  frag.appendChild(el("div", "hint", "j/k move · Enter edit · y right · x not a dart · u restore · Esc close · s stats · l label"));
   return frag;
 }
 
@@ -969,6 +972,7 @@ document.addEventListener("keydown", ev => {
   if (typing()) return;
   const tag = document.activeElement && document.activeElement.tagName;
   if (tag === "BUTTON" && (ev.key === "Enter" || ev.key.length === 1)) return;
+  if (ev.key === "l") { ev.preventDefault(); location.href = "/label"; return; }
   if (ev.key === "h" || ev.key === "s") { ev.preventDefault(); setView(ev.key === "s" ? "stats" : "history"); return; }
   if (state.view === "stats") return;
   const order = displayOrder();
@@ -998,7 +1002,18 @@ document.addEventListener("keydown", ev => {
   }
 });
 
-refresh();
+// Loaded as /?session=<id>&round=<number> (the label page's "o"): open that round, then drop the query.
+function openFromQuery() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has("session") || !q.has("round")) return;
+  const sid = parseInt(q.get("session"), 10), rn = parseInt(q.get("round"), 10);
+  try { history.replaceState(null, "", location.pathname + location.hash); } catch (e) { /* ignore */ }
+  if (Number.isInteger(sid) && Number.isInteger(rn) && state.sessions.some(s => s.id === sid)) {
+    openRound(sid, rn);
+    try { history.replaceState(null, "", location.pathname); } catch (e) { /* ignore */ }
+  }
+}
+refresh().then(openFromQuery);
 setInterval(poll, 1000);
 </script>
 </body>

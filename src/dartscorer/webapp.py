@@ -18,7 +18,8 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import config, stats
+from . import config, playlabels, stats
+from .labelpage import LABEL_PAGE
 from .overlaypage import BOARD_PAGE, SCORE_PAGE
 from .record import NotFound, Record, RecordError
 from .webpage import PAGE
@@ -27,6 +28,9 @@ _SESSION = re.compile(r"/api/sessions/(\d+)")
 _FRAME = re.compile(r"/api/darts/(\d+)/frame")
 _DART_ACTION = re.compile(r"/api/darts/(\d+)/(confirm|correct|delete|restore)")
 _ROUND_DARTS = re.compile(r"/api/rounds/(\d+)/darts")
+_LABEL_ROUND = re.compile(r"/api/label/rounds/(\d+)")
+_LABEL_FRAME = re.compile(r"/api/label/frames/(\d+)")
+_DIGITS = re.compile(r"\d+")
 MAX_BODY = 65536
 # A 1x1 transparent GIF: the overlay pages fetch it to learn whether the scorer is up.
 _PING_GIF = bytes.fromhex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b")
@@ -47,10 +51,15 @@ class _UnsupportedType(Exception):
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, addr, handler, db_path, frames_dir, live=None):
+    def __init__(self, addr, handler, db_path, frames_dir, live=None,
+                 mapping=None, calibrated_at=None, labels_path=None):
         self.live = live
         self.db_path = Path(config.RECORD_DB_PATH if db_path is None else db_path)
         self.frames_dir = Path(config.RECORD_FRAMES_DIR if frames_dir is None else frames_dir)
+        self.mapping = mapping
+        self.calibrated_at = calibrated_at
+        self.labels_path = Path(playlabels.labels_path_for(self.db_path)
+                                if labels_path is None else labels_path)
         super().__init__(addr, handler)
 
 
@@ -145,6 +154,16 @@ class _Handler(BaseHTTPRequestHandler):
         path = parts.path
         if path == "/api/stats":
             self._stats(parts.query)
+            return
+        if path == "/api/label/rounds":
+            self._label_rounds(parts.query)
+            return
+        if path == "/label":
+            self._send(200, LABEL_PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            return
+        m = _LABEL_ROUND.fullmatch(path)
+        if m:
+            self._label_round(int(m[1]))
             return
         if path == "/":
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
@@ -268,6 +287,52 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._json(200, result)
 
+    def _label_rounds(self, query: str) -> None:
+        params = urllib.parse.parse_qs(query, keep_blank_values=True)
+        values = {}
+        for name in ("filter", "session"):
+            got = params.get(name, [])
+            if len(got) != 1:
+                self._error(400, f"give exactly one {name} parameter")
+                return
+            values[name] = got[0]
+        session = values["session"]
+        if session != "all" and not _DIGITS.fullmatch(session):
+            self._error(400, "session must be 'all' or a session id")
+            return
+        if values["filter"] not in playlabels.FILTERS:
+            self._error(400, f"Unknown filter '{values['filter']}'")
+            return
+        with self._record() as rec:
+            if session != "all" and not rec.session_exists(int(session)):
+                self._error(404, "unknown session")
+                return
+            rows = rec.label_rows(None if session == "all" else int(session))
+        labels = playlabels.read_labels(self.server.labels_path)
+        self._json(200, playlabels.queue(rows, labels, values["filter"]))
+
+    def _label_round(self, round_id: int) -> None:
+        with self._record() as rec:
+            round_ = rec.label_round(round_id)
+        if round_ is None:
+            self._error(404, "unknown round")
+            return
+        labels = playlabels.read_labels(self.server.labels_path)
+        self._json(200, playlabels.round_view(
+            round_, labels, self.server.mapping, self.server.calibrated_at))
+
+    def _label_save(self, dart_id: int) -> None:
+        body = self._read_object(allow_empty=False)
+        with self._record() as rec:
+            dart = rec.get_dart(dart_id)
+            round_ = None if dart is None else rec.label_round(dart["round_id"])
+        if round_ is None:
+            self._error(404, "unknown dart")
+            return
+        frame = playlabels.save(self.server.labels_path, round_, dart_id, body,
+                                self.server.mapping, self.server.calibrated_at)
+        self._json(200, {"frame": frame})
+
     def _frame(self, dart_id: int) -> None:
         with self._record() as rec:
             dart = rec.get_dart(dart_id)
@@ -304,6 +369,10 @@ class _Handler(BaseHTTPRequestHandler):
                 else:
                     dart = getattr(rec, action)(dart_id)
             self._json(200, {"dart": dart})
+            return
+        m = _LABEL_FRAME.fullmatch(path)
+        if m:
+            self._label_save(int(m[1]))
             return
         m = _ROUND_DARTS.fullmatch(path)
         if m:
@@ -354,17 +423,23 @@ class _OpenRecord:
 
 
 def make_server(port: int = config.WEB_PORT, db_path=None, frames_dir=None,
-                live=None) -> ThreadingHTTPServer:
+                live=None, mapping=None, calibrated_at=None,
+                labels_path=None) -> ThreadingHTTPServer:
     """Bind 127.0.0.1:port (0 = ephemeral). Raises OSError if the port is taken.
 
-    ``live`` is the scorer's LiveHub (None: the overlay routes answer 503)."""
-    return _Server(("127.0.0.1", port), _Handler, db_path, frames_dir, live)
+    ``live`` is the scorer's LiveHub (None: the overlay routes answer 503).
+    ``mapping`` and ``calibrated_at`` (the calibration file's mtime) let the
+    label page check clicks against the board; ``labels_path`` defaults to the
+    label file beside the database."""
+    return _Server(("127.0.0.1", port), _Handler, db_path, frames_dir, live,
+                   mapping, calibrated_at, labels_path)
 
 
-def start_in_thread(port: int = config.WEB_PORT, db_path=None, frames_dir=None, live=None):
+def start_in_thread(port: int = config.WEB_PORT, db_path=None, frames_dir=None, live=None,
+                    mapping=None, calibrated_at=None):
     """Serve in a daemon thread; None (silently) if the server cannot be created."""
     try:
-        httpd = make_server(port, db_path, frames_dir, live)
+        httpd = make_server(port, db_path, frames_dir, live, mapping, calibrated_at)
     except Exception:  # a bad port must never raise into the scorer
         return None
     threading.Thread(target=httpd.serve_forever, name="dartboard-web", daemon=True).start()
@@ -392,8 +467,10 @@ def parse_args(argv=None):
 
 def main() -> None:
     port, db_path, frames_dir, open_browser = parse_args()
+    mapping, calibrated_at = playlabels.load_calibration()
     try:
-        httpd = make_server(port, db_path, frames_dir)
+        httpd = make_server(port, db_path, frames_dir, mapping=mapping,
+                            calibrated_at=calibrated_at)
     except OSError as e:
         sys.exit(f"cannot listen on port {port}: {e}")
     url = page_url(httpd.server_address[1])

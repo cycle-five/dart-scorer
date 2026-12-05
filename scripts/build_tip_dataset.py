@@ -16,6 +16,10 @@ the board is D16", which breaks when the camera moves and starves rare
 segments. Here every dart is the same class, and the board homography turns
 the predicted tip into a segment.
 
+Frames clicked on the labelling page (play_labels.jsonl, beside the dart
+record) join as a second source unless --no-play is given. Their pictures are
+JPEGs, they carry no dart boxes, and a dart may have no known segment.
+
 Frames are used only when their annotation agrees with the label file
 (same number of on-board darts). Misses are kept: they are still darts.
 
@@ -36,9 +40,15 @@ import json
 import os
 import shutil
 from collections import Counter
+from pathlib import Path
 
-from dartscorer import config
-from dartscorer import tipdata
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import cv2  # noqa: E402
+
+from dartscorer import config  # noqa: E402
+from dartscorer import playlabels  # noqa: E402
+from dartscorer import tipdata  # noqa: E402
 
 
 def load_annotations(path, trusted_only=True):
@@ -61,8 +71,10 @@ def load_label_boxes(label_path):
 
 def collect_frames(src_dir, trusted_only=True):
     """Select usable frames. Returns ({stem: record}, Counter of skip reasons)."""
-    ann = load_annotations(src_dir / "annotations.jsonl", trusted_only=trusted_only)
     frames, skipped = {}, Counter()
+    if not (src_dir / "annotations.jsonl").exists():
+        return frames, skipped
+    ann = load_annotations(src_dir / "annotations.jsonl", trusted_only=trusted_only)
     for stem, darts in sorted(ann.items()):
         parsed = tipdata.parse_stem(stem)
         if parsed is None:
@@ -87,6 +99,62 @@ def collect_frames(src_dir, trusted_only=True):
             continue
         frames[stem] = {"w": w, "h": h, "darts": darts, "boxes": boxes, "image": img}
     return frames, skipped
+
+
+def collect_play_frames(labels_path):
+    """Select usable play-labelled frames. Returns ({stem: record}, Counter)."""
+    labels_path = Path(labels_path)
+    frames, skipped = {}, Counter()
+    for _, line in sorted(playlabels.read_labels(labels_path).items()):
+        if line["state"] == "excluded":
+            skipped["excluded by hand"] += 1
+            continue
+        img = labels_path.parent / line["frame"]
+        try:
+            img.resolve().relative_to(labels_path.parent.resolve())
+        except ValueError:
+            skipped["frame outside the record directory"] += 1
+            continue
+        if not img.is_file():
+            skipped["image missing"] += 1
+            continue
+        pic = cv2.imread(str(img))
+        if pic is None:
+            skipped["image missing"] += 1
+            continue
+        h, w = pic.shape[:2]
+        if (w, h) != (line["width"], line["height"]):
+            skipped["size changed"] += 1
+            continue
+        darts = [{"tip_x": t["x"], "tip_y": t["y"], "segment": t.get("segment")}
+                 for t in line["tips"]]
+        if any(not (0 <= d["tip_x"] < w and 0 <= d["tip_y"] < h) for d in darts):
+            skipped["tip outside image"] += 1
+            continue
+        stem = tipdata.play_stem(line["taken_at"], w, h)
+        if stem in frames:
+            skipped["duplicate stem"] += 1
+            continue
+        frames[stem] = {"w": w, "h": h, "darts": darts, "boxes": [], "image": img,
+                        "round": line["round_id"]}
+    return frames, skipped
+
+
+def round_groups(frames):
+    """stem -> group id. Collected frames by tipdata.group_rounds, play frames
+    by their round, in ids no collected group uses."""
+    collected = {s: [(d["tip_x"] / r["w"], d["tip_y"] / r["h"]) for d in r["darts"]]
+                 for s, r in frames.items() if "round" not in r}
+    groups = tipdata.group_rounds(collected.items())
+    next_id = max(groups.values(), default=-1) + 1
+    by_round = {}
+    for stem, r in sorted(frames.items()):
+        if "round" in r:
+            if r["round"] not in by_round:
+                by_round[r["round"]] = next_id
+                next_id += 1
+            groups[stem] = by_round[r["round"]]
+    return groups
 
 
 def label_lines(rec, fmt):
@@ -117,7 +185,7 @@ def write_dataset(out_dir, frames, splits, fmt):
         lbl_dir.mkdir(parents=True)
         for stem in stems:
             rec = frames[stem]
-            os.symlink(rec["image"].resolve(), img_dir / f"{stem}.png")
+            os.symlink(rec["image"].resolve(), img_dir / f"{stem}{rec['image'].suffix}")
             (lbl_dir / f"{stem}.txt").write_text(
                 "".join(line + "\n" for line in label_lines(rec, fmt)))
 
@@ -154,11 +222,19 @@ def main():
                              "instead of a random share of rounds")
     parser.add_argument("--include-unverified", action="store_true",
                         help="Also use frames whose tips are not known to be clicks")
+    parser.add_argument("--no-play", action="store_true",
+                        help="Leave out frames clicked on the labelling page")
+    parser.add_argument("--labels", type=Path, default=config.RECORD_LABELS_PATH,
+                        help="Play label file (default: beside the dart record)")
     parser.add_argument("--stats", action="store_true", help="Report only, write nothing")
     args = parser.parse_args()
 
     frames, skipped = collect_frames(config.DATASET_DIR,
                                      trusted_only=not args.include_unverified)
+    play, play_skipped = {}, Counter()
+    if not args.no_play and Path(args.labels).exists():
+        play, play_skipped = collect_play_frames(args.labels)
+    frames.update(play)
     if not frames:
         print("No frames with clicked tips yet. Throw some rounds:")
         print("  uv run collect collect --trigger video --no-undistort")
@@ -168,10 +244,12 @@ def main():
           f"{sum(d['segment'] == 'MISS' for r in frames.values() for d in r['darts'])} misses)")
     for reason, n in skipped.most_common():
         print(f"  skipped {n:5d}  {reason}")
+    if play or play_skipped:
+        print(f"Play frames used: {len(play)}")
+        for reason, n in play_skipped.most_common():
+            print(f"  skipped {n:5d}  {reason}  (play)")
 
-    points = {s: [(d["tip_x"] / r["w"], d["tip_y"] / r["h"]) for d in r["darts"]]
-              for s, r in frames.items()}
-    groups = tipdata.group_rounds(points.items())
+    groups = round_groups(frames)
     # Stratify by resolution (a proxy for camera position) and dart count.
     strata = {s: {(r["w"], r["h"], len(r["darts"]))} for s, r in frames.items()}
     if args.holdout_from:

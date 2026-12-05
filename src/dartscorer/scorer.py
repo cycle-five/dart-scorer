@@ -251,7 +251,12 @@ def main():
         try:
             import webbrowser
             from dartscorer import webapp
-            server = webapp.start_in_thread(args.port, live=live)
+            try:
+                calibrated_at = os.path.getmtime(config.BOARD_HOMOGRAPHY_PATH)
+            except Exception:
+                calibrated_at = None
+            server = webapp.start_in_thread(
+                args.port, live=live, mapping=homography, calibrated_at=calibrated_at)
             port = args.port if server is None else server.server_address[1]
             url = webapp.page_url(port)
             if server is not None:

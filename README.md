@@ -152,6 +152,49 @@ uv run python train.py --restore "before-doubles-push"
 - **Functional**: ~50 per class (reasonable detection)
 - **Solid**: ~100+ per class (good generalization)
 
+### Labelling play frames
+
+Normal play saves a picture for every scored dart, but those pictures are not training data yet: only tips you clicked yourself are. The Label page lets you click the true tips on play frames so they can be used to train the tip model.
+
+1. Open the page. `uv run scorer` serves it on the same port as the history page, and so does `uv run dartboard`. It is the third tab, "Label"; from the history page, press `l`.
+2. Pick what to go through with the chips at the top. Newest rounds come first.
+
+   | Chip | Shows rounds with at least one dart that is |
+   |------|---------------------------------------------|
+   | Everything | any dart |
+   | Reviewed | one you have confirmed, corrected, deleted or added |
+   | Model was wrong | one you corrected, deleted or added |
+   | Unsure | one the history page flags as unsure |
+   | Unsure, was right | flagged unsure, and you confirmed it |
+   | Unsure, was wrong | flagged unsure, and you corrected or deleted it |
+
+   The session picker limits the list to one session. "To do only" hides rounds where every frame is already labelled or skipped; it is on by default.
+3. Click the tip of every dart in the picture: where the steel point enters the board, not the end of the barrel. The lens beside the picture shows the area under the pointer at six times. You are shown the whole round, not one dart, because every tip in a picture has to be clicked, including darts thrown earlier in the round. A frame you have not labelled starts with the tips from the nearest earlier labelled frame of the round; nothing is saved until you save.
+4. Save with Enter or Space (a frame with no tips at all asks for a second Enter; holding a key does nothing). After saving, the model's tips are drawn in amber with a line to your click, and the frame's row says how far off it was, and warns when your click lands in a different bed than the record says, when a dart has no click near it, or when the number of tips differs from what the record expects. The model's tip is not shown for a frame until you have saved it. After the last frame of a round the page stays so you can read the check; press Enter again for the next round.
+
+| Key | Action |
+|-----|--------|
+| Click | Add a tip |
+| Right-click | Remove the nearest tip |
+| Z or Backspace | Remove the tip you added most recently on this frame (does nothing when only carried or saved tips remain) |
+| Enter / Space | Save the frame and go on |
+| X or Delete | Skip the frame (hand in shot, dart half out) and go on; after a round's last frame it goes to the next round |
+| U | Clear the frame's label |
+| J, K or the arrow keys | Next or previous frame |
+| N / P, or PageDown / PageUp | Next or previous round |
+| O | Open this round in History |
+| H / S | History / Stats |
+
+Every action also has a button under the zoom lens. If your browser has a keyboard-navigation extension such as Vimium, it takes the letter keys before the page sees them (X closes the tab). Use the buttons or Delete, Backspace, the arrows and PageDown / PageUp, or add the scorer's address (`http://127.0.0.1:8766/*`) to the extension's excluded pages; that also frees the history page's keys.
+
+The check shows pixels always. It shows millimetres and beds only for sessions that started after the board calibration was last written, because earlier sessions were recorded against a different calibration.
+
+Labels are written to `data/play_labels.jsonl`, beside the record (beside the database when you run `dartboard --db`). The file is append-only and the newest line for a frame wins. Delete it to start over. The label page never changes the dart record.
+
+`uv run python scripts/build_tip_dataset.py` includes the clicked play frames by default when the file exists. `--no-play` leaves them out, and `--labels PATH` reads a different file.
+
+`scripts/eval_tip.py` judges play frames from every session against the current calibration, so use `--from YYYYMMDD` to keep to sessions recorded since the last calibration.
+
 ## Live Scoring
 
 ```bash
@@ -281,6 +324,9 @@ dartscorer/
 ├── audio_trigger.py          # ML audio dart classifier (MFCC + RandomForest)
 ├── window_manager.py         # Persistent OpenCV window sizes
 │
+├── playlabels.py             # Play-frame label file, filters, queue, check after saving
+├── labelpage.py              # The Label page (/label) for clicking tips on play frames
+│
 ├── convert_v1_to_v3.py       # V1 (189-class) → V3 (63-class) label conversion
 ├── convert_v1_data.py        # V1 → V2 conversion (historical)
 ├── migrate_data.py           # Migrate data to timestamp-based directory structure
@@ -299,6 +345,7 @@ dartscorer/
     ├── audio/
     │   ├── samples/          # Audio clips (.npy)
     │   └── dart_classifier.pkl → .joblib
+    ├── play_labels.jsonl     # Clicked tips on play frames (append-only)
     ├── lens_params.npz       # Camera intrinsics
     ├── board_homography.npz  # Perspective transform
     └── crop_roi.npz          # Crop region

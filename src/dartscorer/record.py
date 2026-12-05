@@ -556,6 +556,50 @@ class Record:
             out.append(d)
         return out
 
+    def label_rows(self, session_id: int | None = None) -> list[dict]:
+        """Every dart, deleted ones included, flattened for the label queue.
+
+        Newest round first: session id descending, round number descending,
+        then capture order inside the round.
+        """
+        sql = """SELECT d.id, d.round_id, r.session_id, r.number AS round_number,
+                        d.status, d.position, d.geo_confidence, d.geo_agrees,
+                        (d.frame_path IS NOT NULL AND d.frame_path != '') AS has_frame,
+                        d.frame_path
+                   FROM darts d JOIN rounds r ON r.id = d.round_id"""
+        args: list = []
+        if session_id is not None:
+            sql += " WHERE r.session_id = ?"
+            args.append(session_id)
+        sql += " ORDER BY r.session_id DESC, r.number DESC, d.id ASC"
+        out = []
+        for row in self._db.execute(sql, args):
+            d = dict(row)
+            d["geo_agrees"] = None if d["geo_agrees"] is None else bool(d["geo_agrees"])
+            d["has_frame"] = bool(d["has_frame"])
+            out.append(d)
+        return out
+
+    def label_round(self, round_id: int) -> dict | None:
+        """One round with every dart of every status in capture order, or None."""
+        row = self._db.execute(
+            """SELECT r.id, r.session_id, r.number, r.started_at,
+                      s.started_at AS session_started_at
+                 FROM rounds r JOIN sessions s ON s.id = r.session_id
+                WHERE r.id = ?""",
+            (round_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        out = dict(row)
+        out["darts"] = [
+            self._dart_dict(r)
+            for r in self._db.execute(
+                "SELECT * FROM darts WHERE round_id = ? ORDER BY id", (round_id,)
+            ).fetchall()
+        ]
+        return out
+
     def default_session_id(self) -> int | None:
         row = self._db.execute(
             "SELECT id FROM sessions WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
