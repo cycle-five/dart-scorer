@@ -7,6 +7,7 @@ the folder backend and the reader of `store.toml`.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import shlex
@@ -23,6 +24,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 TMP_MARK = ".tmp-"
+# a filesystem that cannot hard-link (SMB, exFAT, some FUSE mounts) says one of these
+_NO_LINK = (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV)
 # an unattended push must fail at once, not wait at a password or host-key prompt
 SSH_OPTIONS = ["-o", "BatchMode=yes"]
 RSYNC_SSH = "ssh -o BatchMode=yes"
@@ -78,15 +81,34 @@ class FolderBackend:
 
         Without overwrite the move is os.link, which fails with FileExistsError
         if the key appeared meanwhile, so two writers cannot replace each other.
+        Where hard links are not supported the file is created exclusively
+        instead (open "xb"), which refuses an existing key the same way.
         """
         final.parent.mkdir(parents=True, exist_ok=True)
         tmp = final.with_name(f"{final.name}{TMP_MARK}{os.getpid()}")
         try:
             fill(tmp)
+            fd = os.open(tmp, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
             if overwrite:
                 os.replace(tmp, final)
             else:
-                os.link(tmp, final)
+                try:
+                    os.link(tmp, final)
+                except OSError as err:
+                    if err.errno not in _NO_LINK:
+                        raise
+                    with open(tmp, "rb") as src, open(final, "xb") as dst:
+                        try:
+                            shutil.copyfileobj(src, dst)
+                            dst.flush()
+                            os.fsync(dst.fileno())
+                        except BaseException:
+                            final.unlink(missing_ok=True)   # the file this call just created
+                            raise
         finally:
             tmp.unlink(missing_ok=True)
 
@@ -188,9 +210,10 @@ class SSHBackend:
             err = done.stderr or b""
             if isinstance(err, bytes):
                 err = err.decode("utf-8", "replace")
-            lines = err.strip().splitlines()
-            last = lines[-1] if lines else "no error text"
-            raise BackendError(f"remote {self.name}: {argv[0]} exited {done.returncode}: {last}")
+            lines = [ln.strip() for ln in err.splitlines() if ln.strip()]
+            # the cause is usually the first line and rsync's summary the last
+            text = " / ".join(dict.fromkeys([lines[0], lines[-1]])) if lines else "no error text"
+            raise BackendError(f"remote {self.name}: {argv[0]} exited {done.returncode}: {text}")
         return done
 
     def _sh(self, script: str, arg: str, ok: tuple[int, ...] = (0,)):
@@ -394,9 +417,13 @@ class S3Backend:
     def get_many(self, pairs: Iterable[tuple[str, Path]]) -> None:
         def download(key: str, dest: Path) -> Callable[[], None]:
             def job() -> None:
-                part = dest.with_name(dest.name + ".part")
+                part = None
                 try:
                     dest.parent.mkdir(parents=True, exist_ok=True)
+                    fd, part_name = tempfile.mkstemp(
+                        dir=dest.parent, prefix=f".{dest.name}.", suffix=".store-part")
+                    os.close(fd)
+                    part = Path(part_name)
                     self.client.download_file(self.bucket, self._full(key), str(part))
                     os.replace(part, dest)
                 except ClientError as err:
@@ -408,7 +435,8 @@ class S3Backend:
                 except _s3_errors() as err:
                     raise self._fail("get", key, err) from err
                 finally:
-                    part.unlink(missing_ok=True)
+                    if part is not None:
+                        part.unlink(missing_ok=True)
 
             return job
 
@@ -451,10 +479,24 @@ def _need(name: str, table: dict, field: str, kind: type = str):
     return value
 
 
+_ALLOWED_KEYS = {
+    "folder": ("kind", "path"),
+    "ssh": ("kind", "host", "path"),
+    "s3": ("kind", "bucket", "profile", "endpoint_url", "prefix"),
+}
+
+
 def make_backend(name: str, table: dict) -> Backend:
     if not NAME_RE.fullmatch(name):
         raise BackendError(f"remote name {name!r} must match [A-Za-z0-9_-]+")
     kind = table.get("kind")
+    if kind in _ALLOWED_KEYS:
+        for key in table:
+            if key not in _ALLOWED_KEYS[kind]:
+                raise BackendError(
+                    f"remote {name}: unknown key {key!r} for kind {kind!r}; "
+                    f"allowed: {', '.join(_ALLOWED_KEYS[kind])}"
+                )
     if kind == "folder":
         return FolderBackend(name, Path(_need(name, table, "path")))
     if kind == "ssh":

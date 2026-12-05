@@ -1,3 +1,5 @@
+import errno
+import os
 import shlex
 import shutil
 from pathlib import Path
@@ -49,6 +51,45 @@ def test_folder_put_leaves_no_partial_file(tmp_path, backend, monkeypatch):
     with pytest.raises(BackendError):
         backend.put_many([(src, "objects/ab/k")])
     assert backend.list("") == {}
+
+
+@pytest.mark.parametrize("code", [errno.EPERM, errno.ENOTSUP, errno.EXDEV, errno.EOPNOTSUPP])
+def test_folder_put_works_where_hard_links_are_not_supported(tmp_path, backend, monkeypatch, code):
+    def no_link(src, dst, **kw):
+        raise OSError(code, "no hard links here")
+
+    monkeypatch.setattr(os, "link", no_link)
+    backend.put_many([(_file(tmp_path, "a", b"first"), "objects/ab/k")])
+    backend.write("snapshots/s.json", b"manifest")
+    assert backend.read("objects/ab/k") == b"first"
+    assert backend.read("snapshots/s.json") == b"manifest"
+    assert list(backend.path.rglob("*.tmp-*")) == []
+
+
+def test_folder_fallback_still_never_replaces_an_existing_key(tmp_path, backend, monkeypatch):
+    backend.put_many([(_file(tmp_path, "a", b"first"), "objects/ab/k")])
+    monkeypatch.setattr(os, "link", lambda *a, **k: (_ for _ in ()).throw(OSError(errno.EPERM, "no")))
+    backend.put_many([(_file(tmp_path, "b", b"second"), "objects/ab/k")])
+    assert backend.read("objects/ab/k") == b"first"
+    with pytest.raises(FileExistsError):
+        backend.write("snapshots/s.json", b"x")
+        backend.write("snapshots/s.json", b"y")
+    assert backend.read("snapshots/s.json") == b"x"
+
+
+def test_folder_other_link_errors_are_still_errors(tmp_path, backend, monkeypatch):
+    monkeypatch.setattr(os, "link", lambda *a, **k: (_ for _ in ()).throw(OSError(errno.ENOSPC, "full")))
+    with pytest.raises(BackendError):
+        backend.put_many([(_file(tmp_path, "a", b"first"), "objects/ab/k")])
+
+
+def test_folder_put_syncs_the_file_before_it_gets_its_name(tmp_path, backend, monkeypatch):
+    seen = []
+    real_fsync, real_link = os.fsync, os.link
+    monkeypatch.setattr(os, "fsync", lambda fd: (seen.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(os, "link", lambda s, d, **k: (seen.append("link"), real_link(s, d, **k))[1])
+    backend.put_many([(_file(tmp_path, "a", b"first"), "objects/ab/k")])
+    assert seen == ["fsync", "link"]
 
 
 def test_folder_write_refuses_an_existing_key(backend):
@@ -126,6 +167,9 @@ def test_load_remotes_missing_file(tmp_path):
         ('[remote.a]\nkind = "ssh"\npath = "/x"\n', "host is missing"),
         ('[remote.a]\nkind = "folder"\n', "path is missing"),
         ('[remote.a]\nkind = "s3"\nprefix = "p"\n', "bucket is missing"),
+        ('[remote.a]\nkind = "s3"\nbucket = "b"\nprefx = "p"\n', "unknown key 'prefx'.*bucket"),
+        ('[remote.a]\nkind = "folder"\npath = "/x"\nhost = "h"\n', "unknown key 'host'.*path"),
+        ('[remote.a]\nkind = "ssh"\nhost = "h"\npath = "/x"\nport = 22\n', "unknown key 'port'"),
     ],
 )
 def test_load_remotes_rejects(tmp_path, body, message):
@@ -201,6 +245,18 @@ def test_ssh_nonzero_exit_is_a_backend_error_with_stderr():
     b = SSHBackend("s", "box", "/srv/store", run=rec)
     with pytest.raises(BackendError, match=r"s.*refused"):
         b.list("objects/")
+
+
+def test_ssh_error_keeps_the_cause_and_the_summary():
+    rec = Recorder(returncode=255, stderr=(
+        b"ssh: Could not resolve hostname nas.example: Name or service not known\n"
+        b"rsync: connection unexpectedly closed (0 bytes received so far) [Receiver]\n"
+        b"rsync error: unexplained error (code 255) at io.c(231) [Receiver=3.3.0]\n"))
+    b = SSHBackend("s", "nas.example", "/srv/store", run=rec)
+    with pytest.raises(BackendError) as e:
+        b.put_many([(Path(__file__), "objects/ab/k")])
+    assert "Could not resolve hostname nas.example" in str(e.value)
+    assert "unexplained error (code 255)" in str(e.value)
 
 
 @pytest.mark.parametrize("call", ["list", "read"])
@@ -439,6 +495,16 @@ def test_s3_get_leaves_no_part_file(tmp_path):
     b.write("objects/ab/k", b"data")
     b.get_many([("objects/ab/k", tmp_path / "o" / "k")])
     assert sorted(p.name for p in (tmp_path / "o").iterdir()) == ["k"]
+
+
+def test_s3_get_never_touches_a_file_called_dest_dot_part(tmp_path):
+    b = S3Backend("r", "bkt", "p", client=FakeS3())
+    b.write("objects/ab/k", b"data")
+    (tmp_path / "o").mkdir()
+    (tmp_path / "o" / "k.part").write_bytes(b"mine")
+    b.get_many([("objects/ab/k", tmp_path / "o" / "k")])
+    assert (tmp_path / "o" / "k.part").read_bytes() == b"mine"
+    assert (tmp_path / "o" / "k").read_bytes() == b"data"
 
 
 @pytest.mark.parametrize("call", ["list", "read", "write", "put", "get"])
