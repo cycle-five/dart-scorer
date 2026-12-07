@@ -301,7 +301,7 @@ Setting up each kind of remote, every command, and a nightly timer are in [docs/
 
 ## Models
 
-The tip model's weights are published as numbered versions on Hugging Face at `https://huggingface.co/<HF_REPO_ID>` (the id goes in `config.py` once the repo exists). Each version is tied to the snapshot holding the labels it was trained on, and the scorer prints which version it is running.
+The tip model's weights are published as numbered versions on Hugging Face at [cyclefive/dart-tip](https://huggingface.co/cyclefive/dart-tip) (`HF_REPO_ID` in `config.py`). Each version is tied to the snapshot holding the labels it was trained on, and the scorer prints which version it is running.
 
 ```bash
 uv run weights list                    # published versions

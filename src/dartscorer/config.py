@@ -239,7 +239,7 @@ TIP_WEIGHTS_PATH = TIP_RUNS_DIR / TIP_RUN_NAME / "weights" / "best.pt"
 TRAINED_ON_NAME = "trained_on.json"
 EVAL_JSON_NAME = "eval.json"
 WEIGHTS_INFO_NAME = "weights.json"
-HF_REPO_ID = ""
+HF_REPO_ID = "cyclefive/dart-tip"
 PROJECT_URL = "https://github.com/cycle-five/dart-scorer"
 
 # Segment model: 62 classes, predicts the segment directly from appearance.
