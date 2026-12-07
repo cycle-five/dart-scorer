@@ -88,3 +88,33 @@ def test_write_eval_json_removes_its_temp_file_on_failure(tmp_path):
     else:
         raise AssertionError("expected TypeError")
     assert not out.exists() and not list(tmp_path.glob("*.tmp"))
+
+
+def _write_calibration(path, shift):
+    import numpy as np
+    H = np.eye(3)
+    H[0, 2] = shift
+    np.savez(str(path), homography=H)
+
+
+def test_load_calibration_reads_the_named_file(tmp_path):
+    from dartscorer.board import apply_homography
+    old = tmp_path / "board_homography.20261129_194925.npz"
+    _write_calibration(old, 7.0)
+    mapping = evaltip.load_calibration(str(old))
+    x, y = apply_homography((1.0, 2.0), mapping)
+    assert (round(float(x), 6), round(float(y), 6)) == (8.0, 2.0)
+
+
+def test_load_calibration_refuses_a_missing_file(tmp_path):
+    import pytest
+    with pytest.raises(SystemExit) as exc:
+        evaltip.load_calibration(str(tmp_path / "nope.npz"))
+    assert "No calibration file" in str(exc.value)
+
+
+def test_load_calibration_defaults_to_the_current_one(monkeypatch):
+    seen = []
+    monkeypatch.setattr(evaltip, "load_board_mapping", lambda *a: seen.append(a) or "current")
+    assert evaltip.load_calibration() == "current"
+    assert seen == [()]

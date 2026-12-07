@@ -185,7 +185,7 @@ uv run store list|status [--on NAME]                        # Snapshots on a rem
 uv run store pull latest [--from NAME] [--only GLOB ...] [--into DIR] [--force]   # Restore; the record only with --only data/dartscorer.db
 uv run store verify [--on NAME] [--deep] [SNAPSHOT]         # Objects present and right
 uv run store copy SNAPSHOT --from A --to B                  # Resync one remote from another
-uv run python scripts/eval_tip.py --json runs/tip/darttip/eval.json   # Evaluate and write the result publish needs
+uv run python scripts/eval_tip.py --json runs/tip/darttip/eval.json   # Evaluate and write the result publish needs (--calibration PATH scores older frames with the calibration in use then)
 uv run weights list|which                                   # Published versions; which one the local weights are (needs HF_REPO_ID)
 uv run weights pull TAG                                     # Fetch a version's weights (never for real in tests)
 uv run weights publish tip --snapshot NAME [--note N]       # Publish the tip model (public: owner only; --unverified for old weights)

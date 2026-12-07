@@ -13,14 +13,18 @@ Reports:
     (errors there are calibration or labelling, not the model)
 
 The segment numbers use the CURRENT data/board_homography.npz, so they only
-mean something for frames taken at the current camera position. Tip error in
-pixels is valid for any frame.
+mean something for frames taken at the current camera position. For older
+frames, name the calibration that was in use with --calibration (calibrate
+keeps each replaced file as board_homography.<when it was replaced>.npz).
+Tip error in pixels is valid for any frame.
 
 Usage:
     uv run python scripts/eval_tip.py
     uv run python scripts/eval_tip.py --split val
     uv run python scripts/eval_tip.py --weights runs/tip/darttip/weights/last.pt
     uv run python scripts/eval_tip.py --from 20260420   # only frames since recalibration
+    uv run python scripts/eval_tip.py --calibration data/board_homography.<timestamp>.npz
+                                                        # frames from before the camera moved
 """
 
 import argparse
@@ -31,6 +35,7 @@ import os
 import statistics
 import sys
 import time
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -122,6 +127,20 @@ def write_eval_json(path, weights_sha256, split, n_frames, conf, imgsz, metrics,
         raise
 
 
+def load_calibration(path=None):
+    """The board mapping to score with: the current one, or the file named.
+
+    A named file that is missing is an error, not "no calibration": scoring
+    must never be silently skipped or done with a different file.
+    """
+    if path is None:
+        return load_board_mapping()
+    path = Path(path)
+    if not path.is_file():
+        sys.exit(f"No calibration file at {path}")
+    return load_board_mapping(path)
+
+
 def pct(n, d):
     return f"{n}/{d} ({n / d:.1%})" if d else "n/a"
 
@@ -136,6 +155,9 @@ def main():
                         help="Only frames from this day onward")
     parser.add_argument("--max-dist", type=float, default=20.0,
                         help="Max pixels between a prediction and a click to count as found")
+    parser.add_argument("--calibration", type=str, default=None, metavar="PATH",
+                        help="Score with this board calibration instead of the current one "
+                             "(for frames taken before the camera moved)")
     parser.add_argument("--json", type=str, default=None, metavar="PATH",
                         help="Also write the numbers as JSON, naming the weights by hash")
     args = parser.parse_args()
@@ -159,7 +181,7 @@ def main():
     if not stems:
         sys.exit(f"No frames in {img_dir}")
 
-    H = load_board_mapping()
+    H = load_calibration(args.calibration)
 
     model = YOLO(args.weights)
     n_gt = n_found = n_false = frames_exact = 0
@@ -219,7 +241,7 @@ def main():
         q = sorted(errs_mm)
         print(f"Tip error mm:  median {statistics.median(q):.1f}, "
               f"p90 {q[int(0.9 * (len(q) - 1))]:.1f}  (a wire is ~1.6 mm)")
-        print(f"\nScoring, of darts found (current homography):")
+        print(f"\nScoring, of darts found ({'calibration ' + Path(args.calibration).name if args.calibration else 'current homography'}):")
         print(f"  model tip -> segment == label:   {pct(seg_ok, n_found_known)}")
         print(f"  human click -> segment == label: {pct(click_ok, n_found_known)}   <- ceiling")
         print(f"  model agrees with human click:   {pct(agree, n_found)}")
