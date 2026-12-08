@@ -235,6 +235,13 @@ TIP_RUNS_DIR = PROJECT_ROOT / "runs" / "tip"
 TIP_RUN_NAME = "darttip"
 TIP_WEIGHTS_PATH = TIP_RUNS_DIR / TIP_RUN_NAME / "weights" / "best.pt"
 
+# Files beside published weights, and where they are published.
+TRAINED_ON_NAME = "trained_on.json"
+EVAL_JSON_NAME = "eval.json"
+WEIGHTS_INFO_NAME = "weights.json"
+HF_REPO_ID = "cyclefive/dart-tip"
+PROJECT_URL = "https://github.com/cycle-five/dart-scorer"
+
 # Segment model: 62 classes, predicts the segment directly from appearance.
 SEGMENT_WEIGHTS_PATH = PROJECT_ROOT / "runs" / "detect" / "dartscorer" / "weights" / "best.pt"
 
@@ -468,3 +475,44 @@ PICTURE_MIN_RING_POINTS = 30       # fewer edge points than this: no ring error 
 PICTURE_LIGHT_BAND = 0.25          # brightness outside baseline * (1 +/- this)
 PICTURE_COLOUR_SHARE = 0.75        # colour strength below this share of baseline
 PICTURE_FOCUS_SHARE = 0.60         # sharpness below this share of baseline
+
+
+# ---------------------------------------------------------------------------
+# Snapshot store
+# ---------------------------------------------------------------------------
+STORE_REMOTES_PATH = PROJECT_ROOT / "store.toml"
+STORE_INDEX_PATH = PROJECT_ROOT / ".store-index.json"
+STORE_SETTLE_SECONDS = 10.0        # a picture or sound modified more recently than this waits for the next snapshot
+STORE_WRITE_ONCE_SUFFIXES = (".png", ".jpg", ".jpeg", ".wav")
+STORE_BATCH_BYTES = 256 * 1024 * 1024   # pictures and sound are copied and sent in batches of about this size
+
+# Root-relative glob patterns; a directory contributes every file under it.
+STORE_INCLUDE = (
+    "data/v3/images",
+    "data/v3/labels",
+    "data/v3/annotations.jsonl",
+    "data/v3/unlabeled.jsonl",
+    "data/frames",
+    "data/play_labels.jsonl",
+    "data/audio",
+    "data/verified",
+    "data/verified.jsonl",
+    "data/detections.csv",
+    "data/board_homography*.npz",
+    "data/crop_roi*.npz",
+    "data/lens_params.npz",
+    TIP_WEIGHTS_PATH.relative_to(PROJECT_ROOT).as_posix(),
+    SEGMENT_WEIGHTS_PATH.relative_to(PROJECT_ROOT).as_posix(),
+)
+# Rebuilt from the above, or live files the store copies itself.
+STORE_EXCLUDE = (
+    "data/tip",
+    "data/v3/train",
+    "data/v3/val",
+    "data/v3/_balanced",
+    "data/v3/_focused",
+    "*.cache",
+    "data/v3/dataset.yaml",
+    "data/demo",
+    "data/dartscorer.db*",
+)

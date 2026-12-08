@@ -208,6 +208,12 @@ def main():
 
     kind = "tip model + geometry" if detector.tip_model else "62-class segment model"
     print(f"Model: {detector.weights} ({kind})")
+    if detector.tip_model:
+        try:
+            from dartscorer import weights as published_weights
+            print(f"Weights version: {published_weights.describe_local(detector.weights)}")
+        except Exception:
+            pass
     if detector.tip_model and homography is None:
         print("ERROR: the tip model needs a board homography to score.")
         sys.exit(1)

@@ -13,22 +13,29 @@ Reports:
     (errors there are calibration or labelling, not the model)
 
 The segment numbers use the CURRENT data/board_homography.npz, so they only
-mean something for frames taken at the current camera position. Tip error in
-pixels is valid for any frame.
+mean something for frames taken at the current camera position. For older
+frames, name the calibration that was in use with --calibration (calibrate
+keeps each replaced file as board_homography.<when it was replaced>.npz).
+Tip error in pixels is valid for any frame.
 
 Usage:
     uv run python scripts/eval_tip.py
     uv run python scripts/eval_tip.py --split val
     uv run python scripts/eval_tip.py --weights runs/tip/darttip/weights/last.pt
     uv run python scripts/eval_tip.py --from 20260420   # only frames since recalibration
+    uv run python scripts/eval_tip.py --calibration data/board_homography.<timestamp>.npz
+                                                        # frames from before the camera moved
 """
 
 import argparse
+import hashlib
 import json
 import math
 import os
 import statistics
 import sys
+import time
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -68,6 +75,72 @@ def image_paths(img_dir):
     return out
 
 
+def _p90(values):
+    q = sorted(values)
+    return q[int(0.9 * (len(q) - 1))]
+
+
+def build_metrics(n_gt, n_found, n_false, frames_exact, errs_px, errs_mm, seg_ok, n_known):
+    """The numbers of the report as a dict; each value a number or None."""
+    mapped = bool(errs_mm)
+    return {
+        "darts": n_gt,
+        "found": n_found,
+        "false_detections": n_false,
+        "frames_exact": frames_exact,
+        "tip_error_px_median": statistics.median(errs_px) if errs_px else None,
+        "tip_error_px_p90": _p90(errs_px) if errs_px else None,
+        "tip_error_mm_median": statistics.median(errs_mm) if mapped else None,
+        "tip_error_mm_p90": _p90(errs_mm) if mapped else None,
+        "scored_right": seg_ok if mapped else None,
+        "scored_known": n_known if mapped else None,
+        "end_to_end": seg_ok / n_known if mapped and n_known else None,
+    }
+
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_eval_json(path, weights_sha256, split, n_frames, conf, imgsz, metrics, now,
+                    dataset_sha256=None):
+    """Write the evaluation record (atomic). The weights are named by the hash
+    taken BEFORE they were evaluated, the dataset by the hash of the tips.json
+    that was evaluated on."""
+    record = {"format": 1, "weights_sha256": weights_sha256, "split": split,
+              "dataset_sha256": dataset_sha256,
+              "frames": n_frames, "conf": conf, "imgsz": imgsz, "created": now,
+              "metrics": metrics}
+    path = str(path)
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            f.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def load_calibration(path=None):
+    """The board mapping to score with: the current one, or the file named.
+
+    A named file that is missing is an error, not "no calibration": scoring
+    must never be silently skipped or done with a different file.
+    """
+    if path is None:
+        return load_board_mapping()
+    path = Path(path)
+    if not path.is_file():
+        sys.exit(f"No calibration file at {path}")
+    return load_board_mapping(path)
+
+
 def pct(n, d):
     return f"{n}/{d} ({n / d:.1%})" if d else "n/a"
 
@@ -82,6 +155,11 @@ def main():
                         help="Only frames from this day onward")
     parser.add_argument("--max-dist", type=float, default=20.0,
                         help="Max pixels between a prediction and a click to count as found")
+    parser.add_argument("--calibration", type=str, default=None, metavar="PATH",
+                        help="Score with this board calibration instead of the current one "
+                             "(for frames taken before the camera moved)")
+    parser.add_argument("--json", type=str, default=None, metavar="PATH",
+                        help="Also write the numbers as JSON, naming the weights by hash")
     args = parser.parse_args()
 
     from ultralytics import YOLO
@@ -91,7 +169,10 @@ def main():
         sys.exit("No tip dataset. Run: uv run python scripts/build_tip_dataset.py")
     if not os.path.exists(args.weights):
         sys.exit(f"No weights at {args.weights}. Run: uv run train --tip")
-    frames = json.loads(meta_path.read_text())["frames"]
+    meta_bytes = meta_path.read_bytes()
+    dataset_sha = hashlib.sha256(meta_bytes).hexdigest()
+    weights_sha = file_sha256(args.weights)   # before the model is loaded
+    frames = json.loads(meta_bytes)["frames"]
     img_dir = config.TIP_DATASET_DIR / args.split / "images"
     paths = image_paths(img_dir)
     stems = sorted(paths)
@@ -100,7 +181,7 @@ def main():
     if not stems:
         sys.exit(f"No frames in {img_dir}")
 
-    H = load_board_mapping()
+    H = load_calibration(args.calibration)
 
     model = YOLO(args.weights)
     n_gt = n_found = n_false = frames_exact = 0
@@ -160,7 +241,7 @@ def main():
         q = sorted(errs_mm)
         print(f"Tip error mm:  median {statistics.median(q):.1f}, "
               f"p90 {q[int(0.9 * (len(q) - 1))]:.1f}  (a wire is ~1.6 mm)")
-        print(f"\nScoring, of darts found (current homography):")
+        print(f"\nScoring, of darts found ({'calibration ' + Path(args.calibration).name if args.calibration else 'current homography'}):")
         print(f"  model tip -> segment == label:   {pct(seg_ok, n_found_known)}")
         print(f"  human click -> segment == label: {pct(click_ok, n_found_known)}   <- ceiling")
         print(f"  model agrees with human click:   {pct(agree, n_found)}")
@@ -176,6 +257,14 @@ def main():
                 print("  ", *row)
     else:
         print("\nNo board homography: skipped scoring accuracy.")
+
+    if args.json:
+        write_eval_json(args.json, weights_sha, args.split, len(stems), args.conf,
+                        args.imgsz,
+                        build_metrics(n_gt, n_found, n_false, frames_exact, errs_px,
+                                      errs_mm, seg_ok, n_known),
+                        time.time(), dataset_sha256=dataset_sha)
+        print(f"Wrote {args.json}")
 
 
 if __name__ == "__main__":

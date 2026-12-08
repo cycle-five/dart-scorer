@@ -193,7 +193,9 @@ Labels are written to `data/play_labels.jsonl`, beside the record (beside the da
 
 `uv run python scripts/build_tip_dataset.py` includes the clicked play frames by default when the file exists. `--no-play` leaves them out, and `--labels PATH` reads a different file.
 
-`scripts/eval_tip.py` judges play frames from every session against the current calibration, so use `--from YYYYMMDD` to keep to sessions recorded since the last calibration.
+`scripts/eval_tip.py` judges play frames from every session against the current calibration, so use `--from YYYYMMDD` to keep to sessions recorded since the last calibration. For frames from before the camera moved, `--calibration data/board_homography.<timestamp>.npz` scores with the calibration that was in use then (`calibrate` keeps each replaced file under the time it was replaced).
+
+`scripts/eval_tip.py --json PATH` also writes the result as JSON; publishing a version needs that file (see [docs/weights.md](docs/weights.md)).
 
 ## Live Scoring
 
@@ -283,6 +285,35 @@ uv run python scripts/preview_overlay.py --port 8766 --loop
 ```
 
 It plays scripted rounds on a drawn board with no camera and never touches the real record. `--scene NAME` holds one state (default `three`; also `empty`, `one`, `ton`, `high`, `max`, `spread`, `miss`, `short`), `--frame IMG --calibration NPZ` use a saved frame instead of the drawn board, and `--shots DIR` writes screenshots of the planned moments.
+
+## Backing up the data
+
+`data/` and `runs/` are not in git. The snapshot store copies them to a folder, an SSH host, an S3 bucket, or any mix of the three. A snapshot is a named list of files and hashes, and you can pull it back onto this or another machine. Remotes only grow; nothing is deleted from them.
+
+```bash
+cp store.example.toml store.toml       # then edit it
+uv run store check                     # try each remote
+uv run store push --label tip-v2       # send a snapshot
+uv run store pull latest               # restore onto a new machine
+```
+
+Setting up each kind of remote, every command, and a nightly timer are in [docs/store.md](docs/store.md).
+
+## Models
+
+The tip model's weights are published as numbered versions on Hugging Face at [cyclefive/dart-tip](https://huggingface.co/cyclefive/dart-tip) (`HF_REPO_ID` in `config.py`). Each version is tied to the snapshot holding the labels it was trained on, and the scorer prints which version it is running.
+
+```bash
+uv run weights list                    # published versions
+uv run weights pull tip-v2             # fetch one onto this machine
+uv run weights which                   # which version the local weights are
+uv run weights publish tip --snapshot NAME   # publish (public, so read docs/weights.md first)
+uv run weights scrub tip               # remove this machine's paths from the local weights
+```
+
+The order is push, build, train, evaluate on the test split, publish. `publish` refuses a weights file that carries this machine's paths (home directory, project directory, login name); `uv run weights scrub tip` removes them. Today's model needs `weights scrub tip`, a fresh `eval_tip.py --json`, then `publish tip --unverified`; run the read-only `uv run weights list` against the new repo first to prove the login.
+
+Set-up, the order that makes a verifiable version, and what each refusal means are in [docs/weights.md](docs/weights.md).
 
 ## Analysis Tools
 

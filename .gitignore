@@ -6,3 +6,5 @@ data/
 runs/
 .omc/
 
+store.toml
+.store-index.json

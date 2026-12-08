@@ -835,8 +835,16 @@ def train_tip(epochs=100, batch=16, imgsz=640, device=None, patience=30,
         print(f"ERROR: No tip dataset at {data_dir}")
         print("  Run: uv run python scripts/build_tip_dataset.py")
         sys.exit(1)
-    with open(meta_path) as f:
-        fmt = json.load(f)["format"]
+    # tips.json as it is NOW: the record of what was trained on must describe
+    # this dataset even if it is rebuilt while the model trains.
+    raw_meta = meta_path.read_bytes()
+    fmt = json.loads(raw_meta)["format"]
+    start_record = None
+    try:
+        from dartscorer import weights
+        start_record = weights.tips_record(raw_meta)
+    except Exception as e:
+        print(f"trained_on.json: the dataset could not be read for the record ({e})")
 
     run_dir = config.TIP_RUNS_DIR / config.TIP_RUN_NAME
     if resume:
@@ -878,6 +886,27 @@ def train_tip(epochs=100, batch=16, imgsz=640, device=None, patience=30,
 
     results = model.train(**train_args)
     print(f"\nTip training complete: {config.TIP_WEIGHTS_PATH}")
+    try:
+        from dartscorer import weights
+        kept = weights.scrub_checkpoint(config.TIP_WEIGHTS_PATH, now=time.time())
+        if kept is not None:
+            # the same model from seconds ago, still carrying this machine's
+            # paths and referenced by nothing: do not leave it lying around
+            kept.unlink()
+            print(f"Scrubbed this machine's paths out of {config.TIP_WEIGHTS_PATH}")
+    except Exception as e:
+        print(f"weights scrub: not done ({e})")
+    try:
+        from dartscorer import weights
+        extra = {}
+        if start_record is not None:
+            extra = {"dataset_sha256": start_record[0], "sources": start_record[1]}
+        path = weights.write_trained_on(
+            run_dir, meta_path, config.TIP_WEIGHTS_PATH, time.time(),
+            known=not resume, **extra)
+        print(f"Recorded what it was trained on: {path}")
+    except Exception as e:
+        print(f"trained_on.json: not written ({e})")
     print("Check it on unseen frames: uv run python scripts/eval_tip.py")
     return results
 

@@ -1,0 +1,22 @@
+# Copy this file to store.toml (which git ignores) and edit it.
+# It holds no secrets. How each kind signs in:
+#   folder  a directory path; whatever can read and write it (a mounted share, a second disk)
+#   ssh     your ssh config and agent (keys, ProxyJump, host aliases); no password is stored here
+#   s3      an AWS profile in ~/.aws (named by `profile`), or the default credential chain
+
+default = ["raid"]            # where a bare `push` goes
+
+[remote.raid]
+kind = "ssh"
+host = "nas.example"
+path = "/srv/dartscorer"
+
+[remote.s3]
+kind = "s3"
+bucket = "example-bucket"
+prefix = "dartscorer"
+profile = "dartscorer"
+
+# [remote.disk]
+# kind = "folder"
+# path = "/mnt/backup/dartscorer"
