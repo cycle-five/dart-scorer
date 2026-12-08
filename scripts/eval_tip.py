@@ -25,6 +25,8 @@ Usage:
     uv run python scripts/eval_tip.py --from 20260420   # only frames since recalibration
     uv run python scripts/eval_tip.py --calibration data/board_homography.<timestamp>.npz
                                                         # frames from before the camera moved
+    uv run python scripts/eval_tip.py --calibration by-time
+                                                        # each frame with the calibration of its day
 """
 
 import argparse
@@ -141,6 +143,75 @@ def load_calibration(path=None):
     return load_board_mapping(path)
 
 
+BY_TIME = "by-time"
+
+
+def dated_calibrations(directory=None):
+    """The replaced calibrations beside the current one: sorted [(stamp, path)].
+
+    calibrate keeps each replaced file as board_homography.YYYYMMDD_HHMMSS.npz,
+    named for the moment it was REPLACED, so a file was in use until its stamp.
+    """
+    current = config.BOARD_HOMOGRAPHY_PATH
+    directory = current.parent if directory is None else Path(directory)
+    found = []
+    for path in directory.glob(f"{current.stem}.*.npz"):
+        stamp = path.name[len(current.stem) + 1:-len(".npz")]
+        if len(stamp) == 15 and stamp[8] == "_" and (stamp[:8] + stamp[9:]).isdigit():
+            found.append((stamp, path))
+    return sorted(found)
+
+
+def calibration_for(stem, dated, current):
+    """The calibration file in use when the frame was taken.
+
+    That is the replaced file with the earliest stamp after the frame's own
+    time (stems and stamps are both local time, YYYYMMDD_HHMMSS), else the
+    current file. A stem with no leading time gets the current file.
+    """
+    when = stem[:15]
+    if not (len(when) == 15 and when[8] == "_" and (when[:8] + when[9:]).isdigit()):
+        return current
+    for stamp, path in dated:
+        if stamp > when:
+            return path
+    return current
+
+
+class CalibrationChooser:
+    """Gives each frame its board mapping: one fixed file, or by the frame's time."""
+
+    def __init__(self, choice=None, directory=None):
+        self.by_time = choice == BY_TIME
+        self.used = {}                      # file name -> frames scored with it
+        self._loaded = {}
+        if self.by_time:
+            self._dated = dated_calibrations(directory)
+            self._current = (config.BOARD_HOMOGRAPHY_PATH if directory is None
+                             else Path(directory) / config.BOARD_HOMOGRAPHY_PATH.name)
+        else:
+            self._fixed = load_calibration(choice)
+            self._name = Path(choice).name if choice else "current"
+
+    def mapping(self, stem):
+        if not self.by_time:
+            if self._fixed is not None:
+                self.used[self._name] = self.used.get(self._name, 0) + 1
+            return self._fixed
+        path = calibration_for(stem, self._dated, self._current)
+        if path not in self._loaded:
+            self._loaded[path] = load_board_mapping(path)
+        if self._loaded[path] is not None:
+            self.used[path.name] = self.used.get(path.name, 0) + 1
+        return self._loaded[path]
+
+    def describe(self):
+        if not self.by_time:
+            return "current homography" if self._name == "current" else f"calibration {self._name}"
+        return "calibration by frame time: " + ", ".join(
+            f"{name} x{n}" for name, n in sorted(self.used.items()))
+
+
 def pct(n, d):
     return f"{n}/{d} ({n / d:.1%})" if d else "n/a"
 
@@ -157,7 +228,8 @@ def main():
                         help="Max pixels between a prediction and a click to count as found")
     parser.add_argument("--calibration", type=str, default=None, metavar="PATH",
                         help="Score with this board calibration instead of the current one "
-                             "(for frames taken before the camera moved)")
+                             "(for frames taken before the camera moved), or 'by-time' to "
+                             "give each frame the calibration that was in use when it was taken")
     parser.add_argument("--json", type=str, default=None, metavar="PATH",
                         help="Also write the numbers as JSON, naming the weights by hash")
     args = parser.parse_args()
@@ -181,7 +253,7 @@ def main():
     if not stems:
         sys.exit(f"No frames in {img_dir}")
 
-    H = load_calibration(args.calibration)
+    chooser = CalibrationChooser(args.calibration)
 
     model = YOLO(args.weights)
     n_gt = n_found = n_false = frames_exact = 0
@@ -192,6 +264,7 @@ def main():
 
     for stem in stems:
         gt = frames[stem]["darts"]
+        H = chooser.mapping(stem)
         img = cv2.imread(str(paths[stem]))
         result = model.predict(img, conf=args.conf, iou=config.TIP_NMS_IOU,
                                imgsz=args.imgsz, verbose=False)[0]
@@ -241,7 +314,7 @@ def main():
         q = sorted(errs_mm)
         print(f"Tip error mm:  median {statistics.median(q):.1f}, "
               f"p90 {q[int(0.9 * (len(q) - 1))]:.1f}  (a wire is ~1.6 mm)")
-        print(f"\nScoring, of darts found ({'calibration ' + Path(args.calibration).name if args.calibration else 'current homography'}):")
+        print(f"\nScoring, of darts found ({chooser.describe()}):")
         print(f"  model tip -> segment == label:   {pct(seg_ok, n_found_known)}")
         print(f"  human click -> segment == label: {pct(click_ok, n_found_known)}   <- ceiling")
         print(f"  model agrees with human click:   {pct(agree, n_found)}")
