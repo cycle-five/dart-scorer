@@ -193,7 +193,7 @@ Labels are written to `data/play_labels.jsonl`, beside the record (beside the da
 
 `uv run python scripts/build_tip_dataset.py` includes the clicked play frames by default when the file exists. `--no-play` leaves them out, and `--labels PATH` reads a different file.
 
-`scripts/eval_tip.py` judges play frames from every session against the current calibration, so use `--from YYYYMMDD` to keep to sessions recorded since the last calibration. For frames from before the camera moved, `--calibration data/board_homography.<timestamp>.npz` scores with the calibration that was in use then (`calibrate` keeps each replaced file under the time it was replaced).
+`scripts/eval_tip.py` judges play frames from every session against the current calibration, so use `--from YYYYMMDD` to keep to sessions recorded since the last calibration. For frames from before the camera moved, `--calibration data/board_homography.<timestamp>.npz` scores with the calibration that was in use then (`calibrate` keeps each replaced file under the time it was replaced). `--calibration by-time` does that per frame, for a test split that spans several camera positions; the scoring header lists how many frames each file scored.
 
 `scripts/eval_tip.py --json PATH` also writes the result as JSON; publishing a version needs that file (see [docs/weights.md](docs/weights.md)).
 

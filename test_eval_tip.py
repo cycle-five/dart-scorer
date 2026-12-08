@@ -118,3 +118,55 @@ def test_load_calibration_defaults_to_the_current_one(monkeypatch):
     monkeypatch.setattr(evaltip, "load_board_mapping", lambda *a: seen.append(a) or "current")
     assert evaltip.load_calibration() == "current"
     assert seen == [()]
+
+
+def test_dated_calibrations_lists_only_stamped_files_in_order(tmp_path):
+    for name in ("board_homography.npz", "board_homography.backup.npz",
+                 "board_homography.20261204_194159.npz",
+                 "board_homography.20261129_194925.npz", "crop_roi.20261130_150023.npz",
+                 "board_homography.tmp.npz"):
+        (tmp_path / name).write_bytes(b"")
+    got = evaltip.dated_calibrations(tmp_path)
+    assert [stamp for stamp, _ in got] == ["20261129_194925", "20261204_194159"]
+    assert got[0][1].name == "board_homography.20261129_194925.npz"
+
+
+def test_calibration_for_picks_the_file_in_use_at_the_time():
+    dated = [("20261129_194925", "a"), ("20261204_194159", "b")]
+    pick = lambda stem: evaltip.calibration_for(stem, dated, "now")
+    assert pick("20261129_171750_812_raw_640x541") == "a"
+    assert pick("20261129_194925_000_raw_640x541") == "b"    # at the stamp: already replaced
+    assert pick("20261201_090000_123_play_632x557") == "b"
+    assert pick("20261205_100000_001_play_631x561") == "now"
+    assert pick("frame_0042") == "now"
+    assert evaltip.calibration_for("20261129_171750_812_raw", [], "now") == "now"
+
+
+def test_chooser_by_time_scores_each_frame_with_its_own_file(tmp_path):
+    from dartscorer import config
+    from dartscorer.board import apply_homography
+    _write_calibration(tmp_path / "board_homography.20261129_194925.npz", 7.0)
+    _write_calibration(tmp_path / config.BOARD_HOMOGRAPHY_PATH.name, 100.0)
+    chooser = evaltip.CalibrationChooser("by-time", directory=tmp_path)
+    old = chooser.mapping("20261129_171750_812_raw_640x541")
+    new = chooser.mapping("20261206_120000_000_play_631x561")
+    chooser.mapping("20261206_120005_000_play_631x561")
+    assert round(float(apply_homography((1.0, 2.0), old)[0]), 6) == 8.0
+    assert round(float(apply_homography((1.0, 2.0), new)[0]), 6) == 101.0
+    assert chooser.used == {"board_homography.20261129_194925.npz": 1,
+                            config.BOARD_HOMOGRAPHY_PATH.name: 2}
+    assert "by frame time" in chooser.describe()
+
+
+def test_chooser_by_time_with_no_current_file_skips_scoring(tmp_path):
+    chooser = evaltip.CalibrationChooser("by-time", directory=tmp_path)
+    assert chooser.mapping("20261206_120000_000_play_631x561") is None
+    assert chooser.used == {}
+
+
+def test_chooser_fixed_file(tmp_path):
+    old = tmp_path / "board_homography.20261129_194925.npz"
+    _write_calibration(old, 7.0)
+    chooser = evaltip.CalibrationChooser(str(old))
+    assert chooser.mapping("anything") is not None
+    assert chooser.describe() == "calibration board_homography.20261129_194925.npz"
