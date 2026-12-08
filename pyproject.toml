@@ -3,6 +3,8 @@ name = "dartscorer"
 version = "0.8.0"
 description = "AI dart scoring system — YOLO detection + board geometry"
 requires-python = ">=3.13"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
 dependencies = [
     "numpy>=2.4.2",
     "opencv-contrib-python>=4.13.0.92",
