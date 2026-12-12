@@ -69,6 +69,32 @@ def tips_from_result(result):
     return out
 
 
+def is_edge_artifact(bbox, frame_shape, classification):
+    """True for a box the tip model drew on the picture's edge, off the board.
+
+    Where the crop cuts through the board's rim the model reports a dart that
+    is not there. Such a box is cut off by the picture's edge and lies beyond
+    the rim; a real dart high in the number ring is cut off too, but is on the
+    board, and is kept. Without geometry the edge alone decides.
+
+    Args:
+        bbox: (x1, y1, x2, y2) in picture pixels.
+        frame_shape: the picture's shape, (height, width, ...).
+        classification: dict from board.classify_dart (its "r" is millimetres
+            from the board centre), or None.
+    """
+    x1, y1, x2, y2 = bbox
+    height, width = frame_shape[:2]
+    margin = config.EDGE_BOX_MARGIN_PX
+    cut_off = (x1 <= margin or y1 <= margin
+               or x2 >= width - margin or y2 >= height - margin)
+    if not cut_off:
+        return False
+    if classification is None:
+        return True
+    return classification["r"] > config.BOARD_RIM_RADIUS_MM
+
+
 def score_tip(tip, homography, crop_offset=(0, 0)):
     """Score a tip position with board geometry.
 
@@ -347,6 +373,8 @@ class YOLODartDetector:
                     scored = score_tip((tx, ty), self.homography, self.crop_offset)
                 except Exception:
                     scored = score_tip((tx, ty), None)
+                if is_edge_artifact((x1, y1, x2, y2), frame.shape, scored["classification"]):
+                    continue
                 detections.append({
                     "tip": tip,
                     "tip_f": (tx, ty),

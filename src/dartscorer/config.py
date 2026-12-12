@@ -272,6 +272,17 @@ SCORER_CONFIRM_RADIUS_PX = 4.0
 # A dart already scored is assumed to be the detection within this distance
 # (pixels). Kept tight so a mis-scored dart cannot absorb a real one elsewhere.
 SCORER_MATCH_RADIUS_PX = 12.0
+# A box cut off by the picture's edge AND lying beyond the board's rim is not a
+# dart: where the crop cuts through the rim the tip model sees a dart that is
+# not there (0.26-0.55 confidence on an empty board, 2026-12-12; the same spot
+# in an older crop, 2026-11-30). Confidence does not separate these from real
+# darts, which go as low as 0.27. Measured on the 2279 darts recorded before:
+# 3 boxes were cut off beyond the rim (all phantoms, 238-239 mm out) and 2 were
+# cut off on the board (both real, 201-203 mm out, top of the number ring).
+# The cost: a dart in the wall within half a box of the picture's edge is not
+# counted.
+BOARD_RIM_RADIUS_MM = 225.5   # outer edge of a standard 451 mm board
+EDGE_BOX_MARGIN_PX = 1.0      # a box this close to the picture's edge is cut off
 # Known limit: the detector itself cannot report two tips closer than about
 # 10 px (7 mm) — its overlap suppression (TIP_NMS_IOU) merges them — so a dart
 # landing on top of another is not seen as a second dart. Measured on 305
