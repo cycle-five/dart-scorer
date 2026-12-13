@@ -136,8 +136,12 @@ BOARD_CSS = SHARED_CSS + r"""
   --hot-deep: #ff9a00;
 }
 @property --n { syntax: "<integer>"; inherits: false; initial-value: 0; }
-html, body { margin: 0; background: transparent; overflow: hidden; }
-#stage { position: relative; width: 100vw; container-type: inline-size; visibility: hidden; }
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+/* the whole picture, as large as the window allows and centred: the window's shape is whatever the
+   browser source was set to, and the picture's changes with every new crop */
+body { display: grid; place-items: center; }
+#stage { position: relative; width: min(100vw, calc(100vh * var(--ar))); container-type: inline-size;
+  visibility: hidden; }
 #stage.ready { visibility: visible; }
 #stage > * { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
 #pic.off { visibility: hidden; }
@@ -415,6 +419,7 @@ function maskPicture(g) {
 function setUp(g) {
   geo = g;
   maskPicture(g);
+  stage.style.setProperty("--ar", g.width / g.height);
   stage.style.aspectRatio = g.width + " / " + g.height;
   Object.keys(layers).forEach(function (k) {
     layers[k].setAttribute("viewBox", "0 0 " + g.width + " " + g.height);

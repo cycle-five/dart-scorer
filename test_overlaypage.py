@@ -324,3 +324,10 @@ def test_obs_shell_files(name, path):
     assert f'"{path}"' in text and "location.search" in text
     assert "https://" not in text and "color-scheme" not in text
     assert text.count("http://") == text.count("http://127.0.0.1:")
+
+
+def test_board_page_fits_the_picture_inside_the_window():
+    # a browser source sized for an older crop must show the whole picture, not cut its bottom off
+    assert "width: 100vw" not in BOARD_PAGE.split("#stage {")[1].split("}")[0]
+    assert "min(100vw, calc(100vh * var(--ar)))" in BOARD_PAGE
+    assert 'setProperty("--ar"' in BOARD_SCRIPT
