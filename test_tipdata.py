@@ -3,7 +3,7 @@
 import pytest
 
 from dartscorer import tipdata
-from dartscorer.yolo_detector import is_tip_model, score_tip, tips_from_result
+from dartscorer.yolo_detector import is_edge_artifact, is_tip_model, score_tip, tips_from_result
 
 
 def stem(sec, ms=0, size="625x576", day="20260419"):
@@ -225,6 +225,34 @@ def test_tips_from_result_prefers_keypoint_for_pose_model():
 def test_tips_from_result_handles_no_detections():
     assert tips_from_result(_Result(None)) == []
     assert tips_from_result(_Result([])) == []
+
+
+# Numbers from the record, 2026-12-12: with the board empty the tip model put a
+# box on the picture's right-hand edge, where the crop cuts the board's rim,
+# and the scorer recorded nine one-dart rounds of a single miss.
+def test_edge_artifact_is_a_cut_off_box_beyond_the_rim():
+    assert is_edge_artifact((607.4, 93.1, 627.0, 119.9), (573, 627, 3), {"r": 238.0})
+
+
+def test_edge_artifact_keeps_a_cut_off_dart_on_the_board():
+    # A real dart high in the number ring, where the crop cuts the board's top.
+    assert not is_edge_artifact((309.4, 0.0, 340.8, 29.2), (561, 631, 3), {"r": 201.0})
+
+
+def test_edge_artifact_keeps_a_whole_box_in_the_wall():
+    # A real dart in the wall, well inside the picture.
+    assert not is_edge_artifact((502.0, 502.1, 533.2, 533.5), (573, 627, 3), {"r": 253.0})
+
+
+def test_edge_artifact_without_geometry_goes_by_the_edge_alone():
+    assert is_edge_artifact((607.4, 93.1, 627.0, 119.9), (573, 627, 3), None)
+    assert not is_edge_artifact((300.0, 300.0, 331.0, 331.0), (573, 627, 3), None)
+
+
+def test_edge_artifact_sees_every_edge():
+    shape = (573, 627, 3)
+    for bbox in ((0.0, 200, 19, 231), (200, 0.4, 231, 19), (200, 553, 231, 573.0), (607, 200, 626.6, 231)):
+        assert is_edge_artifact(bbox, shape, {"r": 240.0}), bbox
 
 
 def test_score_tip_without_homography_is_unknown():

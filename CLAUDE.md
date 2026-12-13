@@ -22,6 +22,7 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds
 - **Only clicked tips are training data.** Every `annotations.jsonl` record carries `source`: `click` (a person clicked every tip) or `model` (an accepted prediction, which stores the model's box centre, not the tip). `build_tip_dataset.py` uses `click` only. Records from before November 2026 have no `source` and are excluded: a tip model trained on them (kept in `runs/tip/darttip_mixed_labels`) predicted two spots per dart and scored ~67% end to end.
 - Click convention: where the steel point enters the board, not the end of the barrel. The collector shows a zoom inset for this.
 - `collect` is click-only by default; `--assist` re-enables model pre-labelling.
+- The scorer ignores a tip-model box that is cut off by the picture's edge and lies beyond the board's rim (`yolo_detector.is_edge_artifact`, `BOARD_RIM_RADIUS_MM`, `EDGE_BOX_MARGIN_PX`): where the crop cuts through the rim the model sees a dart on an empty board, and the scorer recorded one-miss rounds. Confidence does not separate these from real darts, and padding the picture moves the phantom and weakens real darts; do not try either again. A cut-off box on the board (top of the number ring) is a real dart and is kept. `eval_tip.py` does not apply this.
 
 ## The dart record (November 2026)
 
