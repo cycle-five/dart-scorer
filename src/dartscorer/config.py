@@ -511,6 +511,7 @@ STORE_INCLUDE = (
     "data/v3/unlabeled.jsonl",
     "data/frames",
     "data/play_labels.jsonl",
+    "data/dart_labels.jsonl",
     "data/audio",
     "data/verified",
     "data/verified.jsonl",

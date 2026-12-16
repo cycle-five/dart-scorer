@@ -26,6 +26,15 @@ build = _load("build_tip_dataset")
 evaltip = _load("eval_tip")
 
 
+@pytest.fixture(autouse=True)
+def _never_the_real_record(tmp_path_factory, monkeypatch):
+    """No test may fall back to the real record or label files."""
+    nowhere = tmp_path_factory.mktemp("nowhere")
+    monkeypatch.setattr(build.config, "RECORD_DB_PATH", nowhere / "record.db")
+    monkeypatch.setattr(build.config, "DART_LABELS_PATH", nowhere / "dart_labels.jsonl")
+    monkeypatch.setattr(build.config, "RECORD_LABELS_PATH", nowhere / "play_labels.jsonl")
+
+
 def write_play(tmp_path, lines, picture=True, size=(8, 6)):
     """An 8x6 JPEG under frames/1/ and the given label lines."""
     frames = tmp_path / "frames" / "1"
@@ -159,7 +168,10 @@ def _run_main(monkeypatch, tmp_path, labels, *extra):
         assert tmp_path in Path(p).parents
     monkeypatch.setattr(build.config, "DATASET_DIR", ds)
     monkeypatch.setattr(build.config, "TIP_DATASET_DIR", tip)
-    monkeypatch.setattr("sys.argv", ["build_tip_dataset", "--labels", str(labels), *extra])
+    argv = ["build_tip_dataset", "--labels", str(labels)]
+    if "--db" not in extra:
+        argv += ["--db", str(tmp_path / "no-record.db")]
+    monkeypatch.setattr("sys.argv", [*argv, *extra])
     build.main()
     return tip
 
@@ -286,8 +298,8 @@ def test_a_label_file_that_changes_while_building_aborts(tmp_path, monkeypatch):
     labels = _play_rounds(tmp_path, n_rounds=4)
     real = build.collect_play_frames
 
-    def racing(path):
-        out = real(path)
+    def racing(path, *a, **kw):
+        out = real(path, *a, **kw)
         with open(path, "a") as f:
             f.write("\n")
         return out
@@ -371,3 +383,194 @@ def test_label_path_inside_the_project_by_resolution_only(tmp_path, monkeypatch)
     link.symlink_to(real)
     monkeypatch.setattr(build.config, "PROJECT_ROOT", link)
     assert build.label_source(real / "data" / "x.jsonl")["path"] == "data/x.jsonl"
+
+
+# -- dart labels -------------------------------------------------------------------
+
+def _record_round(tmp_path, n=3):
+    """A record with one round of n darts, each with an 8x6 picture. Returns (db, round_id)."""
+    from dartscorer.record import Record
+
+    d = tmp_path / "frames" / "1"
+    d.mkdir(parents=True, exist_ok=True)
+    rec = Record(tmp_path / "dartscorer.db")
+    rid = rec.start_round(rec.start_session("w.pt", "tip"))
+    for i in range(n):
+        cv2.imwrite(str(d / f"d{i}.jpg"), np.full((6, 8, 3), 90, np.uint8))
+        rec.add_scored_dart(rid, segment="S20", tip=(2 + i, 3), yolo_confidence=0.9,
+                            geo_confidence=1.0, geo_agrees=True, frame_path=f"frames/1/d{i}.jpg")
+    rec._db.execute("UPDATE darts SET created_at = 1796082569 + id * 5")
+    rec._db.commit()
+    rec._db.close()
+    return tmp_path / "dartscorer.db", rid
+
+
+def _label(db, picture, tips, seen=True, picture_state=None):
+    """Save one picture's own dart label, as the label page does."""
+    from dartscorer import dartlabels, record
+
+    round_ = record.read_label_rounds(db)[0]
+    body = {"width": 8, "height": 6, "picture": picture_state,
+            "darts": [{"dart_id": picture, "state": "labelled",
+                       "tip": [tips[0], tips[1], seen], "tail": None}]}
+    dartlabels.save(db.parent / "dart_labels.jsonl", round_, picture, body, {})
+
+
+def _dart_ids(db):
+    from dartscorer import record
+    return [d["id"] for d in record.read_label_rounds(db)[0]["darts"]]
+
+
+def _collect(db, **kw):
+    return build.collect_play_frames(db.parent / "play_labels.jsonl",
+                                     db.parent / "dart_labels.jsonl", db, **kw)
+
+
+def test_dart_labels_give_one_picture_per_dart_with_inherited_tips(tmp_path):
+    db, _ = _record_round(tmp_path)
+    ids = _dart_ids(db)
+    for k, i in enumerate(ids):
+        _label(db, i, (1 + k, 2))
+    frames, skipped = _collect(db)
+    assert sorted(len(f["darts"]) for f in frames.values()) == [1, 2, 3]
+    assert {f["origin"] for f in frames.values()} == {"dart labels"}
+    assert {build.tipdata.play_stem(1796082569 + i * 5, 8, 6) for i in ids} == set(frames)
+    three = next(f for f in frames.values() if len(f["darts"]) == 3)
+    assert three["darts"][0] == {"tip_x": 1, "tip_y": 2, "segment": None, "guessed": False}
+    assert len({f["round"] for f in frames.values()}) == 1
+    assert len(set(build.round_groups(frames).values())) == 1
+
+
+def test_an_unlabelled_middle_dart_drops_pictures_two_and_three(tmp_path):
+    db, _ = _record_round(tmp_path)
+    ids = _dart_ids(db)
+    _label(db, ids[0], (1, 2))
+    _label(db, ids[2], (4, 2))
+    frames, skipped = _collect(db)
+    assert sorted(len(f["darts"]) for f in frames.values()) == [1]
+    assert skipped["dart not labelled"] == 2
+
+
+def test_no_guessed_drops_only_the_picture_with_the_guessed_tip(tmp_path):
+    db, _ = _record_round(tmp_path)
+    ids = _dart_ids(db)
+    _label(db, ids[0], (1, 2))
+    _label(db, ids[1], (2, 2))
+    _label(db, ids[2], (4, 2), seen=False)
+    frames, _ = _collect(db)
+    assert len(frames) == 3 and sum(d["guessed"] for f in frames.values() for d in f["darts"]) == 1
+    frames, skipped = _collect(db, guessed=False)
+    assert sorted(len(f["darts"]) for f in frames.values()) == [1, 2]
+    assert skipped["guessed tip"] == 1
+
+
+def test_an_old_picture_the_new_file_does_not_cover_is_still_used(tmp_path):
+    db, rid = _record_round(tmp_path)
+    ids = _dart_ids(db)
+    _label(db, ids[0], (1, 2))
+    # the old file labelled the second dart's picture (two tips)
+    old = line(dart_id=ids[1], round_id=rid, taken_at=1796082569 + ids[1] * 5, tips=[
+        {"x": 1, "y": 2, "segment": "S20"}, {"x": 3, "y": 3, "segment": "S20"}]) | {
+        "frame": "frames/1/d1.jpg"}
+    (tmp_path / "play_labels.jsonl").write_text(json.dumps(old) + "\n")
+    frames, _ = _collect(db)
+    assert sorted(len(f["darts"]) for f in frames.values()) == [1, 2]
+    assert {f["origin"] for f in frames.values() if len(f["darts"]) == 2} == {"old labels"}
+
+
+def test_a_picture_in_both_files_is_made_once_from_the_dart_labels(tmp_path):
+    db, rid = _record_round(tmp_path)
+    ids = _dart_ids(db)
+    _label(db, ids[0], (1, 2))
+    old = line(dart_id=ids[0], round_id=rid, taken_at=1796082569 + ids[0] * 5,
+               tips=[{"x": 6, "y": 4, "segment": "S1"}]) | {"frame": "frames/1/d0.jpg"}
+    (tmp_path / "play_labels.jsonl").write_text(json.dumps(old) + "\n")
+    frames, skipped = _collect(db)
+    (rec,) = frames.values()
+    assert rec["origin"] == "dart labels" and rec["darts"][0]["tip_x"] == 1
+    assert "duplicate stem" not in skipped
+
+
+def test_clearing_a_picture_in_the_new_file_removes_the_old_label(tmp_path):
+    db, rid = _record_round(tmp_path)
+    ids = _dart_ids(db)
+    old = line(dart_id=ids[0], round_id=rid, taken_at=1796082569 + ids[0] * 5,
+               tips=[{"x": 6, "y": 4, "segment": "S1"}]) | {"frame": "frames/1/d0.jpg"}
+    (tmp_path / "play_labels.jsonl").write_text(json.dumps(old) + "\n")
+    assert len(_collect(db)[0]) == 1
+    from dartscorer import dartlabels, record
+    round_ = record.read_label_rounds(db)[0]
+    dartlabels.save(tmp_path / "dart_labels.jsonl", round_, ids[0],
+                    {"width": 8, "height": 6, "picture": "excluded", "darts": []}, {})
+    frames, skipped = _collect(db)
+    assert not frames and skipped["excluded by hand"] == 1
+
+
+def test_a_dart_added_in_history_drops_pictures_until_it_is_labelled(tmp_path):
+    from dartscorer import dartlabels, record
+    from dartscorer.record import Record
+
+    db, rid = _record_round(tmp_path, n=2)
+    ids = _dart_ids(db)
+    for k, i in enumerate(ids):
+        _label(db, i, (1 + k, 2))
+    assert len(_collect(db)[0]) == 2
+    rec = Record(db)
+    new_id = rec.add_missed_dart(rid, "S5", position=1)["id"]
+    rec._db.close()
+    frames, skipped = _collect(db)
+    assert not frames and skipped["dart not labelled"] == 2
+    # label the new dart on the first picture; the second inherits it
+    round_ = record.read_label_rounds(db)[0]
+    body = {"width": 8, "height": 6, "picture": None, "darts": [
+        {"dart_id": new_id, "state": "labelled", "tip": [6, 4, True], "tail": None},
+        {"dart_id": ids[0], "state": "labelled", "tip": [1, 2, True], "tail": None}]}
+    dartlabels.save(tmp_path / "dart_labels.jsonl", round_, ids[0], body, {})
+    frames, _ = _collect(db)
+    assert sorted(len(f["darts"]) for f in frames.values()) == [2, 3]
+
+
+def test_without_a_record_the_old_file_is_used_as_before(tmp_path):
+    path = write_play(tmp_path, [line()])
+    frames, _ = build.collect_play_frames(path, tmp_path / "dart_labels.jsonl", tmp_path / "none.db")
+    assert len(frames) == 1 and next(iter(frames.values()))["origin"] == "old labels"
+
+
+def test_building_never_changes_the_record(tmp_path, monkeypatch, capsys):
+    db, rid = _record_round(tmp_path)
+    for k, i in enumerate(_dart_ids(db)):
+        _label(db, i, (1 + k, 2))
+    before = db.read_bytes()
+    tip = _run_main(monkeypatch, tmp_path, tmp_path / "play_labels.jsonl", "--db", str(db),
+                    "--dart-labels", str(tmp_path / "dart_labels.jsonl"))
+    assert db.read_bytes() == before
+    assert not list(tmp_path.glob("dartscorer.db-*"))
+    out = capsys.readouterr().out
+    assert "Play frames used: 3  (3 from dart labels, 0 from old labels)" in out
+    data = json.loads((tip / "tips.json").read_text())
+    assert data["sources"]["guessed_tips"] == 0
+    assert [e["path"] for e in data["sources"]["labels"]] == [str(tmp_path / "dart_labels.jsonl")]
+
+
+def test_no_play_never_opens_the_record(tmp_path, monkeypatch):
+    _collector_frames(tmp_path, n=2)
+    db, _ = _record_round(tmp_path)
+
+    def boom(*a, **k):
+        raise AssertionError("the record was opened")
+
+    monkeypatch.setattr(build.record, "read_label_rounds", boom)
+    _run_main(monkeypatch, tmp_path, tmp_path / "play_labels.jsonl", "--no-play", "--db", str(db))
+
+
+def test_an_unreadable_record_exits_with_a_message(tmp_path, monkeypatch):
+    import sqlite3
+    db, _ = _record_round(tmp_path)
+
+    def boom(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(build.record, "read_label_rounds", boom)
+    with pytest.raises(SystemExit) as e:
+        _run_main(monkeypatch, tmp_path, tmp_path / "play_labels.jsonl", "--db", str(db))
+    assert "Stop the scorer" in str(e.value)
