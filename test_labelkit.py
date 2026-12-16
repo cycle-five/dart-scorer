@@ -360,3 +360,7 @@ def test_the_picked_dart_keeps_its_clicks_before_the_own_dart():
     assert out["d"][2]["tip"] is None                 # dart 3 got nothing
     assert _call("nextActive(d, null)", "let d = draftFor(" + json.dumps(pic) + ");") == 2
     assert _call("nextActive(d, 0)", "let d = draftFor(" + json.dumps(pic) + ");") == 2   # an inherited pick is not unfinished
+
+
+def test_a_host_can_ask_the_kit_before_it_changes_the_round_itself():
+    assert "leave: function (go) { if (!S.destroyed) leave(go); }" in KIT_UI_JS

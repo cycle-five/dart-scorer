@@ -16,6 +16,7 @@ import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
 from dartscorer import config  # noqa: E402
+from dartscorer.labelkit import KIT_CSS, KIT_SCRIPT  # noqa: E402
 from dartscorer.live import LiveHub  # noqa: E402
 from dartscorer.record import Record  # noqa: E402
 from dartscorer.webapp import make_server, start_in_thread  # noqa: E402
@@ -518,10 +519,6 @@ def _rounds_url(server, query):
     return f"{server.base}/api/label/rounds?{query}"
 
 
-def _labelled(tips=((2, 2),), width=8, height=8):
-    return {"state": "labelled", "tips": [list(t) for t in tips], "width": width, "height": height}
-
-
 def test_label_page_is_served(server):
     status, headers, body = _do(urllib.request.Request(server.base + "/label"))
     assert status == 200
@@ -530,10 +527,11 @@ def test_label_page_is_served(server):
 
 
 def test_label_rounds_lists_the_round(server):
-    one = {"id": 1, "session_id": 1, "number": 1, "frames": 1, "done": 0}
+    one = {"id": 1, "session_id": 1, "number": 1, "pictures": 1, "labelled": 0, "of": 1, "status": "unlabelled"}
     status, body = get(_rounds_url(server, "filter=all&session=all"))
     assert status == 200 and len(body["rounds"]) == 1
-    assert {k: body["rounds"][0][k] for k in one} == one
+    assert body["rounds"][0] == one
+    assert body["counts"] == {"rounds": 1, "darts": 1, "labelled": 0}
     status, body = get(_rounds_url(server, "filter=unsure&session=all"))
     assert status == 200 and len(body["rounds"]) == 1
     status, body = get(_rounds_url(server, "filter=wrong&session=1"))
@@ -553,77 +551,21 @@ def test_label_rounds_unknown_session_is_404(server):
     assert status == 404
 
 
-def test_label_round_detail_and_404(server):
-    status, body = get(server.base + "/api/label/rounds/1")
-    assert status == 200
-    assert [f["dart_id"] for f in body["frames"]] == [1]
-    assert [f["dart_id"] for f in body["frameless"]] == [2, 3]
-    status, _ = get(server.base + "/api/label/rounds/99")
-    assert status == 404
-
-
-def test_round_never_carries_the_model_tip_outside_check(server):
-    status, text = _do(urllib.request.Request(server.base + "/api/label/rounds/1"))[::2]
-    assert status == 200
-    assert b"tip_x" not in text and b"tip_y" not in text
-    assert json.loads(text)["frames"][0]["label"] is None
-    status, body = post(server.base + "/api/label/frames/1", _labelled())
-    assert status == 200
-    assert body["frame"]["label"]["check"]["darts"][0]["model"] == [10.0, 20.0]
-    status, text = _do(urllib.request.Request(server.base + "/api/label/rounds/1"))[::2]
-    assert b"tip_x" not in text and b"tip_y" not in text
-    frame = json.loads(text)["frames"][0]
-    assert frame["label"]["check"]["darts"][0]["model"] == [10, 20]
-    assert frame["label"]["tips"] == [[2, 2]]
-
-
-def test_label_save_roundtrip_and_file(server):
-    url = server.base + "/api/label/frames/1"
-    status, body = post(url, _labelled())
-    assert status == 200 and body["frame"]["label"]["state"] == "labelled"
-    lines = (server.db.parent / "play_labels.jsonl").read_text().splitlines()
-    assert len(lines) == 1 and json.loads(lines[0])["source"] == "click"
-    _, rounds = get(_rounds_url(server, "filter=all&session=all"))
-    assert rounds["rounds"][0]["done"] == 1
-    status, body = post(url, {"state": "cleared"})
-    assert status == 200 and body["frame"]["label"] is None
-    _, rounds = get(_rounds_url(server, "filter=all&session=all"))
-    assert rounds["rounds"][0]["done"] == 0
-    status, body = post(url, {"state": "excluded"})
-    assert status == 200 and body["frame"]["label"]["state"] == "excluded"
-
-
-@pytest.mark.parametrize("body", [
-    {"state": "nope"},
-    {"state": "labelled", "tips": [[9, 9]], "width": 8, "height": 8},
-    {"state": "labelled", "tips": [], "width": 8},
-])
-def test_label_save_bad_body_is_400(server, body):
-    status, resp = post(server.base + "/api/label/frames/1", body)
-    assert status == 400 and "error" in resp
+def test_the_old_label_routes_are_gone(server):
+    assert get(server.base + "/api/label/rounds/1")[0] == 404
+    assert post(server.base + "/api/label/frames/1", {"state": "excluded"})[0] == 404
     assert not (server.db.parent / "play_labels.jsonl").exists()
-
-
-def test_label_save_unknown_or_frameless_dart_is_404(server):
-    for dart_id in (99, 2):
-        status, _ = post(f"{server.base}/api/label/frames/{dart_id}", _labelled())
-        assert status == 404
-
-
-def test_label_save_needs_json(server):
-    status, _ = post(server.base + "/api/label/frames/1", b'{"state": "excluded"}', ctype="text/plain")
-    assert status == 415
 
 
 def test_label_routes_check_the_host(server):
     status, data = _raw(server, "GET", "/api/label/rounds?filter=all&session=all", {"Host": "evil.example"})
     assert status == 403
-    body = json.dumps({"state": "excluded"}).encode()
-    status, data = _raw(server, "POST", "/api/label/frames/1", {
+    body = json.dumps(_save_body(1)).encode()
+    status, data = _raw(server, "POST", "/api/pictures/1/labels", {
         "Host": "evil.example", "Content-Type": "application/json",
         "Content-Length": str(len(body))}, body)
     assert status == 403
-    assert not (server.db.parent / "play_labels.jsonl").exists()
+    assert not (server.db.parent / "dart_labels.jsonl").exists()
 
 
 def _record_snapshot(db):
@@ -637,8 +579,8 @@ def _record_snapshot(db):
 
 def test_label_does_not_touch_the_record(server):
     before = _record_snapshot(server.db)
-    for body in (_labelled(), {"state": "excluded"}, {"state": "cleared"}):
-        assert post(server.base + "/api/label/frames/1", body)[0] == 200
+    for body in (_save_body(1), _save_body(1, picture="excluded"), _save_body(1, picture="cleared")):
+        assert post(server.base + "/api/pictures/1/labels", body)[0] == 200
     assert _record_snapshot(server.db) == before
 
 
@@ -665,6 +607,36 @@ def test_label_page_is_the_real_page(server):
 def test_history_page_links_to_label(server):
     status, _headers, body = _do(urllib.request.Request(server.base + "/"))
     assert status == 200 and b"/label" in body and b"l label" in body
+
+
+def test_history_page_carries_the_label_kit_once(server):
+    _status, _headers, body = _do(urllib.request.Request(server.base + "/"))
+    page = body.decode("utf-8")
+    assert page.count(KIT_SCRIPT) == 1 and page.count(KIT_CSS) == 1
+    assert "http://" not in page.replace("http://www.w3.org/2000/svg", "")
+    assert "https://" not in page and "setInterval(poll, 1000)" in page
+
+
+def test_history_page_label_parts():
+    from dartscorer.webpage import PAGE
+
+    assert 'class="lchip' not in PAGE and 'el("button", "lchip ' in PAGE      # a real button
+    assert 'if (!r.label || r.label.round === "none") return null' in PAGE      # no chip without pictures
+    assert "statusWord(r.label.round)" in PAGE                                  # words, not colour alone
+    assert "LabelKit.mount(box, { roundId, editable: true, onClose: closeLayer })" in PAGE
+    assert 'q.has("label")' in PAGE
+    # the page behind the layer neither draws nor takes keys while it is open
+    assert "if (state.layer) { state.layer.stale = true; return; }" in PAGE
+    assert 'document.addEventListener("keydown", ev => {\n  if (state.layer) return;' in PAGE
+    # the layer lives outside #root, so a redraw cannot destroy it
+    assert "document.body.appendChild(host)" in PAGE and "root.replaceChildren" in PAGE
+    assert "hasUnsaved()" in PAGE
+
+
+def test_label_page_carries_the_label_kit_once(server):
+    _status, _headers, body = _do(urllib.request.Request(server.base + "/label"))
+    page = body.decode("utf-8")
+    assert page.count(KIT_SCRIPT) == 1 and page.count(KIT_CSS) == 1
 
 
 # -- dart labels ------------------------------------------------------------

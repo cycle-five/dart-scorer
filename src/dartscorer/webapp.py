@@ -32,8 +32,6 @@ _DART_ACTION = re.compile(r"/api/darts/(\d+)/(confirm|correct|delete|restore)")
 _ROUND_DARTS = re.compile(r"/api/rounds/(\d+)/darts")
 _ROUND_LABELS = re.compile(r"/api/rounds/(\d+)/labels")
 _PICTURE_LABELS = re.compile(r"/api/pictures/(\d+)/labels")
-_LABEL_ROUND = re.compile(r"/api/label/rounds/(\d+)")
-_LABEL_FRAME = re.compile(r"/api/label/frames/(\d+)")
 _DIGITS = re.compile(r"\d+")
 MAX_BODY = 65536
 # A 1x1 transparent GIF: the overlay pages fetch it to learn whether the scorer is up.
@@ -171,10 +169,6 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/labelkit":
             self._send(200, KIT_PAGE.encode("utf-8"), "text/html; charset=utf-8")
-            return
-        m = _LABEL_ROUND.fullmatch(path)
-        if m:
-            self._label_round(int(m[1]))
             return
         m = _ROUND_LABELS.fullmatch(path)
         if m:
@@ -326,20 +320,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             sid = None if session == "all" else int(session)
             rounds = rec.label_rounds(sid)
-            rows = rec.label_rows(sid)
         result = dartlabels.queue(rounds, self.server.label_store, values["filter"])
-        # Legacy keys for the old Label page (frames, done, counts.frames/excluded),
-        # computed as before; Task 5 drops them with the old page.
-        legacy = playlabels.queue(
-            rows, self.server.label_store.old_labels(),
-            values["filter"] if values["filter"] in playlabels.FILTERS else "all")
-        by_id = {r["id"]: r for r in legacy["rounds"]}
-        for r in result["rounds"]:
-            old = by_id.get(r["id"])
-            r["frames"] = old["frames"] if old else r["pictures"]
-            r["done"] = old["done"] if old else 0
-        result["counts"]["frames"] = legacy["counts"]["frames"]
-        result["counts"]["excluded"] = legacy["counts"]["excluded"]
         self._json(200, result)
 
     def _round_labels(self, round_id: int) -> None:
@@ -400,28 +381,6 @@ class _Handler(BaseHTTPRequestHandler):
                 for d in r.get("darts", []):
                     d.pop("label", None)
 
-    def _label_round(self, round_id: int) -> None:
-        with self._record() as rec:
-            round_ = rec.label_round(round_id)
-        if round_ is None:
-            self._error(404, "unknown round")
-            return
-        labels = playlabels.read_labels(self.server.labels_path)
-        self._json(200, playlabels.round_view(
-            round_, labels, self.server.mapping, self.server.calibrated_at))
-
-    def _label_save(self, dart_id: int) -> None:
-        body = self._read_object(allow_empty=False)
-        with self._record() as rec:
-            dart = rec.get_dart(dart_id)
-            round_ = None if dart is None else rec.label_round(dart["round_id"])
-        if round_ is None:
-            self._error(404, "unknown dart")
-            return
-        frame = playlabels.save(self.server.labels_path, round_, dart_id, body,
-                                self.server.mapping, self.server.calibrated_at)
-        self._json(200, {"frame": frame})
-
     def _frame(self, dart_id: int) -> None:
         with self._record() as rec:
             dart = rec.get_dart(dart_id)
@@ -458,10 +417,6 @@ class _Handler(BaseHTTPRequestHandler):
                 else:
                     dart = getattr(rec, action)(dart_id)
             self._json(200, {"dart": dart})
-            return
-        m = _LABEL_FRAME.fullmatch(path)
-        if m:
-            self._label_save(int(m[1]))
             return
         m = _PICTURE_LABELS.fullmatch(path)
         if m:

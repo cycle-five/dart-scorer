@@ -269,6 +269,8 @@ const LK_NAV = [
 //   onNextRound(), onPrevRound(), onReady()}) -> {destroy(), hasUnsaved(), close(), placeAt(x, y, seen), lensAt(x, y)}
 // The container needs a size of its own (the kit fills it) and is emptied. A callback that is
 // absent hides its button and key. `close()` asks about unsaved points, then calls onClose.
+// `leave(go)` runs `go` now, or after the same question when points are unsaved (a host that
+// changes the round itself uses it).
 // Only one kit can be live in a page: mount destroys the previous one first (two would both take the keys).
 // `placeAt` is a click without a pointer and `lensAt` a pointer without a mouse, both for the bare test page.
 let lkLive = null;               // the one live kit: mounting another destroys it
@@ -955,6 +957,7 @@ const LabelKit = {mount: function (container, opts) {
     },
     hasUnsaved: function () { return unsaved(); },
     close: function () { run("close"); },
+    leave: function (go) { if (!S.destroyed) leave(go); },
     placeAt: function (x, y, seen) { if (usable()) place([x, y], seen === false); },
     lensAt: function (x, y) { S.pointer = [x, y]; drawLens(); },
   };
