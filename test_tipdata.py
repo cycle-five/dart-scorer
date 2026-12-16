@@ -505,6 +505,15 @@ def test_pick_forced_takes_strongest_box_that_is_not_a_scored_dart():
     assert pick_forced([], scored, 12) is None
 
 
+def test_pick_forced_exclusion_radius_is_wider_than_a_match():
+    from dartscorer.yolo_detector import pick_forced
+    scored = [{"tip": (100, 100)}]
+    near = [{"tip": (120, 100), "yolo_confidence": 0.1}]    # 20 px away
+    far = [{"tip": (140, 100), "yolo_confidence": 0.1}]     # 40 px away
+    assert pick_forced(near, scored, 30) is None
+    assert pick_forced(far, scored, 30) == far[0]
+
+
 def test_force_confirms_at_once_and_is_not_reported_again():
     t = _tracker()
     d = t.force({"tip": (50, 60), "tip_f": (50.0, 60.0)})

@@ -189,12 +189,13 @@ def _estimate_tip(bbox, board_center):
     return best_pt
 
 
-def pick_forced(detections, confirmed, match_radius):
-    """The strongest detection that is not a dart already confirmed, or None."""
+def pick_forced(detections, confirmed, exclusion_radius):
+    """The strongest detection further than exclusion_radius from every
+    confirmed dart's tip, or None."""
     tips = [d["tip"] for d in confirmed if d.get("tip") is not None]
     best = None
     for det in detections:
-        if any(math.hypot(det["tip"][0] - t[0], det["tip"][1] - t[1]) <= match_radius
+        if any(math.hypot(det["tip"][0] - t[0], det["tip"][1] - t[1]) <= exclusion_radius
                for t in tips):
             continue
         if best is None or det["yolo_confidence"] > best["yolo_confidence"]:
@@ -412,11 +413,17 @@ class YOLODartDetector:
             return None
         try:
             dets = self._tip_detections(frame, config.FORCE_DART_CONF)
-            det = pick_forced(dets, self.tracker.confirmed.values(), self.tracker.match_radius)
+            # One tip box wide: a ghost box on a scored dart's barrel must not
+            # be scored again, and a typed prompt is the cheap outcome.
+            radius = max(self.tracker.match_radius, config.TIP_BOX_FRAC * frame.shape[1])
+            det = pick_forced(dets, self.tracker.confirmed.values(), radius)
             if det is None:
                 return None
             return self.tracker.force(det)
-        except Exception:
+        except Exception as e:
+            if not getattr(self, "_force_failure_told", False):
+                self._force_failure_told = True
+                print(f"force dart: the second look failed ({e})")
             return None
 
     def process_frame(self, frame):

@@ -127,13 +127,23 @@ def apply_correction(det, text):
     return True
 
 
-def ends_on_empty(dart_count, has_seen_dart):
+def ends_on_empty(dart_count, has_seen_dart, pulled=False):
     """May a run of empty frames end the round?
 
-    Only when the round holds a dart the model found by itself: a round made
-    only of forced darts is ended with `p`.
+    Only when the round holds a dart the model found by itself, or the owner
+    pressed `p` (darts being pulled): a round made only of forced or typed
+    darts has nothing the model can see go away.
     """
-    return dart_count > 0 and has_seen_dart
+    return dart_count > 0 and (has_seen_dart or pulled)
+
+
+def space_allowed(now, last_space):
+    """False for a SPACE press that follows another within the cooldown.
+
+    The caller records every press, accepted or not, so a held key (which
+    auto-repeats) fires once and never again until it has been let go.
+    """
+    return last_space is None or now - last_space >= config.FORCE_DART_COOLDOWN_S
 
 
 def typed_det(text):
@@ -287,11 +297,13 @@ def main():
     review = None     # {"det": dart awaiting y/n, "index": its place in game.history, "status": str}
     typing = None     # text being typed (a correction, or a missed dart), or None
     pending_frame = None  # picture taken at SPACE while a missed dart is typed; None = a correction
+    pulled = False        # `p` pressed: end the round as soon as the board looks empty
+    last_space = None     # time of the last SPACE press, accepted or not
     REMOVAL_THRESHOLD = config.EMPTY_FRAME_REMOVAL_THRESHOLD
 
     def end_round(message):
         """The darts are off the board: close the round. Never touches the game."""
-        nonlocal review, typing, pending_frame, state, last_score_label, empty_frames
+        nonlocal review, typing, pending_frame, state, last_score_label, empty_frames, pulled
         print(message)
         detector.reset()
         if fx is not None:
@@ -301,6 +313,7 @@ def main():
         recorder.round_over()
         review = typing = None
         pending_frame = None
+        pulled = False
         state = State.WAITING
         last_score_label = None
         empty_frames = 0
@@ -312,6 +325,8 @@ def main():
         dart_typed and has no model numbers to show.
         """
         nonlocal review, typing, last_score_label, fx_dirty
+        if typing is not None and pending_frame is not None:
+            print("    the model found a dart while you were typing; the typed dart is dropped")
         ordinal = det["ordinal"]
         score = det["score"]
         label = det["label"]
@@ -372,7 +387,7 @@ def main():
     print("  d = toggle debug")
     print("  w = dismiss a picture warning")
     print("  SPACE = record a dart the scorer missed")
-    print("  p = darts pulled (ends the round by hand)")
+    print("  p = darts pulled (the round ends when the board looks empty)")
     print("  y = last dart was scored right   n = wrong (then type e.g. t20, d16, sb, m + ENTER)")
     print()
 
@@ -437,7 +452,7 @@ def main():
                 if detector.round_dart_count >= 3:
                     state = State.WAITING_FOR_REMOVAL
                     empty_frames = 0
-                elif (ends_on_empty(detector.round_dart_count, detector.tracker.has_seen_dart)
+                elif (ends_on_empty(detector.round_dart_count, detector.tracker.has_seen_dart, pulled)
                       and len(detections) == 0):
                     empty_frames += 1
                     if empty_frames >= REMOVAL_THRESHOLD:
@@ -447,7 +462,7 @@ def main():
 
             elif state == State.WAITING_FOR_REMOVAL:
                 if (len(detections) == 0
-                        and ends_on_empty(detector.round_dart_count, detector.tracker.has_seen_dart)):
+                        and ends_on_empty(detector.round_dart_count, detector.tracker.has_seen_dart, pulled)):
                     empty_frames += 1
                     if empty_frames >= REMOVAL_THRESHOLD:
                         end_round("  (Darts removed — ready for next round)\n")
@@ -502,7 +517,8 @@ def main():
 
             # State + dart count
             state_text = f"{state.name} | Darts: {detector.round_dart_count}/3"
-            if detector.round_dart_count > 0 and not detector.tracker.has_seen_dart:
+            if (detector.round_dart_count > 0 and not detector.tracker.has_seen_dart
+                    and not pulled):
                 state_text += " | p = darts pulled"
             h_disp = display.shape[0]
             cv2.putText(display, state_text, (10, h_disp - 10),
@@ -525,6 +541,8 @@ def main():
             key = cv2.waitKey(1) & 0xFF
             if typing is not None:
                 # Typing a correction: every key is text until ENTER or ESC.
+                if key == 32:
+                    last_space = time.monotonic()   # a held SPACE stays ignored after the prompt closes
                 if key == 13 and pending_frame is not None:
                     # A dart the scorer missed, typed by the owner.
                     det = typed_det(typing)
@@ -563,9 +581,14 @@ def main():
                     typing += chr(key)
                 continue
             if key == 32:
+                now = time.monotonic()
+                allowed = space_allowed(now, last_space)
+                last_space = now        # every press, so a held key never fires again
                 why = force_refusal(state == State.WAITING, detector.round_dart_count,
                                     typing is not None)
-                if why is not None:
+                if not allowed:
+                    pass
+                elif why is not None:
                     print(f"    SPACE: {why}")
                 else:
                     try:
@@ -590,7 +613,10 @@ def main():
                 typing = ""
             elif key == ord('p'):
                 if detector.round_dart_count > 0:
-                    end_round("  (Darts pulled by hand — ready for next round)\n")
+                    pulled = True
+                    state = State.WAITING_FOR_REMOVAL
+                    empty_frames = 0
+                    print("    darts pulled: the round ends when the board is empty")
             elif key == ord('w') and check is not None:
                 check.dismiss()
             elif key == ord('q'):
@@ -611,6 +637,7 @@ def main():
                 last_score_label = None
                 review = typing = None
                 pending_frame = None
+                pulled = False
                 print("Round reset.\n")
             elif key == ord('d'):
                 args.debug = not args.debug

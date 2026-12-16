@@ -187,6 +187,8 @@ Check the stored `MISS` spelling and where frame paths are relative to against t
 
 ### Task 3: Scorer key, round-end rule, docs, version
 
+> Note: the round of forced or typed darts is ended by hand with `p` (it waits for an empty board), not `r`; see the design doc.
+
 **Files:**
 - Modify: `src/dartscorer/scorer.py`
 - Create: `test_scorer.py`

@@ -134,12 +134,20 @@ class SessionRecorder:
         def go():
             if self._record is None or self.session_id is None:
                 return None
-            parse_segment(text)     # refuse before a round or a picture exists
+            try:
+                parse_segment(text)     # refuse before a round or a picture exists
+            except Exception:
+                self.last_dart_id = None
+                raise
             if self._round_id is None:
                 self._round_id = self._record.start_round(self.session_id)
                 self._round_number += 1
-            dart = self._record.add_missed_dart(
-                self._round_id, text, frame_path=self._save_frame(frame))
+            try:
+                dart = self._record.add_missed_dart(
+                    self._round_id, text, frame_path=self._save_frame(frame))
+            except Exception:
+                self.last_dart_id = None   # y/n must not edit the previous dart
+                raise
             self.last_dart_id = dart["id"]
             return self.last_dart_id
         return self._guard(go)

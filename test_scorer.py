@@ -11,6 +11,20 @@ def test_ends_on_empty_only_when_the_model_found_a_dart():
     assert not scorer.ends_on_empty(0, False)
     assert not scorer.ends_on_empty(2, False)     # forced darts only
     assert scorer.ends_on_empty(1, True)
+    assert not scorer.ends_on_empty(0, False, True)       # pulled, but nothing to end
+    assert scorer.ends_on_empty(2, False, True)           # forced only, owner pulled them
+    assert not scorer.ends_on_empty(2, False, False)
+
+
+def test_space_cooldown_and_held_key():
+    assert scorer.space_allowed(0.0, None)
+    assert not scorer.space_allowed(0.1, 0.0)
+    last, t = 0.0, 0.0
+    for _ in range(100):                  # auto-repeat every 0.1 s refreshes the time
+        t += 0.1
+        assert not scorer.space_allowed(t, last)
+        last = t
+    assert scorer.space_allowed(last + 1.6, last)
 
 
 def test_typed_det_has_no_tip_and_the_typed_segment():

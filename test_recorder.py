@@ -314,13 +314,14 @@ def test_dart_typed_starts_the_round_when_it_is_the_first_dart(tmp_path):
     assert [d["segment"] for d in rec.current_round_darts()] == ["MISS"]
 
 
-def test_dart_typed_refusal_prints_one_line_and_changes_nothing(tmp_path):
+def test_dart_typed_refusal_prints_one_line_and_leaves_no_dart_to_confirm(tmp_path):
     rec, out = make(tmp_path)
     rec.start("w.pt", "tip")
-    first = rec.dart_scored(det("S9"), FRAME)
+    rec.dart_scored(det("S9"), FRAME)
     assert rec.dart_typed("zz", FRAME) is None
     assert len(out) == 1 and out[0].startswith("record: ")
-    assert rec.last_dart_id == first
+    assert rec.last_dart_id is None
+    assert rec.confirm_last() is False      # y must not touch the previous dart
     assert len(rec.current_round_darts()) == 1
     assert rec.dart_typed("d16", FRAME) is not None     # still working
 

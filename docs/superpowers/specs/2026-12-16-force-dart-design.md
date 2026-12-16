@@ -64,8 +64,8 @@ why not and does nothing.
   `recorder.dart_scored`, review prompt. The console line and the on-screen
   label say `forced`.
 - In the record it is an ordinary `unreviewed` dart. Its mark is its
-  `yolo_confidence`, which is below `YOLO_DEFAULT_CONF`; no normal dart can
-  have that. (Builder's call: no new column.)
+  `yolo_confidence`, which is usually below `YOLO_DEFAULT_CONF`; there is no
+  certain mark (an unsettled candidate above it can be forced). (Builder's call: no new column.)
 
 **The model offers nothing.**
 
@@ -81,7 +81,7 @@ why not and does nothing.
 a while. A forced dart is one the model does not see, so a round whose only
 darts are forced would end at once. Rule: the no-darts test ends a round only
 when the round holds at least one dart the model found by itself. A round
-made only of forced darts ends with `p` (darts pulled), and the status line says so. It is not `r`, which also resets a 301/501 game.
+made only of forced darts ends with `p` (darts pulled): the round closes once the board has looked empty for the usual run of frames, so darts the model can still see are not scored again. It is not `r`, which also resets a 301/501 game.
 (Builder's call.)
 
 ## Left to the builder
