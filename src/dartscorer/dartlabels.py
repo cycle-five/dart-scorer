@@ -10,11 +10,20 @@ from __future__ import annotations
 
 import json
 import math
+import threading
+import time
 from collections import Counter
 from pathlib import Path
 
 from . import config
 from . import playlabels
+from .record import NotFound, RecordError
+
+MAX_SIZE = 10000
+
+
+class LabelError(RecordError):
+    """A bad save body; the server answers 400."""
 
 DART_STATES = ("labelled", "gone", "cleared")
 PICTURE_STATES = ("checked", "excluded", "cleared")
@@ -86,9 +95,18 @@ def _picture_line_ok(line: dict) -> bool:
     return True if state == "cleared" else _common_ok(line, with_size=True)
 
 
+def _empty() -> dict:
+    return {"darts": {}, "pictures": {}, "cleared": {"darts": set(), "pictures": set()}}
+
+
 def read(path) -> dict:
-    """{"darts": {(dart_id, picture): line}, "pictures": {picture: line}}; newest wins."""
-    out = {"darts": {}, "pictures": {}}
+    """The newest line per key.
+
+    {"darts": {(dart_id, picture): line}, "pictures": {picture: line},
+     "cleared": {"darts": {keys}, "pictures": {picture ids}}}; `cleared` holds the
+    keys whose newest line is `cleared`, so that they can hide an adapted old label.
+    """
+    out = _empty()
     try:
         text = Path(path).read_text(encoding="utf-8")
     except (FileNotFoundError, OSError):
@@ -107,14 +125,32 @@ def read(path) -> dict:
             darts[(line["dart_id"], line["picture"])] = line
         elif kind == "picture" and _picture_line_ok(line):
             pictures[line["picture"]] = line
-    out["darts"] = {k: v for k, v in darts.items() if v["state"] != "cleared"}
-    out["pictures"] = {k: v for k, v in pictures.items() if v["state"] != "cleared"}
+    for src, dst, gone in ((darts, out["darts"], out["cleared"]["darts"]),
+                           (pictures, out["pictures"], out["cleared"]["pictures"])):
+        for k, v in src.items():
+            if v["state"] == "cleared":
+                gone.add(k)
+            else:
+                dst[k] = v
     return out
 
 
+def _cleared(labels: dict) -> dict:
+    c = labels.get("cleared") or {}
+    return {"darts": set(c.get("darts", ())), "pictures": set(c.get("pictures", ()))}
+
+
 def merge(new: dict, adapted: dict) -> dict:
-    return {"darts": {**adapted["darts"], **new["darts"]},
-            "pictures": {**adapted["pictures"], **new["pictures"]}}
+    """Lines of the new file win over adapted old ones; a cleared key hides its adapted line."""
+    gone = _cleared(new)
+    return {
+        "darts": {**{k: v for k, v in adapted["darts"].items() if k not in gone["darts"]},
+                  **new["darts"]},
+        "pictures": {**{k: v for k, v in adapted["pictures"].items()
+                        if k not in gone["pictures"]},
+                     **new["pictures"]},
+        "cleared": gone,
+    }
 
 
 # -- the round's pictures --------------------------------------------------
@@ -126,13 +162,19 @@ def pictures(round_: dict) -> list[dict]:
             for d in round_["darts"] if d.get("frame_path")]
 
 
+def _pos(d: dict) -> float:
+    """Position for ordering; a live dart without one (should not happen) sorts last."""
+    p = d.get("position")
+    return math.inf if p is None else p
+
+
 def _contains(picture_dart: dict, d: dict) -> bool:
     """The containment rule, before any `gone`."""
     if d["status"] == "deleted":
         return False
     if picture_dart["status"] == "deleted":
         return d["id"] < picture_dart["id"]
-    return d["position"] <= picture_dart["position"]
+    return _pos(d) <= _pos(picture_dart)
 
 
 def _picture_darts(round_: dict) -> list[dict]:
@@ -148,6 +190,8 @@ def for_round(round_: dict, labels: dict) -> dict:
                   if k[0] in dart_ids and frames.get(k[1]) == v.get("frame")},
         "pictures": {k: v for k, v in labels["pictures"].items()
                      if frames.get(k) == v.get("frame")},
+        "cleared": {"darts": {k for k in _cleared(labels)["darts"] if k[0] in dart_ids},
+                    "pictures": {k for k in _cleared(labels)["pictures"] if k in frames}},
     }
 
 
@@ -165,7 +209,7 @@ def _entry(d: dict, line: dict | None) -> dict:
 def _resolve_clean(round_: dict, mine: dict) -> dict[int, list[dict]]:
     pdarts = _picture_darts(round_)
     live = sorted((d for d in round_["darts"] if d["status"] != "deleted"),
-                  key=lambda d: (d["position"], d["id"]))
+                  key=lambda d: (_pos(d), d["id"]))
     out: dict[int, list[dict]] = {}
     for i, p in enumerate(pdarts):
         row = []
@@ -174,6 +218,8 @@ def _resolve_clean(round_: dict, mine: dict) -> dict[int, list[dict]]:
                 continue
             line = None
             for q in reversed(pdarts[: i + 1]):
+                if not _contains(q, d):
+                    continue
                 line = mine["darts"].get((d["id"], q["id"]))
                 if line is not None:
                     break
@@ -206,7 +252,7 @@ def status(round_: dict, labels: dict) -> dict:
     darts: dict[int, str] = {}
     of = done = unlabelled = 0
     for d in sorted((x for x in round_["darts"] if x["status"] != "deleted"),
-                    key=lambda x: (x["position"], x["id"])):
+                    key=lambda x: (_pos(x), x["id"])):
         home = home_picture(round_, mine, d["id"])
         if home is None:
             darts[d["id"]] = "no_picture"
@@ -242,7 +288,7 @@ def status(round_: dict, labels: dict) -> dict:
 # -- old labels ----------------------------------------------------------------
 
 def adapt_old(round_: dict, old_labels: dict) -> dict:
-    out = {"darts": {}, "pictures": {}}
+    out = _empty()
     for p in _picture_darts(round_):
         old = old_labels.get(p["id"])
         if old is None or old.get("frame") != p["frame_path"]:
@@ -295,7 +341,9 @@ def usable_pictures(round_: dict, labels: dict) -> tuple[list[dict], Counter]:
         if any(e["state"] is None for e in row):
             skipped["dart not labelled"] += 1
             continue
-        looked = (pid, pid) in mine["darts"] or (pline is not None and pline["state"] == "checked")
+        own = mine["darts"].get((pid, pid))
+        looked = (own is not None and own["state"] == "labelled"
+                  or (pline is not None and pline["state"] == "checked"))
         if not looked:
             skipped["not looked at"] += 1
             continue
@@ -315,3 +363,230 @@ def usable_pictures(round_: dict, labels: dict) -> tuple[list[dict], Counter]:
         out.append({"picture": pid, "frame": pic["frame"], "taken_at": pic["taken_at"],
                     "width": w, "height": h, "round_id": round_["id"], "tips": tips})
     return out, skipped
+
+
+# -- saving ------------------------------------------------------------------------
+
+def _whole(v) -> int | None:
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float) and math.isfinite(v) and v.is_integer():
+        return int(v)
+    return None
+
+
+def _parse_point(raw, width: int, height: int, what: str) -> dict:
+    if (not isinstance(raw, (list, tuple)) or len(raw) != 3 or not _is_num(raw[0])
+            or not _is_num(raw[1]) or not isinstance(raw[2], bool)):
+        raise LabelError(f"{what} must be [x, y, seen]")
+    x, y = float(raw[0]), float(raw[1])
+    if not (0 <= x < width and 0 <= y < height):
+        raise LabelError(f"{what} is outside the picture")
+    return {"x": round(x, 2), "y": round(y, 2), "seen": raw[2]}
+
+
+def parse_save(round_: dict, picture_id: int, body, labels: dict) -> list[dict]:
+    """Validate one save for one picture; the lines to append, without `timestamp`.
+
+    Dart lines first, then at most one picture line. Raises NotFound when the
+    picture is not a dart of the round with a frame, LabelError for a bad body.
+    `labels` is accepted so that the caller passes what it resolved against; a
+    dart is allowed here when the containment rule puts it in the picture, whatever
+    its `gone` lines say, so no label is needed to clear or re-click it.
+    """
+    pdart = next((d for d in _picture_darts(round_) if d["id"] == picture_id), None)
+    if pdart is None:
+        raise NotFound(f"No picture for dart {picture_id}")
+    if not isinstance(body, dict):
+        raise LabelError("the body must be an object")
+    width, height = _whole(body.get("width")), _whole(body.get("height"))
+    if width is None or not 1 <= width <= MAX_SIZE:
+        raise LabelError(f"width must be a whole number from 1 to {MAX_SIZE}")
+    if height is None or not 1 <= height <= MAX_SIZE:
+        raise LabelError(f"height must be a whole number from 1 to {MAX_SIZE}")
+    entries = body.get("darts")
+    if not isinstance(entries, list):
+        raise LabelError("darts must be a list")
+    if len(entries) > config.LABEL_MAX_DARTS:
+        raise LabelError(f"at most {config.LABEL_MAX_DARTS} darts in one save")
+    base = {"picture": picture_id, "round_id": round_["id"],
+            "session_id": round_.get("session_id"), "frame": pdart["frame_path"],
+            "taken_at": pdart["created_at"]}
+    by_id = {d["id"]: d for d in round_["darts"]}
+    seen: set[int] = set()
+    lines = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise LabelError("each dart must be an object")
+        did = entry.get("dart_id")
+        d = by_id.get(did) if _is_int(did) else None
+        if d is None or not _contains(pdart, d):
+            raise LabelError(f"dart {did!r} is not in this picture")
+        if did in seen:
+            raise LabelError(f"dart {did} is repeated")
+        seen.add(did)
+        state = entry.get("state")
+        if state not in DART_STATES:
+            raise LabelError(f"state must be one of {', '.join(DART_STATES)}")
+        line = {"kind": "dart", "dart_id": did, **base}
+        if state == "labelled":
+            if entry.get("tip") is None:
+                raise LabelError(f"dart {did}: a labelled dart needs a tip")
+            tail = entry.get("tail")
+            line.update(width=width, height=height, state="labelled",
+                        tip=_parse_point(entry["tip"], width, height, "tip"))
+            if tail is None:
+                line["tail"] = None
+            elif tail == "none":
+                line["tail"] = {"none": True}
+            else:
+                line["tail"] = _parse_point(tail, width, height, "tail")
+            line["segment"] = (d["segment"] if d["status"] in ("confirmed", "corrected", "added")
+                               else None)
+            line["source"] = "click"
+        elif state == "gone":
+            line.update(width=width, height=height, state="gone")
+        else:
+            line["state"] = "cleared"
+        lines.append(line)
+    pic = body.get("picture")
+    if pic is not None:
+        if pic not in PICTURE_STATES:
+            raise LabelError(f"picture must be one of {', '.join(PICTURE_STATES)} or null")
+        extra = {} if pic == "cleared" else {"width": width, "height": height}
+        lines.append({"kind": "picture", **base, **extra, "state": pic})
+    return lines
+
+
+def save(path, round_: dict, picture_id: int, body, labels: dict, now=time.time) -> int:
+    """parse_save, stamp, append every line in one write; how many lines were written."""
+    lines = parse_save(round_, picture_id, body, labels)
+    if not lines:
+        return 0
+    stamp = now()
+    for ln in lines:
+        ln["timestamp"] = stamp
+    playlabels.append_labels(path, lines)
+    return len(lines)
+
+
+# -- what the pages see ------------------------------------------------------------------
+
+def _num(v):
+    return int(v) if float(v).is_integer() else v
+
+
+def _check(tip: dict, dart: dict, calibrated: bool, mapping) -> dict | None:
+    if dart.get("tip_x") is None or dart.get("tip_y") is None:
+        return None
+    out = {"error_px": round(math.hypot(tip["x"] - dart["tip_x"], tip["y"] - dart["tip_y"]), 2),
+           "error_mm": None, "click_segment": None, "agrees": None}
+    if calibrated:
+        try:
+            model_pt, _ = playlabels._segment_at((dart["tip_x"], dart["tip_y"]), mapping)
+            click_pt, seg = playlabels._segment_at((tip["x"], tip["y"]), mapping)
+            out["error_mm"] = round(math.hypot(click_pt[0] - model_pt[0],
+                                               click_pt[1] - model_pt[1]), 2)
+            out["click_segment"] = seg
+            out["agrees"] = seg == dart.get("segment")
+        except Exception:
+            out["error_mm"] = out["click_segment"] = out["agrees"] = None
+    return out
+
+
+def _old_picture(round_: dict, pid: int, frame: str, old_labels, adapted: dict) -> bool:
+    if not old_labels:
+        return False
+    old = old_labels.get(pid)
+    if old is None or old.get("state") != "labelled" or old.get("frame") != frame:
+        return False
+    return not any(k[1] == pid for k in adapted["darts"])
+
+
+def round_view(round_: dict, labels: dict, mapping=None, calibrated_at: float | None = None,
+               old_labels: dict | None = None) -> dict:
+    """The round as the kit draws it. `labels` is what `LabelStore.labels_for` gives.
+
+    A dart's model tip is in the view only once the dart has a labelled line.
+    `old_labels` is `playlabels.read_labels` output; it only marks old pictures.
+    """
+    calibrated = playlabels._is_calibrated(round_, mapping, calibrated_at)
+    used = mapping if calibrated else None
+    mine = for_round(round_, labels)
+    resolved = _resolve_clean(round_, mine)
+    st = status(round_, mine)
+    by_id = {d["id"]: d for d in round_["darts"]}
+    labelled_darts = {k[0] for k, v in mine["darts"].items() if v["state"] == "labelled"}
+    adapted = adapt_old(round_, old_labels) if old_labels else _empty()
+    darts = []
+    for d in sorted((x for x in round_["darts"] if x["status"] != "deleted"),
+                    key=lambda x: (_pos(x), x["id"])):
+        darts.append({"dart_id": d["id"], "position": d.get("position"), "name": d["name"],
+                      "segment": d["segment"], "status": st["darts"].get(d["id"]),
+                      "record_status": d["status"], "flag": d.get("flag"),
+                      "home": home_picture(round_, mine, d["id"])})
+    pics = []
+    for p in pictures(round_):
+        pid = p["picture"]
+        pline = mine["pictures"].get(pid)
+        rows = []
+        for e in resolved[pid]:
+            d = by_id[e["dart_id"]]
+            has_model = (e["dart_id"] in labelled_darts and d.get("tip_x") is not None
+                         and d.get("tip_y") is not None)
+            rows.append({
+                **e, "name": d["name"], "own": e["from"] == pid,
+                "model": [_num(d["tip_x"]), _num(d["tip_y"])] if has_model else None,
+                "check": _check(e["tip"], d, calibrated, used)
+                if has_model and e["tip"] is not None else None,
+            })
+        pics.append({"picture": pid, "phantom": p["phantom"], "position": p["position"],
+                     "state": pline["state"] if pline is not None else None,
+                     "old": _old_picture(round_, pid, p["frame"], old_labels, adapted),
+                     "darts": rows})
+    return {"id": round_["id"], "session_id": round_["session_id"], "number": round_["number"],
+            "started_at": round_["started_at"], "calibrated": calibrated,
+            "status": st, "darts": darts, "pictures": pics}
+
+
+# -- the cache -------------------------------------------------------------------------
+
+def _stamp(path) -> tuple | None:
+    try:
+        s = Path(path).stat()
+    except OSError:
+        return None
+    return (s.st_size, s.st_mtime_ns)
+
+
+class LabelStore:
+    """Both label files, parsed once and re-read only when a file's size or time changes."""
+
+    def __init__(self, path, old_path) -> None:
+        self.path = Path(path)
+        self.old_path = Path(old_path)
+        self._lock = threading.Lock()
+        self._new = (None, None)   # (stamp, parsed)
+        self._old = (None, None)
+
+    def _fresh(self) -> tuple[dict, dict]:
+        with self._lock:
+            ns, os_ = _stamp(self.path), _stamp(self.old_path)
+            if self._new[1] is None or self._new[0] != ns:
+                self._new = (ns, read(self.path))
+            if self._old[1] is None or self._old[0] != os_:
+                self._old = (os_, playlabels.read_labels(self.old_path))
+            return self._new[1], self._old[1]
+
+    def old_labels(self) -> dict:
+        """The old per-picture labels (`playlabels.read_labels`); never modified by callers."""
+        return self._fresh()[1]
+
+    def labels_for(self, round_: dict) -> dict:
+        new, old = self._fresh()
+        return for_round(round_, merge(new, adapt_old(round_, old)))
+
+    def status_for(self, round_: dict) -> dict:
+        return status(round_, self.labels_for(round_))

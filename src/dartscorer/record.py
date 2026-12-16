@@ -581,25 +581,40 @@ class Record:
             out.append(d)
         return out
 
-    def label_round(self, round_id: int) -> dict | None:
-        """One round with every dart of every status in capture order, or None."""
-        row = self._db.execute(
-            """SELECT r.id, r.session_id, r.number, r.started_at,
-                      s.started_at AS session_started_at
-                 FROM rounds r JOIN sessions s ON s.id = r.session_id
-                WHERE r.id = ?""",
-            (round_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        out = dict(row)
-        out["darts"] = [
-            self._dart_dict(r)
-            for r in self._db.execute(
-                "SELECT * FROM darts WHERE round_id = ? ORDER BY id", (round_id,)
+    @staticmethod
+    def _label_rounds(db, where: str = "", params: tuple = (), newest_first: bool = False) -> list[dict]:
+        """Rounds with every dart of every status in capture order (shared by every reader)."""
+        order = "DESC" if newest_first else "ASC"
+        join = "FROM rounds r JOIN sessions s ON s.id = r.session_id " + where
+        rounds = [
+            dict(r)
+            for r in db.execute(
+                "SELECT r.id, r.session_id, r.number, r.started_at, "
+                f"s.started_at AS session_started_at {join} ORDER BY r.id {order}",
+                params,
             ).fetchall()
         ]
-        return out
+        by_id = {r["id"]: r for r in rounds}
+        for r in rounds:
+            r["darts"] = []
+        for row in db.execute(
+            "SELECT d.* FROM darts d JOIN rounds r ON r.id = d.round_id "
+            "JOIN sessions s ON s.id = r.session_id " + where + " ORDER BY d.round_id, d.id",
+            params,
+        ).fetchall():
+            by_id[row["round_id"]]["darts"].append(Record._dart_dict(row))
+        return rounds
+
+    def label_round(self, round_id: int) -> dict | None:
+        """One round with every dart of every status in capture order, or None."""
+        found = self._label_rounds(self._db, "WHERE r.id = ?", (round_id,))
+        return found[0] if found else None
+
+    def label_rounds(self, session_id: int | None = None) -> list[dict]:
+        """Every round (of one session, or of all) as label_round shapes it, newest first."""
+        if session_id is None:
+            return self._label_rounds(self._db, newest_first=True)
+        return self._label_rounds(self._db, "WHERE r.session_id = ?", (session_id,), True)
 
     def default_session_id(self) -> int | None:
         row = self._db.execute(
@@ -640,3 +655,26 @@ class Record:
         out["round_count"] = out["rounds"]  # same rule as list_sessions
         out["rounds"] = rounds
         return out
+
+
+def read_label_rounds(path) -> list[dict]:
+    """Every round as `Record.label_round` shapes it, oldest first, from a read-only view.
+
+    Creates and writes nothing. A database in WAL mode with no `-wal`/`-shm` beside
+    it (nobody has it open) is read as immutable: a plain read-only connection
+    would create those files.
+    """
+    from urllib.parse import quote
+
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(str(path))
+    base = f"file:{quote(str(path.resolve()))}?mode=ro"
+    if not (Path(str(path) + "-wal").exists() or Path(str(path) + "-shm").exists()):
+        base += "&immutable=1"
+    db = sqlite3.connect(base, uri=True, timeout=5.0)
+    try:
+        db.row_factory = sqlite3.Row
+        return Record._label_rounds(db)
+    finally:
+        db.close()

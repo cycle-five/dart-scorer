@@ -85,10 +85,12 @@ def read_labels(path) -> dict[int, dict]:
     return {k: v for k, v in newest.items() if v["state"] != "cleared"}
 
 
-def append_label(path, entry: dict) -> None:
-    """Add one line, in a single write, creating the directory if needed."""
+def append_labels(path, entries: list[dict]) -> None:
+    """Add lines, all in a single write, creating the directory if needed."""
+    if not entries:
+        return
     path = Path(path)
-    text = json.dumps(entry, separators=(",", ":")) + "\n"
+    text = "".join(json.dumps(e, separators=(",", ":")) + "\n" for e in entries)
     with _append_lock:
         path.parent.mkdir(parents=True, exist_ok=True)
         # A torn last line (a crash mid-write) must not swallow this one.
@@ -103,6 +105,11 @@ def append_label(path, entry: dict) -> None:
             pass
         with open(path, "a", encoding="utf-8") as f:
             f.write(text)
+
+
+def append_label(path, entry: dict) -> None:
+    """Add one line, in a single write, creating the directory if needed."""
+    append_labels(path, [entry])
 
 
 # -- filters and the queue ---------------------------------------------
