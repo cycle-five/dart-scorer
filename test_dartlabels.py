@@ -654,3 +654,28 @@ def test_check_never_raises_even_for_a_bad_tip():
     labels["darts"][(1, 1)]["tip"] = {"x": "a", "y": None, "seen": True}
     v = dl.round_view(r, labels)
     assert v["pictures"][0]["darts"][0]["check"]["error_px"] is None
+
+
+def test_queue_counts_and_filters(tmp_path):
+    r1 = _round([_dart(1, 1), _dart(2, 2)])
+    r2 = {**_round([_dart(11, 1, frame=False)]), "id": 2}
+    r3 = {**_round([_dart(21, 1, status="corrected", round_id=3)]), "id": 3, "number": 3}
+    r4 = {**_round([_dart(31, 1)]), "id": 4, "number": 4}
+    p = _file(tmp_path, _line(1, 1, tail="none"), _line(2, 2, tail="none"),
+              {**_line(31, 31, tail="none"), "round_id": 4})
+    store = dl.LabelStore(p, tmp_path / "play_labels.jsonl")
+    rounds = [r1, r2, r3, r4]
+    got = dl.queue(rounds, store, "all")
+    assert [r["id"] for r in got["rounds"]] == [1, 3, 4]  # r2 has no picture
+    assert got["rounds"][0] == {"id": 1, "session_id": 7, "number": 1, "pictures": 2,
+                                "labelled": 2, "of": 2, "status": "labelled"}
+    assert got["counts"] == {"rounds": 3, "darts": 4, "labelled": 3}
+    assert [r["id"] for r in dl.queue(rounds, store, "unlabelled")["rounds"]] == [3]
+    assert [r["id"] for r in dl.queue(rounds, store, "wrong")["rounds"]] == [3]
+    assert dl.queue(rounds, store, "wrong")["counts"] == {"rounds": 1, "darts": 1, "labelled": 0}
+    try:
+        dl.queue(rounds, store, "nope")
+    except dl.LabelError:
+        pass
+    else:
+        raise AssertionError("expected LabelError")

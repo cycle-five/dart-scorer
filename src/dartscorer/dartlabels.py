@@ -20,6 +20,7 @@ from . import playlabels
 from .record import NotFound, RecordError
 
 MAX_SIZE = 10000
+FILTERS = playlabels.FILTERS + ("unlabelled",)
 
 
 class LabelError(RecordError):
@@ -601,3 +602,35 @@ class LabelStore:
 
     def status_for(self, round_: dict) -> dict:
         return status(round_, self.labels_for(round_))
+
+
+# -- the queue ---------------------------------------------------------------------------
+
+def queue(rounds: list[dict], store: LabelStore, filter_name: str) -> dict:
+    """The rounds with a picture and a dart matching the filter, in the order given.
+
+    `unlabelled` lists every round with a picture whose status is not `labelled`.
+    `counts.darts` and `counts.labelled` sum `of` and `labelled` over the listed rounds.
+    """
+    if filter_name not in FILTERS:
+        raise LabelError(f"Unknown filter '{filter_name}'")
+    out = []
+    counts = {"rounds": 0, "darts": 0, "labelled": 0}
+    for r in rounds:
+        n_pictures = len(pictures(r))
+        if n_pictures == 0:
+            continue
+        st = store.status_for(r)
+        if filter_name == "unlabelled":
+            hit = st["round"] != "labelled"
+        else:
+            hit = any(playlabels.matches(filter_name, d) for d in r["darts"])
+        if not hit:
+            continue
+        out.append({"id": r["id"], "session_id": r["session_id"], "number": r["number"],
+                    "pictures": n_pictures, "labelled": st["labelled"], "of": st["of"],
+                    "status": st["round"]})
+        counts["rounds"] += 1
+        counts["darts"] += st["of"]
+        counts["labelled"] += st["labelled"]
+    return {"filter": filter_name, "rounds": out, "counts": counts}
