@@ -325,7 +325,7 @@ def main():
         dart_typed and has no model numbers to show.
         """
         nonlocal review, typing, last_score_label, fx_dirty
-        if typing is not None and pending_frame is not None:
+        if typed_text is None and typing is not None and pending_frame is not None:
             print("    the model found a dart while you were typing; the typed dart is dropped")
         ordinal = det["ordinal"]
         score = det["score"]
