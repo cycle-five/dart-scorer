@@ -131,7 +131,7 @@ def ends_on_empty(dart_count, has_seen_dart):
     """May a run of empty frames end the round?
 
     Only when the round holds a dart the model found by itself: a round made
-    only of forced darts is ended with `r`.
+    only of forced darts is ended with `p`.
     """
     return dart_count > 0 and has_seen_dart
 
@@ -154,7 +154,7 @@ def force_refusal(state_is_waiting, dart_count, typing):
     if typing:
         return "finish typing first (ENTER or ESC)"
     if not state_is_waiting:
-        return "darts are waiting to be pulled (r = darts pulled)"
+        return "darts are waiting to be pulled (p = darts pulled)"
     if dart_count >= 3:
         return "the round already holds three darts"
     return None
@@ -289,20 +289,43 @@ def main():
     pending_frame = None  # picture taken at SPACE while a missed dart is typed; None = a correction
     REMOVAL_THRESHOLD = config.EMPTY_FRAME_REMOVAL_THRESHOLD
 
-    def register_dart(det, frame, forced=False):
-        """Everything that follows a dart that is now confirmed in the tracker."""
+    def end_round(message):
+        """The darts are off the board: close the round. Never touches the game."""
+        nonlocal review, typing, pending_frame, state, last_score_label, empty_frames
+        print(message)
+        detector.reset()
+        if fx is not None:
+            fx.round_ended()
+        if live is not None:
+            live.round_ended()
+        recorder.round_over()
+        review = typing = None
+        pending_frame = None
+        state = State.WAITING
+        last_score_label = None
+        empty_frames = 0
+
+    def register_dart(det, frame, forced=False, typed_text=None):
+        """Everything that follows a dart that is now confirmed in the tracker.
+
+        typed_text is set for a dart the owner typed: it is recorded with
+        dart_typed and has no model numbers to show.
+        """
         nonlocal review, typing, last_score_label, fx_dirty
         ordinal = det["ordinal"]
         score = det["score"]
         label = det["label"]
         geo_conf = det["confidence"]
-        tag = " forced" if forced else ""
+        typed = typed_text is not None
+        tag = " forced" if forced else (" typed" if typed else "")
 
         # Confidence indicator
         geo_agrees = det.get("geo_agrees", True)
         conf_marker = ""
         if not geo_agrees:
             conf_marker = " [!geo]"
+        elif typed:
+            conf_marker = ""
         elif geo_conf < config.GEO_CONF_MODERATE:
             conf_marker = " [?]"
         elif geo_conf < config.GEO_CONF_HIGH:
@@ -311,9 +334,12 @@ def main():
         # OpenCV's built-in font has no arrow glyph (it draws "???")
         last_score_label = f"dart {ordinal}:{tag} {label}{conf_marker}".replace(" → ", " = ")
 
-        print(f">>> DART {ordinal}{tag}: {label}"
-              f"  (yolo={det['yolo_confidence']:.0%}"
-              f", geo={geo_conf:.0%}){conf_marker}")
+        if typed:
+            print(f">>> DART {ordinal} typed: {label}")
+        else:
+            print(f">>> DART {ordinal}{tag}: {label}"
+                  f"  (yolo={det['yolo_confidence']:.0%}"
+                  f", geo={geo_conf:.0%}){conf_marker}")
 
         review = {"det": det, "index": game.darts_thrown if game else None,
                   "status": ""}
@@ -329,7 +355,10 @@ def main():
                 print(f"\n*** GAME OVER! {game_mode} in "
                       f"{game.darts_thrown} darts! ***\n")
 
-        recorder.dart_scored(det, frame)
+        if typed:
+            recorder.dart_typed(typed_text, frame)
+        else:
+            recorder.dart_scored(det, frame)
         fx_dirty = True
         log_detection(det, game_mode,
                      game.remaining if game else None)
@@ -343,6 +372,7 @@ def main():
     print("  d = toggle debug")
     print("  w = dismiss a picture warning")
     print("  SPACE = record a dart the scorer missed")
+    print("  p = darts pulled (ends the round by hand)")
     print("  y = last dart was scored right   n = wrong (then type e.g. t20, d16, sb, m + ENTER)")
     print()
 
@@ -411,17 +441,7 @@ def main():
                       and len(detections) == 0):
                     empty_frames += 1
                     if empty_frames >= REMOVAL_THRESHOLD:
-                        print("  (Darts removed — new round)\n")
-                        detector.reset()
-                        if fx is not None:
-                            fx.round_ended()
-                        if live is not None:
-                            live.round_ended()
-                        recorder.round_over()
-                        review = typing = None
-                        state = State.WAITING
-                        last_score_label = None
-                        empty_frames = 0
+                        end_round("  (Darts removed — new round)\n")
                 else:
                     empty_frames = 0
 
@@ -430,17 +450,7 @@ def main():
                         and ends_on_empty(detector.round_dart_count, detector.tracker.has_seen_dart)):
                     empty_frames += 1
                     if empty_frames >= REMOVAL_THRESHOLD:
-                        print("  (Darts removed — ready for next round)\n")
-                        detector.reset()
-                        if fx is not None:
-                            fx.round_ended()
-                        if live is not None:
-                            live.round_ended()
-                        recorder.round_over()
-                        review = typing = None
-                        state = State.WAITING
-                        last_score_label = None
-                        empty_frames = 0
+                        end_round("  (Darts removed — ready for next round)\n")
                 else:
                     empty_frames = 0
 
@@ -493,7 +503,7 @@ def main():
             # State + dart count
             state_text = f"{state.name} | Darts: {detector.round_dart_count}/3"
             if detector.round_dart_count > 0 and not detector.tracker.has_seen_dart:
-                state_text += " | r = darts pulled"
+                state_text += " | p = darts pulled"
             h_disp = display.shape[0]
             cv2.putText(display, state_text, (10, h_disp - 10),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
@@ -525,19 +535,7 @@ def main():
                         print("    the round already holds three darts; nothing recorded")
                         typing = None
                     else:
-                        text = typing
-                        ordinal = det["ordinal"]
-                        last_score_label = f"dart {ordinal}: {det['label']} [typed]".replace(" → ", " = ")
-                        print(f">>> DART {ordinal} typed: {det['label']}")
-                        review = {"det": det, "index": game.darts_thrown if game else None,
-                                  "status": "typed"}
-                        if game:
-                            game.add_score(det["score"])
-                            print(f"    {game.get_display_text()}")
-                        recorder.dart_typed(text, pending_frame)
-                        fx_dirty = True
-                        log_detection(det, game_mode,
-                                     game.remaining if game else None)
+                        register_dart(det, pending_frame, typed_text=typing)
                         typing = None
                 elif key == 13:
                     det = review["det"]
@@ -590,6 +588,9 @@ def main():
                 print(f"    confirmed dart {det.get('ordinal', '?')}: {det['segment']}")
             elif key == ord('n') and review is not None and not review["status"]:
                 typing = ""
+            elif key == ord('p'):
+                if detector.round_dart_count > 0:
+                    end_round("  (Darts pulled by hand — ready for next round)\n")
             elif key == ord('w') and check is not None:
                 check.dismiss()
             elif key == ord('q'):

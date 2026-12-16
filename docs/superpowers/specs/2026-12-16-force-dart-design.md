@@ -81,7 +81,7 @@ why not and does nothing.
 a while. A forced dart is one the model does not see, so a round whose only
 darts are forced would end at once. Rule: the no-darts test ends a round only
 when the round holds at least one dart the model found by itself. A round
-made only of forced darts ends with `r`, and the status line says so.
+made only of forced darts ends with `p` (darts pulled), and the status line says so. It is not `r`, which also resets a 301/501 game.
 (Builder's call.)
 
 ## Left to the builder

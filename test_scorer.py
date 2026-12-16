@@ -36,3 +36,7 @@ def test_log_detection_takes_a_dart_with_no_tip(tmp_path, monkeypatch):
     d["ordinal"] = 1
     scorer.log_detection(d)
     assert "D16" in (tmp_path / "log.csv").read_text()
+
+
+def test_force_refusal_names_the_pull_key_when_darts_wait():
+    assert "p = darts pulled" in scorer.force_refusal(False, 1, False)
