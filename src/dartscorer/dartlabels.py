@@ -207,13 +207,16 @@ def _entry(d: dict, line: dict | None) -> dict:
             "legacy": bool(line.get("legacy"))}
 
 
-def _resolve_clean(round_: dict, mine: dict) -> dict[int, list[dict]]:
+def _resolve_both(round_: dict, mine: dict) -> tuple[dict[int, list[dict]], dict[int, list[dict]]]:
+    """Rows per picture, and the darts left out of each by a `gone` line (with that line's picture)."""
     pdarts = _picture_darts(round_)
     live = sorted((d for d in round_["darts"] if d["status"] != "deleted"),
                   key=lambda d: (_pos(d), d["id"]))
     out: dict[int, list[dict]] = {}
+    gone: dict[int, list[dict]] = {}
     for i, p in enumerate(pdarts):
         row = []
+        away = []
         for d in live:
             if not _contains(p, d):
                 continue
@@ -225,10 +228,16 @@ def _resolve_clean(round_: dict, mine: dict) -> dict[int, list[dict]]:
                 if line is not None:
                     break
             if line is not None and line["state"] == "gone":
+                away.append({"dart_id": d["id"], "name": d["name"], "since": line["picture"]})
                 continue
             row.append(_entry(d, line))
         out[p["id"]] = row
-    return out
+        gone[p["id"]] = away
+    return out, gone
+
+
+def _resolve_clean(round_: dict, mine: dict) -> dict[int, list[dict]]:
+    return _resolve_both(round_, mine)[0]
 
 
 def resolve(round_: dict, labels: dict) -> dict[int, list[dict]]:
@@ -524,7 +533,7 @@ def round_view(round_: dict, labels: dict, mapping=None, calibrated_at: float | 
     calibrated = playlabels._is_calibrated(round_, mapping, calibrated_at)
     used = mapping if calibrated else None
     mine = for_round(round_, labels)
-    resolved = _resolve_clean(round_, mine)
+    resolved, gone = _resolve_both(round_, mine)
     st = status(round_, mine)
     by_id = {d["id"]: d for d in round_["darts"]}
     labelled_darts = {k[0] for k, v in mine["darts"].items() if v["state"] == "labelled"}
@@ -554,7 +563,7 @@ def round_view(round_: dict, labels: dict, mapping=None, calibrated_at: float | 
         pics.append({"picture": pid, "phantom": p["phantom"], "position": p["position"],
                      "state": pline["state"] if pline is not None else None,
                      "old": _old_picture(round_, pid, p["frame"], old_labels, adapted, mine),
-                     "darts": rows})
+                     "darts": rows, "gone": gone[pid]})
     return {"id": round_["id"], "session_id": round_["session_id"], "number": round_["number"],
             "started_at": round_["started_at"], "calibrated": calibrated,
             "status": st, "darts": darts, "pictures": pics}

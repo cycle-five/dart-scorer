@@ -318,7 +318,9 @@ def test_check_note_and_gone_and_start_picture():
                       {"dart_id": 3, "position": 3, "home": None, "name": "c"}],
             "pictures": [_picture(1, [_pdart(1, 1, _pt(1, 1), _pt(2, 2))]),
                          _picture(2, [_pdart(2)], position=2)]}
-    assert _call(f"goneIn({json.dumps(view)}, {json.dumps(view['pictures'][1])}).map(d => d.dart_id)") == [1]
+    gp = dict(view["pictures"][1], gone=[{"dart_id": 1, "name": "a", "since": 2}])
+    assert _call(f"goneList({json.dumps(gp)})") == gp["gone"]
+    assert _call(f"goneList({json.dumps(view['pictures'][0])})") == []
     assert _call(f"startPicture({json.dumps(view)}, null)") == 1          # the first picture whose own dart is not labelled
     assert _call(f"startPicture({json.dumps(view)}, 1)") == 0
     assert _call(f"startPicture({json.dumps({'darts': [], 'pictures': []})}, null)") == 0
@@ -327,3 +329,34 @@ def test_check_note_and_gone_and_start_picture():
 def test_test_hooks_live_only_on_the_bare_page():
     assert "URLSearchParams" not in KIT_SCRIPT and "demo" not in KIT_SCRIPT
     assert 'q.get("demo")' in KIT_PAGE and 'q.get("still")' in KIT_PAGE
+
+
+@needs_node
+def test_to_picture_never_reaches_the_far_edge():
+    rect = {"left": 0, "top": 0, "width": 1000, "height": 1000}
+
+    def tp(x, y):
+        return _call(f"toPicture({x}, {y}, {json.dumps(rect)}, 593, 570)")
+
+    assert tp(999.99, 999.99) == [592.99, 569.99]
+    assert tp(999.99, 0) == [592.99, 0]
+    assert tp(0, 0) == [0, 0]
+    assert tp(1000, 5) is None and tp(-0.1, 5) is None
+    assert tp(500, 500) == [296.5, 285]
+
+
+@needs_node
+def test_the_picked_dart_keeps_its_clicks_before_the_own_dart():
+    # picture 3: dart 1 and 2 inherited, own dart 3 unfinished; "Moved" on dart 1 picks it
+    pic = _picture(3, [_pdart(1, 1, _pt(5, 5), _pt(6, 6)), _pdart(2, 2, _pt(7, 7), _pt(8, 8)), _pdart(3)])
+    setup = (f"let d = markMoved(draftFor({json.dumps(pic)}), 0); const pick = 0;"
+             "const seq = [];"
+             "seq.push(nextActive(d, pick)); d = placePoint(d, nextActive(d, pick), 10, 11, true);"
+             "seq.push(nextActive(d, pick)); d = placePoint(d, nextActive(d, pick), 12, 13, true);"
+             "seq.push(nextActive(d, pick));")
+    out = _call("{seq: seq, d: d}", setup)
+    assert out["seq"] == [0, 0, 2]                    # tip and tail for dart 1, then the own dart 3
+    assert out["d"][0]["tip"] == _pt(10, 11) and out["d"][0]["tail"] == _pt(12, 13)
+    assert out["d"][2]["tip"] is None                 # dart 3 got nothing
+    assert _call("nextActive(d, null)", "let d = draftFor(" + json.dumps(pic) + ");") == 2
+    assert _call("nextActive(d, 0)", "let d = draftFor(" + json.dumps(pic) + ");") == 2   # an inherited pick is not unfinished

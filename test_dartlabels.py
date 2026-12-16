@@ -679,3 +679,20 @@ def test_queue_counts_and_filters(tmp_path):
         pass
     else:
         raise AssertionError("expected LabelError")
+
+
+def test_round_view_lists_a_gone_dart_on_its_picture_and_every_later_one():
+    r = _three()
+    gone = _labels(_line(1, 1), _line(1, 2, state="gone"))
+    v = dl.round_view(r, gone)
+    by = {p["picture"]: p for p in v["pictures"]}
+    assert by[1]["gone"] == []
+    assert by[2]["gone"] == [{"dart_id": 1, "name": "d1", "since": 2}]
+    assert by[3]["gone"] == [{"dart_id": 1, "name": "d1", "since": 2}]
+    assert [e["dart_id"] for e in by[3]["darts"]] == [2, 3]
+    # once that key is cleared the dart is back, with its inherited label
+    back = dl.round_view(r, _labels(_line(1, 1)))
+    by = {p["picture"]: p for p in back["pictures"]}
+    assert by[3]["gone"] == [] and by[2]["gone"] == []
+    inherited = [e for e in by[3]["darts"] if e["dart_id"] == 1][0]
+    assert inherited["from"] == 1 and inherited["tip"]["x"] == 100

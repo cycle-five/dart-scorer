@@ -18,7 +18,10 @@ KIT_JS = r"""
 function toPicture(clientX, clientY, rect, natW, natH) {
   const dx = clientX - rect.left, dy = clientY - rect.top;
   if (dx < 0 || dy < 0 || dx >= rect.width || dy >= rect.height) return null;
-  return [Math.round(dx * natW / rect.width * 100) / 100, Math.round(dy * natH / rect.height * 100) / 100];
+  // The server refuses a point at natW or natH, so a rounding up to the edge is pulled back inside.
+  const x = Math.min(Math.round(dx * natW / rect.width * 100) / 100, Math.floor((natW - 0.01) * 100) / 100);
+  const y = Math.min(Math.round(dy * natH / rect.height * 100) / 100, Math.floor((natH - 0.01) * 100) / 100);
+  return [Math.max(0, x), Math.max(0, y)];
 }
 
 function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
@@ -49,6 +52,13 @@ function activeDart(draft) {
     if (first < 0) first = i;
   }
   return first;
+}
+
+// The dart the next click is for: the picked dart while it is unfinished, else activeDart.
+// A dart picked with "Moved" or "Redo" keeps its clicks (tip, then tail) before the own dart is asked.
+function nextActive(draft, pick) {
+  if (pick !== null && pick !== undefined && draft[pick] && isUnfinished(draft[pick])) return pick;
+  return activeDart(draft);
 }
 
 function withEntry(draft, index, patch) {
@@ -216,16 +226,8 @@ function checkNote(check, segment, calibrated) {
   return parts.join(" · ");
 }
 
-// Darts that belong in this picture by position but are not shown: marked gone.
-function goneIn(view, picture) {
-  const shown = {};
-  picture.darts.forEach(function (d) { shown[d.dart_id] = true; });
-  return view.darts.filter(function (d) {
-    if (shown[d.dart_id] || d.home === null || d.home === undefined) return false;
-    if (picture.phantom) return d.dart_id < picture.picture;
-    return d.position !== null && picture.position !== null && d.position <= picture.position;
-  });
-}
+// Darts a `gone` line keeps out of this picture, as the server lists them: [{dart_id, name, since}].
+function goneList(picture) { return picture.gone || []; }
 
 // The picture to open: the one for `startDartId` when given, else the first with its own dart unlabelled.
 function startPicture(view, startDartId) {
@@ -267,8 +269,11 @@ const LK_NAV = [
 //   onNextRound(), onPrevRound(), onReady()}) -> {destroy(), hasUnsaved(), close(), placeAt(x, y, seen), lensAt(x, y)}
 // The container needs a size of its own (the kit fills it) and is emptied. A callback that is
 // absent hides its button and key. `close()` asks about unsaved points, then calls onClose.
+// Only one kit can be live in a page: mount destroys the previous one first (two would both take the keys).
 // `placeAt` is a click without a pointer and `lensAt` a pointer without a mouse, both for the bare test page.
+let lkLive = null;               // the one live kit: mounting another destroys it
 const LabelKit = {mount: function (container, opts) {
+  if (lkLive) lkLive.destroy();
   opts = opts || {};
   const editable = opts.editable !== false;
   const S = {
@@ -359,10 +364,9 @@ const LabelKit = {mount: function (container, opts) {
     return m;
   }
   function active() {
-    if (S.pick !== null && S.draft[S.pick] && isUnfinished(S.draft[S.pick])) return S.pick;
-    return activeDart(S.draft);
+    return nextActive(S.draft, S.pick);
   }
-  function usable() { return editable && S.img === "ok" && !S.saving; }
+  function usable() { return editable && S.img === "ok" && !S.saving && !S.confirm; }
   function imgUrl(p) { return "/api/darts/" + p.picture + "/frame"; }
   function touch() { S.notice = null; S.error = null; S.confirmEmpty = false; }
 
@@ -389,6 +393,7 @@ const LabelKit = {mount: function (container, opts) {
   function openPicture(i) {
     const ps = pictures();
     S.pi = Math.max(0, Math.min(ps.length - 1, i));
+    S.offline = null;
     const p = picture();
     S.draft = draftFor(p); S.history = []; S.pick = null; S.guessNext = false;
     S.confirmEmpty = false; S.error = null; S.notice = null; S.confirm = null;
@@ -434,34 +439,62 @@ const LabelKit = {mount: function (container, opts) {
   function forward() { if (!isLast()) openPicture(S.pi + 1); else if (opts.onNextRound) opts.onNextRound(); else renderAll(); }
 
   // ---- saving ----
-  async function post(bodyObj) {
-    const p = picture();
-    const r = await api("POST", "/api/pictures/" + p.picture + "/labels", bodyObj);
+  // POST one save to `pid` (default: the current picture). Returns the round view, or null when the
+  // kit was destroyed while the request ran (then nothing is touched and no callback fires).
+  async function post(bodyObj, pid) {
+    const target = pid !== undefined ? pid : picture().picture;
+    const r = await api("POST", "/api/pictures/" + target + "/labels", bodyObj);
+    if (S.destroyed) return null;
     S.view = r.round;
     if (opts.onSaved) opts.onSaved(r.round);
     return r.round;
   }
-  // Returns true when saved. `advance`: go to the next picture after.
-  async function save(advance, extra) {
+  // Returns true when saved. `advance`: go to the next picture after. `extra`: a ready body (skip, clear)
+  // and `hint` the button that tries it again.
+  async function save(advance, extra, hint) {
     const p = picture();
     if (!p || S.saving) return false;
-    const idx = S.pi;
+    const idx = S.pi, pid = p.picture;
+    S.offline = null;
+    if (!extra) {
+      const bad = S.draft.filter(x => x.dirty && x.state !== "gone" && !x.tip)[0];
+      if (bad) {
+        S.error = "Dart " + (posOf(bad.dart_id) || "") + " has no tip. Click it, or press Undo.";
+        renderAll(); return false;
+      }
+    }
     S.saving = true; S.error = null; S.notice = null; S.confirmEmpty = false; renderAll();
     const b = extra ? extra : saveBody(p, S.draft, S.nat.w, S.nat.h, null);
-    try { await post(b); }
+    let r;
+    try { r = await post(b, pid); }
     catch (e) {
+      if (S.destroyed) return false;
       S.saving = false;
-      S.error = "Not saved: " + e.message + ". Your points are still here; press Enter to try again.";
-      if (e.offline) S.offline = () => save(advance, extra);
+      S.error = "Not saved: " + e.message + ". " + (hint || "Your points are still here; press Enter to try again.");
+      // The retry belongs to this picture only; on any other picture it does nothing.
+      if (e.offline) S.offline = () => { const c = picture(); if (c && c.picture === pid) save(advance, extra, hint); };
       renderAll();
       return false;
     }
     S.saving = false;
-    if (S.destroyed) return true;
+    if (S.destroyed || r === null) return false;
     if (advance && idx < pictures().length - 1) openPicture(idx + 1);
     else if (advance && opts.onNextRound) { openPicture(idx); opts.onNextRound(); }
     else openPicture(idx);
     return true;
+  }
+
+  // A dart marked gone comes back by clearing the gone line, which is keyed to the picture it was saved on.
+  async function bringBack(d) {
+    if (S.saving) return;
+    S.saving = true; S.error = null; S.offline = null; renderAll();
+    try { await post({width: S.nat.w, height: S.nat.h, darts: [{dart_id: d.dart_id, state: "cleared"}], picture: null}, d.since); }
+    catch (e) {
+      if (S.destroyed) return;
+      S.saving = false; S.error = "Not saved: " + e.message + ". Press Bring back to try again."; renderAll(); return;
+    }
+    S.saving = false;
+    if (!S.destroyed) openPicture(S.pi);
   }
 
   // ---- actions: keys and buttons both come through here ----
@@ -515,12 +548,22 @@ const LabelKit = {mount: function (container, opts) {
         return;
       }
       case "guess": S.guessNext = !S.guessNext; renderAll(); return;
-      case "exclude": { const p = picture(); if (p && S.img === "ok") save(true, excludeBody(p, S.nat.w, S.nat.h)); return; }
+      case "exclude": {
+        const p = picture();
+        if (!p || S.img !== "ok") return;
+        const go = () => save(true, excludeBody(p, S.nat.w, S.nat.h), "Press Skip picture to try again.");
+        if (!unsaved()) { go(); return; }
+        S.confirm = {text: "This picture has unsaved points. Skipping throws them away.", options: [
+          {label: "Skip anyway", run: () => { S.confirm = null; go(); }},
+          {label: "Keep editing", run: () => { S.confirm = null; renderAll(); }},
+        ]};
+        renderAll(); return;
+      }
       case "clear": {
         const p = picture();
         if (!p || S.img !== "ok") return;
-        S.confirm = {text: "Forget everything saved on this picture?", options: [
-          {label: "Clear it", run: () => { S.confirm = null; save(false, clearBody(p, S.nat.w, S.nat.h, goneIn(S.view, p).map(d => d.dart_id))); }},
+        S.confirm = {text: (unsaved() ? "Unsaved points here will be lost too. " : "") + "Forget everything saved on this picture?", options: [
+          {label: "Clear it", run: () => { S.confirm = null; save(false, clearBody(p, S.nat.w, S.nat.h, goneList(p).filter(d => d.since === p.picture).map(d => d.dart_id)), "Press Clear picture to try again."); }},
           {label: "Keep it", run: () => { S.confirm = null; renderAll(); }},
         ]};
         renderAll(); return;
@@ -549,7 +592,6 @@ const LabelKit = {mount: function (container, opts) {
     const seen = !(shift || S.guessNext);
     S.guessNext = false;
     edit(placePoint(S.draft, i, p[0], p[1], seen));
-    S.pick = null;
   }
 
   stageBox.addEventListener("mousedown", ev => { if (ev.shiftKey) ev.preventDefault(); });
@@ -854,20 +896,18 @@ const LabelKit = {mount: function (container, opts) {
       if (editable && isUnfinished(e)) row.addEventListener("click", () => { S.pick = i; renderAll(); });
       list.appendChild(row);
     });
-    if (S.view) goneIn(S.view, p).forEach(d => {
+    goneList(p).forEach(d => {
       const row = el("div", "lk-dart lk-gone lk-savedgone");
       const top = el("div", "lk-dtop");
       top.appendChild(el("span", "lk-sw"));
-      top.appendChild(el("span", "lk-dn", d.position === null ? "\u00b7" : String(d.position)));
+      const pos = posOf(d.dart_id);
+      top.appendChild(el("span", "lk-dn", pos === null ? "\u00b7" : String(pos)));
       top.appendChild(el("span", "lk-dname", d.name));
-      top.appendChild(el("span", "lk-dword", "gone"));
+      top.appendChild(el("span", "lk-dword", "gone since picture " + (ords[d.since] !== undefined ? ords[d.since] : "?")));
       row.appendChild(top);
       if (editable && !S.saving) {
         const btns = el("div", "lk-dbtns");
-        btns.appendChild(rowButton("Bring back", "Forget that it was marked gone on this picture", async () => {
-          try { await post({width: S.nat.w, height: S.nat.h, darts: [{dart_id: d.dart_id, state: "cleared"}], picture: null}); openPicture(S.pi); }
-          catch (e) { S.error = "Not saved: " + e.message; renderAll(); }
-        }));
+        btns.appendChild(rowButton("Bring back", "Forget that it was marked gone (on picture " + (ords[d.since] !== undefined ? ords[d.since] : "?") + ")", () => leave(() => bringBack(d))));
         row.appendChild(btns);
       }
       list.appendChild(row);
@@ -904,8 +944,9 @@ const LabelKit = {mount: function (container, opts) {
   renderAll();
   load(opts.startDartId, false);
 
-  return {
+  const handle = {
     destroy: function () {
+      if (lkLive === handle) lkLive = null;
       S.destroyed = true; seq++;
       document.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", refit);
@@ -917,6 +958,8 @@ const LabelKit = {mount: function (container, opts) {
     placeAt: function (x, y, seen) { if (usable()) place([x, y], seen === false); },
     lensAt: function (x, y) { S.pointer = [x, y]; drawLens(); },
   };
+  lkLive = handle;
+  return handle;
 }};
 """
 
