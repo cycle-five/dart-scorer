@@ -492,3 +492,51 @@ def test_play_stem_parses_back():
     assert "_play_632x557" in s
     assert tipdata.parse_stem(s) == (pytest.approx(1796082569.069, abs=1e-3), 632, 557)
     assert tipdata.stem_day(s) == s[:8]
+
+
+def test_pick_forced_takes_strongest_box_that_is_not_a_scored_dart():
+    from dartscorer.yolo_detector import pick_forced
+    scored = [{"tip": (100, 100)}, {"tip": None}]
+    dets = [{"tip": (104, 100), "yolo_confidence": 0.20},   # the scored dart again
+            {"tip": (300, 200), "yolo_confidence": 0.05},
+            {"tip": (400, 250), "yolo_confidence": 0.11}]
+    assert pick_forced(dets, scored, 12)["tip"] == (400, 250)
+    assert pick_forced(dets[:1], scored, 12) is None
+    assert pick_forced([], scored, 12) is None
+
+
+def test_force_confirms_at_once_and_is_not_reported_again():
+    t = _tracker()
+    d = t.force({"tip": (50, 60), "tip_f": (50.0, 60.0)})
+    assert d["ordinal"] == 1 and d["forced"] is True and t.count == 1
+    for _ in range(6):
+        assert t.update([{"tip": (51, 60)}]) == []
+
+
+def test_force_refuses_a_fourth_dart_and_takes_a_dart_with_no_tip():
+    t = _tracker()
+    assert t.force({"tip": None})["ordinal"] == 1
+    assert t.force({"tip": (10, 10)})["ordinal"] == 2
+    assert t.force({"tip": (90, 90)})["ordinal"] == 3
+    assert t.force({"tip": (200, 200)}) is None
+    assert t.update([{"tip": (300, 300)}]) == []      # no crash on the tip-less dart
+    assert t.confirmed_for({"tip": (10, 11)})["ordinal"] == 2
+
+
+def test_has_seen_dart_is_false_until_the_model_finds_one():
+    t = _tracker()
+    assert not t.has_seen_dart
+    t.force({"tip": None})
+    assert not t.has_seen_dart
+    for _ in range(4):
+        t.update([{"tip": (70, 70)}])
+    assert t.count == 2 and t.has_seen_dart
+
+
+def test_force_drops_the_unsettled_candidate_it_replaces():
+    t = _tracker()
+    t.update([{"tip": (70, 70)}])
+    t.force({"tip": (71, 70)})
+    for _ in range(6):
+        assert t.update([{"tip": (70, 70)}]) == []
+    assert t.count == 1
