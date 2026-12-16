@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import config, dartlabels, playlabels, stats
+from .labelkit import KIT_PAGE
 from .labelpage import LABEL_PAGE
 from .overlaypage import BOARD_PAGE, SCORE_PAGE
 from .record import NotFound, Record, RecordError
@@ -167,6 +168,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/label":
             self._send(200, LABEL_PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            return
+        if path == "/labelkit":
+            self._send(200, KIT_PAGE.encode("utf-8"), "text/html; charset=utf-8")
             return
         m = _LABEL_ROUND.fullmatch(path)
         if m:

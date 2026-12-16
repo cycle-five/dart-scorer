@@ -797,3 +797,10 @@ def test_make_server_dart_labels_path(tmp_path):
         assert httpd.dart_labels_path == other
     finally:
         httpd.server_close()
+
+
+def test_label_kit_page_is_served(server):
+    status, headers, body = _do(urllib.request.Request(server.base + "/labelkit?round=1&still=1"))
+    assert status == 200
+    assert headers["Content-Type"].startswith("text/html")
+    assert b"LabelKit.mount" in body and b"<title>Label kit</title>" in body
