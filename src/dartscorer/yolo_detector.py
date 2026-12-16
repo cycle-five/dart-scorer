@@ -625,6 +625,8 @@ class YOLODartDetector:
 
         # Draw confirmed darts
         for ordinal, dart in self.confirmed_darts.items():
+            if dart["tip"] is None:
+                continue   # a typed dart has no tip to mark
             tx, ty = dart["tip"]
             color = config.DART_ORDINAL_COLORS.get(ordinal, (255, 255, 255))
             cv2.circle(out, (tx, ty), 8, color, 2)

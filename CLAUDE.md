@@ -106,6 +106,15 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds
 - The GitHub repo is public: `docs/weights.md` uses a made-up name (`your-name/dart-tip`) in its set-up steps; the only real id in committed files is `HF_REPO_ID` and the README link to it. No token or other account detail anywhere.
 - Docs: `docs/weights.md`. Spec: `docs/superpowers/specs/2026-12-05-storage-and-weights-design.md` (Part 2).
 
+## Forcing a missed dart (0.11.0)
+
+- `SPACE` in the scorer window (WAITING state, fewer than three darts, not typing) records a dart the scorer missed. Otherwise it prints why not (`scorer.force_refusal`). The collector's `SPACE` is unchanged.
+- Path 1, the model offers a box: `YOLODartDetector.force_dart(frame)` runs one look at `FORCE_DART_CONF`, drops edge artifacts and boxes within `SCORER_MATCH_RADIUS_PX` of a scored dart, and `DartTracker.force` confirms the best at once (`forced: True`). It then goes through `register_dart` in `main()` like any dart, with the word `forced` on screen and console. In the record it is an ordinary `unreviewed` dart; its mark is a `yolo_confidence` below `YOLO_DEFAULT_CONF`, which no normal dart has. No new column. `y`/`n` work on it.
+- Path 2, the model offers nothing: the typing prompt opens (`missed dart: _`). ENTER with a valid segment calls `tracker.force` (a confirmed dart with `tip: None`) and `SessionRecorder.dart_typed`, which records it as `added` with the picture taken at `SPACE` and no tip or model segment. ESC records nothing. If the model filled the round meanwhile, nothing is recorded.
+- Every reader of a confirmed dart's `tip` must skip `None` (tracker matching, both debug drawings, the marker loop, `log_detection`).
+- Round end: empty frames end a round only when it holds a dart the model found itself (`scorer.ends_on_empty`, `DartTracker.has_seen_dart`). A round of forced or typed darts only ends with `r`; the status line says so.
+- Nothing is written to `play_labels.jsonl` or `annotations.jsonl`: a guess is never a click.
+
 ## Project layout
 
 ```
@@ -162,7 +171,7 @@ docs/               Documentation (ARCHITECTURE.md, V2_PLAN.md, prompt.md, store
 old/                Legacy/migration code (v1 classes, converters, classical CV)
 test_board.py       Unit tests (root level)
 test_tipdata.py     Unit tests for splits, tip labels, detector helpers
-test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py, test_playlabels.py, test_labelpage.py, test_build_tip_dataset.py, test_conditions.py, test_picturecheck.py, test_analyze_conditions.py, test_storebackends.py, test_store.py, test_storecli.py, test_weights.py, test_weightscli.py, test_eval_tip.py
+test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py, test_playlabels.py, test_labelpage.py, test_build_tip_dataset.py, test_conditions.py, test_picturecheck.py, test_analyze_conditions.py, test_storebackends.py, test_store.py, test_storecli.py, test_weights.py, test_weightscli.py, test_eval_tip.py, test_scorer.py
 ```
 
 ## Key commands
@@ -194,7 +203,7 @@ uv run weights publish tip --snapshot NAME [--note N]       # Publish the tip mo
 uv run dartboard [--db PATH] [--port N] [--no-browser]      # Browse/edit the dart record without the scorer
 uv run python scripts/compare_homography.py --browse        # Compare homography vs labels
 uv run python scripts/generate_dataset_yaml.py              # Regenerate dataset.yaml
-uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_labelpage.py test_build_tip_dataset.py test_conditions.py test_picturecheck.py test_analyze_conditions.py test_storebackends.py test_store.py test_storecli.py test_weights.py test_weightscli.py test_eval_tip.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
+uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_labelpage.py test_build_tip_dataset.py test_conditions.py test_picturecheck.py test_analyze_conditions.py test_storebackends.py test_store.py test_storecli.py test_weights.py test_weightscli.py test_eval_tip.py test_scorer.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
 ```
 
 ## Important conventions
