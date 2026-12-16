@@ -392,8 +392,8 @@ def parse_save(round_: dict, picture_id: int, body, labels: dict) -> list[dict]:
 
     Dart lines first, then at most one picture line. Raises NotFound when the
     picture is not a dart of the round with a frame, LabelError for a bad body.
-    `labels` is accepted so that the caller passes what it resolved against; a
-    dart is allowed here when the containment rule puts it in the picture, whatever
+    `labels` is unused for now (kept so callers pass what they resolved against);
+    a dart is allowed here when the containment rule puts it in the picture, whatever
     its `gone` lines say, so no label is needed to clear or re-click it.
     """
     pdart = next((d for d in _picture_darts(round_) if d["id"] == picture_id), None)
@@ -481,23 +481,31 @@ def _num(v):
 def _check(tip: dict, dart: dict, calibrated: bool, mapping) -> dict | None:
     if dart.get("tip_x") is None or dart.get("tip_y") is None:
         return None
-    out = {"error_px": round(math.hypot(tip["x"] - dart["tip_x"], tip["y"] - dart["tip_y"]), 2),
-           "error_mm": None, "click_segment": None, "agrees": None}
-    if calibrated:
-        try:
+    out = {"error_px": None, "error_mm": None, "click_segment": None, "agrees": None}
+    try:
+        out["error_px"] = round(math.hypot(tip["x"] - dart["tip_x"], tip["y"] - dart["tip_y"]), 2)
+        if calibrated:
             model_pt, _ = playlabels._segment_at((dart["tip_x"], dart["tip_y"]), mapping)
             click_pt, seg = playlabels._segment_at((tip["x"], tip["y"]), mapping)
             out["error_mm"] = round(math.hypot(click_pt[0] - model_pt[0],
                                                click_pt[1] - model_pt[1]), 2)
             out["click_segment"] = seg
             out["agrees"] = seg == dart.get("segment")
-        except Exception:
-            out["error_mm"] = out["click_segment"] = out["agrees"] = None
+    except Exception:
+        out["error_mm"] = out["click_segment"] = out["agrees"] = None
     return out
 
 
-def _old_picture(round_: dict, pid: int, frame: str, old_labels, adapted: dict) -> bool:
+def _old_picture(round_: dict, pid: int, frame: str, old_labels, adapted: dict,
+                 mine: dict) -> bool:
     if not old_labels:
+        return False
+    # once the new file says anything about this picture, the old label is no longer "left alone"
+    c = mine["cleared"]
+    own_pic = mine["pictures"].get(pid)
+    if ((own_pic is not None and not own_pic.get("legacy")) or pid in c["pictures"]
+            or any(k[1] == pid and not v.get("legacy") for k, v in mine["darts"].items())
+            or any(k[1] == pid for k in c["darts"])):
         return False
     old = old_labels.get(pid)
     if old is None or old.get("state") != "labelled" or old.get("frame") != frame:
@@ -544,7 +552,7 @@ def round_view(round_: dict, labels: dict, mapping=None, calibrated_at: float | 
             })
         pics.append({"picture": pid, "phantom": p["phantom"], "position": p["position"],
                      "state": pline["state"] if pline is not None else None,
-                     "old": _old_picture(round_, pid, p["frame"], old_labels, adapted),
+                     "old": _old_picture(round_, pid, p["frame"], old_labels, adapted, mine),
                      "darts": rows})
     return {"id": round_["id"], "session_id": round_["session_id"], "number": round_["number"],
             "started_at": round_["started_at"], "calibrated": calibrated,
@@ -581,7 +589,10 @@ class LabelStore:
             return self._new[1], self._old[1]
 
     def old_labels(self) -> dict:
-        """The old per-picture labels (`playlabels.read_labels`); never modified by callers."""
+        """The old per-picture labels (`playlabels.read_labels`), the cached dict itself.
+
+        Callers must not mutate it.
+        """
         return self._fresh()[1]
 
     def labels_for(self, round_: dict) -> dict:

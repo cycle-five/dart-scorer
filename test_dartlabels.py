@@ -632,3 +632,25 @@ def test_label_store_is_thread_safe(tmp_path):
     [t.join() for t in ts]
     assert not errors
     assert len(new_path.read_text().splitlines()) == 80
+
+
+def test_old_marker_clears_once_the_new_file_says_something_about_the_picture(tmp_path):
+    r = _three()
+    old = {3: _old(3, [(305, 298, "S3"), (101, 99, "S1"), (198, 203, "S2"), (500, 500, None)])}
+    path = tmp_path / "dart_labels.jsonl"
+    assert dl.round_view(r, _labels(), old_labels=old)["pictures"][2]["old"] is True
+    dl.save(path, r, 3, _body(darts=[_entry(3)]), _labels())
+    assert dl.round_view(r, dl.read(path), old_labels=old)["pictures"][2]["old"] is False
+    # a picture line alone, and a cleared key alone, also count
+    assert dl.round_view(r, _labels(_pic(3)), old_labels=old)["pictures"][2]["old"] is False
+    p2 = tmp_path / "c.jsonl"
+    dl.save(p2, r, 3, _body(darts=[_entry(3, "cleared", None)]), _labels())
+    assert dl.round_view(r, dl.read(p2), old_labels=old)["pictures"][2]["old"] is False
+
+
+def test_check_never_raises_even_for_a_bad_tip():
+    r = _viewround()
+    labels = _labels(_line(1, 1))
+    labels["darts"][(1, 1)]["tip"] = {"x": "a", "y": None, "seen": True}
+    v = dl.round_view(r, labels)
+    assert v["pictures"][0]["darts"][0]["check"]["error_px"] is None

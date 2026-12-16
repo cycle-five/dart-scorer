@@ -582,28 +582,45 @@ class Record:
         return out
 
     @staticmethod
-    def _label_rounds(db, where: str = "", params: tuple = (), newest_first: bool = False) -> list[dict]:
-        """Rounds with every dart of every status in capture order (shared by every reader)."""
-        order = "DESC" if newest_first else "ASC"
-        join = "FROM rounds r JOIN sessions s ON s.id = r.session_id " + where
-        rounds = [
-            dict(r)
-            for r in db.execute(
-                "SELECT r.id, r.session_id, r.number, r.started_at, "
-                f"s.started_at AS session_started_at {join} ORDER BY r.id {order}",
-                params,
-            ).fetchall()
-        ]
+    def _assemble_label_rounds(round_rows, dart_rows) -> list[dict]:
+        """Rounds with their darts attached; a dart whose round is not listed is skipped."""
+        rounds = [dict(r) for r in round_rows]
         by_id = {r["id"]: r for r in rounds}
         for r in rounds:
             r["darts"] = []
-        for row in db.execute(
-            "SELECT d.* FROM darts d JOIN rounds r ON r.id = d.round_id "
-            "JOIN sessions s ON s.id = r.session_id " + where + " ORDER BY d.round_id, d.id",
-            params,
-        ).fetchall():
-            by_id[row["round_id"]]["darts"].append(Record._dart_dict(row))
+        for row in dart_rows:
+            owner = by_id.get(row["round_id"])
+            if owner is not None:
+                owner["darts"].append(Record._dart_dict(row))
         return rounds
+
+    @staticmethod
+    def _label_rounds(db, where: str = "", params: tuple = (), newest_first: bool = False) -> list[dict]:
+        """Rounds with every dart of every status in capture order (shared by every reader).
+
+        Both SELECTs run in one read transaction, so a round and dart written
+        meanwhile by a live scorer cannot appear in one and not the other.
+        """
+        order = "DESC" if newest_first else "ASC"
+        own = not db.in_transaction
+        if own:
+            db.execute("BEGIN")
+        try:
+            round_rows = db.execute(
+                "SELECT r.id, r.session_id, r.number, r.started_at, "
+                "s.started_at AS session_started_at FROM rounds r "
+                f"JOIN sessions s ON s.id = r.session_id {where} ORDER BY r.id {order}",
+                params,
+            ).fetchall()
+            dart_rows = db.execute(
+                "SELECT d.* FROM darts d JOIN rounds r ON r.id = d.round_id "
+                "JOIN sessions s ON s.id = r.session_id " + where + " ORDER BY d.round_id, d.id",
+                params,
+            ).fetchall()
+        finally:
+            if own and db.in_transaction:
+                db.execute("ROLLBACK")
+        return Record._assemble_label_rounds(round_rows, dart_rows)
 
     def label_round(self, round_id: int) -> dict | None:
         """One round with every dart of every status in capture order, or None."""
@@ -661,8 +678,12 @@ def read_label_rounds(path) -> list[dict]:
     """Every round as `Record.label_round` shapes it, oldest first, from a read-only view.
 
     Creates and writes nothing. A database in WAL mode with no `-wal`/`-shm` beside
-    it (nobody has it open) is read as immutable: a plain read-only connection
-    would create those files.
+    it (nobody has it open) is opened with `immutable=1`, because a plain read-only
+    connection would create those files. Immutable is only safe while nobody opens
+    the file: a scorer starting mid-read can make this raise `sqlite3.DatabaseError`
+    or return stale rows, never write. Callers should catch `sqlite3.Error` and say
+    "stop the scorer or try again". There is no retry here. With `-wal`/`-shm`
+    present the read is a plain read-only one inside a single transaction.
     """
     from urllib.parse import quote
 
@@ -672,7 +693,7 @@ def read_label_rounds(path) -> list[dict]:
     base = f"file:{quote(str(path.resolve()))}?mode=ro"
     if not (Path(str(path) + "-wal").exists() or Path(str(path) + "-shm").exists()):
         base += "&immutable=1"
-    db = sqlite3.connect(base, uri=True, timeout=5.0)
+    db = sqlite3.connect(base, uri=True, timeout=5.0, isolation_level=None)
     try:
         db.row_factory = sqlite3.Row
         return Record._label_rounds(db)

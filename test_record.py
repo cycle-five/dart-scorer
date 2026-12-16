@@ -936,3 +936,8 @@ def test_read_label_rounds_beside_an_open_record_sees_its_rows(tmp_path):
         assert [r["id"] for r in read_label_rounds(path)] == [r1, r2]
     finally:
         rec.close()
+
+
+def test_a_dart_whose_round_is_not_listed_is_skipped():
+    rows_r = [{"id": 1, "session_id": 1, "number": 1, "started_at": 1.0, "session_started_at": 0.5}]
+    assert Record._assemble_label_rounds(rows_r, [{"round_id": 2}]) == [{**rows_r[0], "darts": []}]
