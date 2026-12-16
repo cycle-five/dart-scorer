@@ -17,7 +17,7 @@ import cv2
 
 from dartscorer import config
 from dartscorer.board import apply_homography
-from dartscorer.record import Record, RecordError, is_segment
+from dartscorer.record import Record, RecordError, is_segment, parse_segment
 
 
 def board_position(tip, mapping) -> tuple[float, float] | None:
@@ -125,6 +125,21 @@ class SessionRecorder:
                 frame_path=self._save_frame(frame),
                 board=board_position(tip, self._mapping),
             )
+            self.last_dart_id = dart["id"]
+            return self.last_dart_id
+        return self._guard(go)
+
+    def dart_typed(self, text: str, frame):
+        """Record a dart the model missed, typed by the owner, with its picture."""
+        def go():
+            if self._record is None or self.session_id is None:
+                return None
+            parse_segment(text)     # refuse before a round or a picture exists
+            if self._round_id is None:
+                self._round_id = self._record.start_round(self.session_id)
+                self._round_number += 1
+            dart = self._record.add_missed_dart(
+                self._round_id, text, frame_path=self._save_frame(frame))
             self.last_dart_id = dart["id"]
             return self.last_dart_id
         return self._guard(go)

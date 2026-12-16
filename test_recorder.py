@@ -293,3 +293,46 @@ def test_read_failure_does_not_disable_writing(tmp_path, monkeypatch):
     monkeypatch.setattr(Record, "round_darts", real)
     assert rec.dart_scored(det("S5"), FRAME) is not None
     assert [d["segment"] for d in rec.current_round_darts()] == ["S9", "S5"]
+
+
+def test_dart_typed_records_an_added_dart_with_its_frame(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    rec.dart_scored(det("S9"), FRAME)
+    did = rec.dart_typed("t20", FRAME)
+    assert did is not None and rec.last_dart_id == did and out == []
+    darts = rec.current_round_darts()
+    assert [d["segment"] for d in darts] == ["S9", "T20"]
+    assert darts[1]["status"] == "added" and darts[1]["tip_x"] is None
+    assert (tmp_path / darts[1]["frame_path"]).exists()
+
+
+def test_dart_typed_starts_the_round_when_it_is_the_first_dart(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    assert rec.dart_typed("m", FRAME) is not None
+    assert [d["segment"] for d in rec.current_round_darts()] == ["MISS"]
+
+
+def test_dart_typed_refusal_prints_one_line_and_changes_nothing(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    first = rec.dart_scored(det("S9"), FRAME)
+    assert rec.dart_typed("zz", FRAME) is None
+    assert len(out) == 1 and out[0].startswith("record: ")
+    assert rec.last_dart_id == first
+    assert len(rec.current_round_darts()) == 1
+    assert rec.dart_typed("d16", FRAME) is not None     # still working
+
+
+def test_dart_typed_refused_as_first_dart_opens_no_round(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    assert rec.dart_typed("zz", FRAME) is None
+    assert rec.current_round_darts() == []
+    assert not list((tmp_path / "frames").rglob("*.jpg"))
+
+
+def test_dart_typed_is_silent_when_the_record_is_disabled(tmp_path):
+    rec, out = make(tmp_path)
+    assert rec.dart_typed("t20", FRAME) is None          # never started
