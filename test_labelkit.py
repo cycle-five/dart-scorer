@@ -374,3 +374,51 @@ def test_kit_fix_round_text():
 
 def test_discard_forgets_the_points_before_going():
     assert 'run: () => { S.confirm = null; if (picture()) { S.draft = draftFor(picture()); S.history = []; } go(); }' in KIT_UI_JS
+
+
+# -- final review fix wave: No tail, Gone at home, a refused save ----------------------
+
+@needs_node
+def test_no_tail_on_a_finished_picture_changes_nothing():
+    # the review's sequence: every dart on the picture has its tip and tail, none is active
+    pic = _picture(3, [_pdart(1, 1, _pt(1, 1), _pt(5, 5)), _pdart(3, 3, _pt(9, 9), _pt(20, 20))])
+    setup = f"const d0 = draftFor({json.dumps(pic)});"
+    assert _call("nextActive(d0, null)", setup) == -1
+    assert _call("noTailNotice(d0, -1)", setup) == "No dart here is waiting for its tail."
+    # even when pointed at a finished dart, its tail is not replaced
+    assert _call("setNoTail(d0, 1) === d0", setup) is True
+    assert _call("noTailNotice(d0, 1)", setup) == "No dart here is waiting for its tail."
+
+
+@needs_node
+def test_no_tail_applies_only_to_a_dart_with_a_tip_and_no_tail():
+    pic = _picture(1, [_pdart(1)])
+    setup = f"let d = draftFor({json.dumps(pic)});"
+    assert _call("noTailNotice(d, 0)", setup) == "Place the tip first."
+    setup += "d = placePoint(d, 0, 5, 6, true);"
+    assert _call("noTailNotice(d, 0)", setup) is None
+    assert _call("noTailNotice(setNoTail(d, 0), 0)", setup) == "No dart here is waiting for its tail."
+
+
+@needs_node
+def test_gone_is_not_offered_on_a_darts_home_picture():
+    view = {"darts": [{"dart_id": 1, "home": 1}, {"dart_id": 2, "home": 2}]}
+    pic2 = _picture(2, [_pdart(1, 1, _pt(1, 1)), _pdart(2)])
+    setup = f"const view = {json.dumps(view)}; const p = {json.dumps(pic2)};"
+    assert _call("canGone(view, p, 1)", setup) is True
+    assert _call("canGone(view, p, 2)", setup) is False
+
+
+@needs_node
+def test_a_refused_save_reloads_and_a_network_failure_retries():
+    assert _call("saveFailure({status: 400, message: 'dart 2 is not in this picture'})")["reload"] is True
+    msg = _call("saveFailure({status: 400, message: 'dart 2 is not in this picture'})")["message"]
+    assert "dart 2 is not in this picture" in msg and "round changed" in msg
+    assert _call("saveFailure({offline: true, message: 'cannot reach the server'})")["reload"] is False
+    assert _call("saveFailure({status: 500, message: 'HTTP 500'})")["reload"] is False
+
+
+def test_the_kit_uses_these_helpers():
+    assert "noTailNotice(S.draft, i)" in KIT_UI_JS
+    assert "canGone(S.view, p, e.dart_id)" in KIT_UI_JS
+    assert "saveFailure(e)" in KIT_UI_JS

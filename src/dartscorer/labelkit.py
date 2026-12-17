@@ -75,9 +75,18 @@ function placePoint(draft, index, x, y, seen) {
   return draft;
 }
 
+// Why "No tail" cannot apply to the dart at `index` (-1: none), or null when it can: the dart
+// needs its tip and no tail decided yet. A tail already placed or already "none" is never replaced.
+function noTailNotice(draft, index) {
+  const e = index >= 0 ? draft[index] : null;
+  if (!e || e.inherited || e.state === "gone") return "No dart here is waiting for its tail.";
+  if (!e.tip) return "Place the tip first.";
+  if (e.tail !== null && e.tail !== undefined) return "No dart here is waiting for its tail.";
+  return null;
+}
+
 function setNoTail(draft, index) {
-  const e = draft[index];
-  if (!e || e.inherited || e.state === "gone" || !e.tip) return draft;
+  if (noTailNotice(draft, index) !== null) return draft;
   return withEntry(draft, index, {tail: {none: true}, dirty: true});
 }
 
@@ -224,6 +233,21 @@ function checkNote(check, segment, calibrated) {
   if (e !== null && e !== undefined) parts.push("model " + e + (calibrated && check.error_mm !== null && check.error_mm !== undefined ? " mm" : " px") + " off");
   if (check.agrees === false && check.click_segment) parts.push("click is in " + check.click_segment + (segment ? ", the record says " + segment : ""));
   return parts.join(" · ");
+}
+
+// "Gone" is offered for a dart only on a picture that is not its home (where it first appears).
+function canGone(view, picture, dartId) {
+  return !view.darts.some(function (d) { return d.dart_id === dartId && d.home === picture.picture; });
+}
+
+// What a failed save means. A 400 is the server refusing the body (the round changed under the kit:
+// a dart was deleted elsewhere), so retrying the same body cannot work; anything else keeps its retry.
+function saveFailure(e) {
+  if (e && e.status === 400 && !e.offline) {
+    return {reload: true, message: "Not saved: " + e.message + ". The round changed, so it was reloaded "
+      + "and the unsaved points on this picture were dropped. Click the darts again."};
+  }
+  return {reload: false, message: "Not saved: " + (e && e.message) + "."};
 }
 
 // Darts a `gone` line keeps out of this picture, as the server lists them: [{dart_id, name, since}].
@@ -482,7 +506,13 @@ const LabelKit = {mount: function (container, opts) {
     catch (e) {
       if (S.destroyed) return false;
       S.saving = false;
-      S.error = "Not saved: " + e.message + ". " + (hint || "Your points are still here; press Enter to try again.");
+      const fail = saveFailure(e);
+      if (fail.reload) {
+        // the server refused the body: reload the round and say so; Enter has nothing to retry
+        load(undefined, true).then(() => { if (!S.destroyed) { S.error = fail.message; renderAll(); } });
+        return false;
+      }
+      S.error = fail.message + " " + (hint || "Your points are still here; press Enter to try again.");
       // The retry belongs to this picture only; on any other picture it does nothing.
       if (e.offline) S.offline = () => { const c = picture(); if (c && c.picture === pid) save(advance, extra, hint); };
       renderAll();
@@ -503,7 +533,10 @@ const LabelKit = {mount: function (container, opts) {
     try { await post({width: S.nat.w, height: S.nat.h, darts: [{dart_id: d.dart_id, state: "cleared"}], picture: null}, d.since); }
     catch (e) {
       if (S.destroyed) return;
-      S.saving = false; S.error = "Not saved: " + e.message + ". Press Bring back to try again."; renderAll(); return;
+      S.saving = false;
+      const fail = saveFailure(e);
+      if (fail.reload) { load(undefined, true).then(() => { if (!S.destroyed) { S.error = fail.message; renderAll(); } }); return; }
+      S.error = fail.message + " Press Bring back to try again."; renderAll(); return;
     }
     S.saving = false;
     if (!S.destroyed) openPicture(S.pi);
@@ -556,9 +589,9 @@ const LabelKit = {mount: function (container, opts) {
       }
       case "notail": {
         const i = active();
-        const cur = i >= 0 ? i : S.draft.findIndex(e => !e.inherited && e.tip && e.state !== "gone");
-        if (cur < 0 || !S.draft[cur].tip) { S.notice = "Place the tip first."; renderAll(); return; }
-        edit(setNoTail(S.draft, cur));
+        const why = noTailNotice(S.draft, i);
+        if (why !== null) { S.notice = why; renderAll(); return; }
+        edit(setNoTail(S.draft, i));
         return;
       }
       case "guess": S.guessNext = !S.guessNext; renderAll(); return;
@@ -904,7 +937,7 @@ const LabelKit = {mount: function (container, opts) {
         const btns = el("div", "lk-dbtns");
         if (e.inherited) btns.appendChild(rowButton("Moved", "This dart was knocked or moved: click it again on this picture", () => { S.pick = i; edit(markMoved(S.draft, i)); S.pick = i; renderAll(); }));
         else if (e.tip && e.state !== "gone") btns.appendChild(rowButton("Redo", "Take its points away and click it again", () => { S.pick = i; edit(markMoved(S.draft, i)); S.pick = i; renderAll(); }));
-        if (e.state !== "gone") btns.appendChild(rowButton("Gone", "This dart is no longer in the board from this picture on", () => edit(markGone(S.draft, i))));
+        if (e.state !== "gone" && canGone(S.view, p, e.dart_id)) btns.appendChild(rowButton("Gone", "This dart is no longer in the board from this picture on", () => edit(markGone(S.draft, i))));
         row.appendChild(btns);
       }
       if (editable && isUnfinished(e)) row.addEventListener("click", () => { S.pick = i; renderAll(); });
@@ -938,7 +971,7 @@ const LabelKit = {mount: function (container, opts) {
       const b = button(def, d.act === "act" ? "lk-primary" : "");
       if (d.act === "guess" && S.guessNext) b.classList.add("lk-on");
       if (d.act === "undo") b.disabled = !S.history.length;
-      if (d.act === "notail") b.disabled = !(S.draft.some(e => !e.inherited && e.tip && e.state !== "gone"));
+      if (d.act === "notail") b.disabled = noTailNotice(S.draft, active()) !== null;
       if (busy() || S.img !== "ok") { if (d.act !== "undo" && d.act !== "guess") b.disabled = d.act === "act" ? S.img === "loading" || S.saving : true; }
       foot.appendChild(b);
     });
