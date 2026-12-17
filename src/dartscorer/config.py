@@ -272,8 +272,11 @@ SCORER_CONFIRM_RADIUS_PX = 4.0
 # A dart already scored is assumed to be the detection within this distance
 # (pixels). Kept tight so a mis-scored dart cannot absorb a real one elsewhere.
 SCORER_MATCH_RADIUS_PX = 12.0
-# Confidence floor for the extra look when the player forces a dart the scorer missed.
-FORCE_DART_CONF = 0.02
+# Confidence floor for the extra look when the player forces a dart the scorer
+# missed. A weaker box opens the typed prompt instead. It was 0.02 until
+# 0.12.1: both darts forced from a box below 0.15 were ghosts on another
+# dart's barrel and had to be corrected.
+FORCE_DART_CONF = 0.2
 FORCE_DART_COOLDOWN_S = 1.5   # SPACE is ignored this long after the last SPACE press (held key, double tap)
 # A box cut off by the picture's edge AND lying beyond the board's rim is not a
 # dart: where the crop cuts through the rim the tip model sees a dart that is

@@ -549,3 +549,10 @@ def test_force_drops_the_unsettled_candidate_it_replaces():
     for _ in range(6):
         assert t.update([{"tip": (70, 70)}]) == []
     assert t.count == 1
+
+
+def test_force_floor_is_above_the_ghost_boxes_seen_in_play():
+    # Darts forced from boxes at 0.082 and 0.149 both sat on another dart's
+    # barrel; a box that weak must open the typed prompt instead.
+    from dartscorer import config
+    assert 0.149 < config.FORCE_DART_CONF < config.YOLO_DEFAULT_CONF
