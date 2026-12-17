@@ -134,18 +134,12 @@ def _check_picture(base_dir, frame, width, height, tips, skipped):
 
 
 def _covered(new):
-    """Pictures the new label file has any line for, cleared ones included."""
+    """Pictures the new label file has any line for, cleared ones included.
+    Pass labels already cut to one round by `dartlabels.for_round`: a line
+    written for another file than the dart's current picture is ignored
+    everywhere else, so it does not count here either."""
     covered = {k[1] for k in new["darts"]} | set(new["pictures"])
     return covered | {k[1] for k in new["cleared"]["darts"]} | set(new["cleared"]["pictures"])
-
-
-def _old_only(old, new, adapted):
-    """Old `labelled`/`excluded` lines the new system has nothing to say about:
-    no line of any kind in the new file for the picture (a dart line keyed to it,
-    a picture line, a cleared key) and not adapted into a round."""
-    covered = _covered(new)
-    covered |= {k[1] for k in adapted["darts"]} | set(adapted["pictures"])
-    return {d: line for d, line in old.items() if d not in covered}
 
 
 def collect_play_frames(labels_path, dart_labels_path=None, db_path=None, guessed=True):
@@ -167,15 +161,15 @@ def collect_play_frames(labels_path, dart_labels_path=None, db_path=None, guesse
             dart_labels_path = dartlabels.labels_path_for(db_path)
         rounds = record.read_label_rounds(db_path)
         new = dartlabels.read(Path(dart_labels_path))
-        adapted_all = {"darts": {}, "pictures": {}, "cleared": {"darts": set(), "pictures": set()}}
+        handled = set()   # pictures the new system decides, by lines or by adapting old ones
         for round_ in rounds:
             adapted = dartlabels.adapt_old(round_, old)
-            covered = _covered(new)
+            covered = _covered(dartlabels.for_round(round_, new))
+            handled |= covered
             adapted = {"darts": {k: v for k, v in adapted["darts"].items() if k[1] not in covered},
                        "pictures": {k: v for k, v in adapted["pictures"].items() if k not in covered},
                        "cleared": adapted["cleared"]}
-            adapted_all["darts"].update(adapted["darts"])
-            adapted_all["pictures"].update(adapted["pictures"])
+            handled |= {k[1] for k in adapted["darts"]} | set(adapted["pictures"])
             labels = dartlabels.for_round(round_, dartlabels.merge(new, adapted))
             pics, why = dartlabels.usable_pictures(round_, labels)
             skipped.update(why)
@@ -203,7 +197,7 @@ def collect_play_frames(labels_path, dart_labels_path=None, db_path=None, guesse
                     "origin": "old labels" if from_old else "dart labels",
                     "darts": [{"tip_x": t["x"], "tip_y": t["y"], "segment": t.get("segment"),
                                "guessed": not t["seen"]} for t in tips]}
-        old = _old_only(old, new, adapted_all)
+        old = {d: line for d, line in old.items() if d not in handled}
     for _, line in sorted(old.items()):
         if line["state"] == "excluded":
             skipped["excluded by hand"] += 1
@@ -335,8 +329,8 @@ def main():
                         help="Leave out frames clicked on the labelling page")
     parser.add_argument("--labels", type=Path, default=config.RECORD_LABELS_PATH,
                         help="Play label file (default: beside the dart record)")
-    parser.add_argument("--dart-labels", type=Path, default=config.DART_LABELS_PATH,
-                        help="Dart label file (default: beside the dart record)")
+    parser.add_argument("--dart-labels", type=Path, default=None,
+                        help="Dart label file (default: beside the --db record)")
     parser.add_argument("--db", type=Path, default=config.RECORD_DB_PATH,
                         help="The dart record, read only, to resolve dart labels "
                              "(default: the real record)")
@@ -356,7 +350,11 @@ def main():
                                      trusted_only=not args.include_unverified)
     play, play_skipped = {}, Counter()
     use_record = Path(args.db).is_file()
+    if args.dart_labels is None:
+        args.dart_labels = dartlabels.labels_path_for(args.db)
     if not args.no_play:
+        if not use_record and Path(args.dart_labels).exists():
+            print(f"Dart labels not used: the dart record was not found at {args.db}.")
         for path in (args.labels, args.dart_labels if use_record else None):
             if path is not None and Path(path).exists():
                 label_files.append(label_source(path))
