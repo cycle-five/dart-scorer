@@ -266,7 +266,7 @@ const LK_NAV = [
 ];
 
 // LabelKit.mount(container, {roundId, startDartId, editable, onSaved(roundView), onClose(),
-//   onNextRound(), onPrevRound(), onReady()}) -> {destroy(), hasUnsaved(), close(), placeAt(x, y, seen), lensAt(x, y)}
+//   onNextRound(), onPrevRound(), canNextRound(), canPrevRound(), onReady()}) -> {destroy(), hasUnsaved(), close(), placeAt(x, y, seen), lensAt(x, y)}
 // The container needs a size of its own (the kit fills it) and is emptied. A callback that is
 // absent hides its button and key. `close()` asks about unsaved points, then calls onClose.
 // `leave(go)` runs `go` now, or after the same question when points are unsaved (a host that
@@ -427,7 +427,7 @@ const LabelKit = {mount: function (container, opts) {
     if (!unsaved()) { go(); return; }
     S.confirm = {text: "This picture has unsaved points.", options: [
       {label: "Save, then go", run: async () => { S.confirm = null; if (await save(false)) go(); }},
-      {label: "Discard and go", run: () => { S.confirm = null; go(); }},
+      {label: "Discard and go", run: () => { S.confirm = null; if (picture()) { S.draft = draftFor(picture()); S.history = []; } go(); }},
       {label: "Stay", run: () => { S.confirm = null; renderAll(); }},
     ]};
     renderAll();
@@ -436,17 +436,27 @@ const LabelKit = {mount: function (container, opts) {
     if (i < 0 || i >= pictures().length || i === S.pi) return;
     leave(() => openPicture(i));
   }
-  function nextRound() { if (opts.onNextRound) leave(() => opts.onNextRound()); }
-  function prevRound() { if (opts.onPrevRound) leave(() => opts.onPrevRound()); }
+  // `canNextRound` / `canPrevRound` (optional, return false at the end of a list): the host is told at once,
+  // with no question about unsaved points, since nothing will be left.
+  function nextRound() {
+    if (!opts.onNextRound) return;
+    if (opts.canNextRound && !opts.canNextRound()) { opts.onNextRound(); return; }
+    leave(() => opts.onNextRound());
+  }
+  function prevRound() {
+    if (!opts.onPrevRound) return;
+    if (opts.canPrevRound && !opts.canPrevRound()) { opts.onPrevRound(); return; }
+    leave(() => opts.onPrevRound());
+  }
   function forward() { if (!isLast()) openPicture(S.pi + 1); else if (opts.onNextRound) opts.onNextRound(); else renderAll(); }
 
   // ---- saving ----
   // POST one save to `pid` (default: the current picture). Returns the round view, or null when the
-  // kit was destroyed while the request ran (then nothing is touched and no callback fires).
+  // kit was destroyed while the request ran (then only `onSaved` is told, so the host's counts stay true).
   async function post(bodyObj, pid) {
     const target = pid !== undefined ? pid : picture().picture;
     const r = await api("POST", "/api/pictures/" + target + "/labels", bodyObj);
-    if (S.destroyed) return null;
+    if (S.destroyed) { if (opts.onSaved) opts.onSaved(r.round); return null; }
     S.view = r.round;
     if (opts.onSaved) opts.onSaved(r.round);
     return r.round;
@@ -530,6 +540,8 @@ const LabelKit = {mount: function (container, opts) {
 
   function run(action) {
     if (ONCE_ACTIONS.indexOf(action) >= 0 && busy()) return;
+    // While a save is in flight nothing may leave the picture (a second bar would open).
+    if (S.saving && ["close", "next-round", "prev-round", "next-picture", "prev-picture"].indexOf(action) >= 0) return;
     const editing = ["act", "notail", "undo", "guess", "exclude", "clear"].indexOf(action) >= 0;
     if (editing && !editable) { if (action !== "act") return; }
     if (action !== "act") { if (S.confirmEmpty) { S.confirmEmpty = false; S.notice = null; } }

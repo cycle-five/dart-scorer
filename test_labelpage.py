@@ -81,3 +81,11 @@ def test_every_kit_key_has_a_button_on_the_page():
     assert actions
     for action in actions:
         assert f'act: "{action}"' in KIT_SCRIPT, action
+
+
+def test_open_in_history_and_navigation_guards():
+    assert '"Open in History"' in LABEL_PAGE_JS and "navigate(openInHistory)" in LABEL_PAGE_JS
+    assert '"/?session=" + r.session_id + "&round=" + r.number' in LABEL_PAGE_JS
+    assert "if (S.loading) return;" in LABEL_PAGE_JS            # nothing while a queue load is in flight
+    assert "navigate(S.offline)" in LABEL_PAGE_JS               # retry asks about unsaved points too
+    assert "canNextRound" in LABEL_PAGE_JS and "canPrevRound" in LABEL_PAGE_JS

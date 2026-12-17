@@ -46,7 +46,13 @@ async function api(path) {
 function shown() { return S.queue ? S.queue.rounds : []; }
 function firstTodo() { return shown().find(r => r.status !== "labelled") || null; }
 // Leaving the open round for another list or round: the kit asks about unsaved points first.
-function navigate(go) { if (kit) kit.leave(go); else go(); }
+// Nothing happens while a queue load is in flight (a half-loaded list must not be navigated).
+function navigate(go) { if (S.loading) return; if (kit) kit.leave(go); else go(); }
+function roundIndex() { return shown().findIndex(r => r.id === S.roundId); }
+function openInHistory() {
+  const r = shown().find(x => x.id === S.roundId);
+  if (r) location.href = "/?session=" + r.session_id + "&round=" + r.number;
+}
 function destroyKit() { if (kit) { kit.destroy(); kit = null; } }
 
 async function guard(fn) {
@@ -82,6 +88,8 @@ function openRound(id) {
     onSaved: onSaved,
     onNextRound: () => moveRound(1),
     onPrevRound: () => moveRound(-1),
+    canNextRound: () => roundIndex() < shown().length - 1,
+    canPrevRound: () => roundIndex() > 0,
   });
   const row = $("queue").querySelector(".qr.sel");
   if (row) row.scrollIntoView({block: "nearest"});
@@ -154,6 +162,13 @@ function renderBar() {
     });
   });
   bar.appendChild(todo);
+  if (S.roundId !== null) {
+    const hist = el("button", null, "Open in History");
+    hist.type = "button";
+    hist.title = "Show this round in the History page";
+    hist.addEventListener("click", () => { hist.blur(); navigate(openInHistory); });
+    bar.appendChild(hist);
+  }
   bar.appendChild(el("span", "note", S.notice || "")).id = "note";
   bar.appendChild(el("span", "progress", "")).id = "progress";
   renderProgress();
@@ -203,7 +218,7 @@ function renderAll() {
     else if (S.queue && S.queue.rounds.length === 0) msg = "Nothing matches this filter.";
     else if (S.queue) msg = "Pick a round.";
     $("empty").replaceChildren(el("div", S.offline ? "banner" : null, msg));
-    if (S.offline) { const r = el("button", null, "retry"); r.addEventListener("click", () => S.offline()); $("empty").appendChild(r); }
+    if (S.offline) { const r = el("button", null, "retry"); r.addEventListener("click", () => navigate(S.offline)); $("empty").appendChild(r); }
     if (S.notice) $("empty").appendChild(el("div", "banner", S.notice));
   }
   renderQueue();

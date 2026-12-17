@@ -626,7 +626,11 @@ def test_history_page_label_parts():
     assert "LabelKit.mount(box, { roundId, editable: true, onClose: closeLayer })" in PAGE
     assert 'q.has("label")' in PAGE
     # the page behind the layer neither draws nor takes keys while it is open
-    assert "if (state.layer) { state.layer.stale = true; return; }" in PAGE
+    assert "if (state.layer) return;       // the layer is open" in PAGE
+    assert "stale" not in PAGE.split("// ---- the label layer")[1]
+    # inert behind the layer, focus in and back to the chip
+    assert "root.inert = true" in PAGE and "root.inert = false" in PAGE
+    assert "host.focus()" in PAGE and "data-lchip" in PAGE
     assert 'document.addEventListener("keydown", ev => {\n  if (state.layer) return;' in PAGE
     # the layer lives outside #root, so a redraw cannot destroy it
     assert "document.body.appendChild(host)" in PAGE and "root.replaceChildren" in PAGE

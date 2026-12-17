@@ -364,3 +364,13 @@ def test_the_picked_dart_keeps_its_clicks_before_the_own_dart():
 
 def test_a_host_can_ask_the_kit_before_it_changes_the_round_itself():
     assert "leave: function (go) { if (!S.destroyed) leave(go); }" in KIT_UI_JS
+
+
+def test_kit_fix_round_text():
+    assert "canNextRound()" in KIT_UI_JS and "opts.canPrevRound && !opts.canPrevRound()" in KIT_UI_JS
+    assert 'if (S.saving && ["close", "next-round", "prev-round", "next-picture", "prev-picture"]' in KIT_UI_JS
+    assert "if (S.destroyed) { if (opts.onSaved) opts.onSaved(r.round); return null; }" in KIT_UI_JS
+
+
+def test_discard_forgets_the_points_before_going():
+    assert 'run: () => { S.confirm = null; if (picture()) { S.draft = draftFor(picture()); S.history = []; } go(); }' in KIT_UI_JS

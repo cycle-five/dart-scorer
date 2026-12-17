@@ -610,6 +610,7 @@ function buildLabelChip(r) {
   if (!r.label || r.label.round === "none") return null;
   const b = el("button", "lchip " + r.label.round, statusWord(r.label.round) + " " + r.label.labelled + "/" + r.label.of);
   b.type = "button";
+  b.dataset.lchip = String(r.id);
   b.title = "Open this round's labels: tips and tails";
   b.addEventListener("click", ev => { ev.stopPropagation(); openLayer(r.id); });
   return b;
@@ -980,7 +981,7 @@ function buildAll() {
 }
 
 function render() {
-  if (state.layer) { state.layer.stale = true; return; }   // the layer is open: draw again when it closes
+  if (state.layer) return;       // the layer is open: closeLayer draws again
   const y = state.scrollTop ? 0 : window.scrollY;
   state.scrollTop = false;
   const active = document.activeElement;
@@ -1012,15 +1013,19 @@ function render() {
 // answers keys (the kit takes its own); closing it draws the page again with the new status.
 function openLayer(roundId) {
   if (state.layer) return;
-  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();   // or the kit's Enter would press the chip
+  const opener = document.activeElement;
+  if (opener && opener.blur) opener.blur();   // or the kit's Enter would press the chip
   const host = el("div");
   host.id = "lklayer";
   const box = el("div", "lkhost");
   host.appendChild(box);
   document.body.appendChild(host);
   document.body.style.overflow = "hidden";
-  state.layer = { roundId, kit: null, host, stale: false };
+  state.layer = { roundId, kit: null, host, opener };
+  root.inert = true;             // nothing behind the layer can be tabbed to or pressed
   state.layer.kit = LabelKit.mount(box, { roundId, editable: true, onClose: closeLayer });
+  host.tabIndex = -1;
+  host.focus();                  // keys and Tab start inside the layer
 }
 function closeLayer() {
   const l = state.layer;
@@ -1029,8 +1034,12 @@ function closeLayer() {
   if (l.kit) l.kit.destroy();
   l.host.remove();
   document.body.style.overflow = "";
+  root.inert = false;
   render();
-  refresh();
+  // back to the chip that opened it (found by its round; the page is drawn again after the refresh too)
+  const toChip = () => { const c = root.querySelector('[data-lchip="' + l.roundId + '"]'); if (c) c.focus(); };
+  toChip();
+  refresh().then(() => { if (!state.layer && !typing()) toChip(); });
 }
 window.addEventListener("beforeunload", ev => {
   if (state.layer && state.layer.kit && state.layer.kit.hasUnsaved()) { ev.preventDefault(); ev.returnValue = ""; }
