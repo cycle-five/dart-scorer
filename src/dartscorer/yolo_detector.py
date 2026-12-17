@@ -189,6 +189,20 @@ def _estimate_tip(bbox, board_center):
     return best_pt
 
 
+def pick_forced(detections, confirmed, exclusion_radius):
+    """The strongest detection further than exclusion_radius from every
+    confirmed dart's tip, or None."""
+    tips = [d["tip"] for d in confirmed if d.get("tip") is not None]
+    best = None
+    for det in detections:
+        if any(math.hypot(det["tip"][0] - t[0], det["tip"][1] - t[1]) <= exclusion_radius
+               for t in tips):
+            continue
+        if best is None or det["yolo_confidence"] > best["yolo_confidence"]:
+            best = det
+    return best
+
+
 class DartTracker:
     """Decides which detections are newly landed darts.
 
@@ -232,10 +246,33 @@ class DartTracker:
         """The scored dart this detection belongs to, or None if it is new."""
         best, best_d = None, self.match_radius
         for dart in self.confirmed.values():
+            if dart["tip"] is None:
+                continue
             d = self._dist(dart["tip"], det["tip"])
             if d <= best_d:
                 best, best_d = dart, d
         return best
+
+    @property
+    def has_seen_dart(self):
+        """True once the model itself has confirmed a dart (not only forced ones)."""
+        return any(not d.get("forced") for d in self.confirmed.values())
+
+    def force(self, det):
+        """Take a dart as confirmed at once (the model missed it, or it was typed).
+
+        det["tip"] may be None. Returns the dart with "ordinal" and "forced"
+        set, or None when the round already holds max_darts.
+        """
+        if self.count >= self.max_darts:
+            return None
+        det["ordinal"] = self.count + 1
+        det["forced"] = True
+        self.confirmed[det["ordinal"]] = det
+        if det.get("tip") is not None:
+            self.candidates = [c for c in self.candidates
+                               if self._dist(c["tip"], det["tip"]) > self.confirm_radius]
+        return det
 
     def update(self, detections):
         """Feed one frame of detections; return darts that just became confirmed.
@@ -245,6 +282,8 @@ class DartTracker:
         # 1. Detections that are darts we already scored.
         free = list(range(len(detections)))
         for dart in self.confirmed.values():
+            if dart["tip"] is None:
+                continue
             best, best_d = None, self.match_radius
             for i in free:
                 d = self._dist(dart["tip"], detections[i]["tip"])
@@ -333,6 +372,60 @@ class YOLODartDetector:
         # Tracks which detections are darts scored in the current round
         self.tracker = DartTracker(score_fn=self._score_settled if self.tip_model else None)
 
+    def _tip_detections(self, frame, conf):
+        """Tip-model detection dicts at confidence `conf`, edge phantoms dropped."""
+        results = self.model.predict(
+            frame, conf=conf, iou=self.iou, device=self.device, verbose=False,
+        )
+        detections = []
+        if not results or results[0].boxes is None or len(results[0].boxes) == 0:
+            return detections
+        for tx, ty, yolo_conf, (x1, y1, x2, y2) in tips_from_result(results[0]):
+            tip = (int(round(tx)), int(round(ty)))
+            try:
+                scored = score_tip((tx, ty), self.homography, self.crop_offset)
+            except Exception:
+                scored = score_tip((tx, ty), None)
+            if is_edge_artifact((x1, y1, x2, y2), frame.shape, scored["classification"]):
+                continue
+            detections.append({
+                "tip": tip,
+                "tip_f": (tx, ty),
+                "bbox": (int(x1), int(y1), int(x2), int(y2)),
+                "yolo_confidence": yolo_conf,
+                "yolo_class": "dart",
+                "classification": scored["classification"],
+                "segment": scored["segment"],
+                "score": scored["score"],
+                "label": scored["label"],
+                "confidence": scored["confidence"],
+                "geo_agrees": True,
+            })
+        return detections
+
+    def force_dart(self, frame):
+        """Record the dart the scorer missed: look again at a very low
+        confidence, take the strongest box that is not a scored dart.
+
+        Tip model only. Never raises; returns the confirmed dart or None.
+        """
+        if not self.tip_model:
+            return None
+        try:
+            dets = self._tip_detections(frame, config.FORCE_DART_CONF)
+            # One tip box wide: a ghost box on a scored dart's barrel must not
+            # be scored again, and a typed prompt is the cheap outcome.
+            radius = max(self.tracker.match_radius, config.TIP_BOX_FRAC * frame.shape[1])
+            det = pick_forced(dets, self.tracker.confirmed.values(), radius)
+            if det is None:
+                return None
+            return self.tracker.force(det)
+        except Exception as e:
+            if not getattr(self, "_force_failure_told", False):
+                self._force_failure_told = True
+                print(f"force dart: the second look failed ({e})")
+            return None
+
     def process_frame(self, frame):
         """Run YOLO inference + geometry classification on a frame.
 
@@ -350,6 +443,9 @@ class YOLODartDetector:
                 label: human-readable label
                 confidence: geometry confidence (0-1)
         """
+        if self.tip_model:
+            return self._tip_detections(frame, self.conf)
+
         results = self.model.predict(
             frame,
             conf=self.conf,
@@ -364,30 +460,6 @@ class YOLODartDetector:
 
         result = results[0]
         if result.boxes is None or len(result.boxes) == 0:
-            return detections
-
-        if self.tip_model:
-            for tx, ty, yolo_conf, (x1, y1, x2, y2) in tips_from_result(result):
-                tip = (int(round(tx)), int(round(ty)))
-                try:
-                    scored = score_tip((tx, ty), self.homography, self.crop_offset)
-                except Exception:
-                    scored = score_tip((tx, ty), None)
-                if is_edge_artifact((x1, y1, x2, y2), frame.shape, scored["classification"]):
-                    continue
-                detections.append({
-                    "tip": tip,
-                    "tip_f": (tx, ty),
-                    "bbox": (int(x1), int(y1), int(x2), int(y2)),
-                    "yolo_confidence": yolo_conf,
-                    "yolo_class": "dart",
-                    "classification": scored["classification"],
-                    "segment": scored["segment"],
-                    "score": scored["score"],
-                    "label": scored["label"],
-                    "confidence": scored["confidence"],
-                    "geo_agrees": True,
-                })
             return detections
 
         for box in result.boxes:
@@ -490,6 +562,8 @@ class YOLODartDetector:
         """
         half = max(6, int(round(config.TIP_BOX_FRAC * out.shape[1] / 2)))
         for ordinal, dart in self.tracker.confirmed.items():
+            if dart["tip"] is None:
+                continue
             tx, ty = dart["tip"]
             geo_conf = dart["confidence"]
             color = (0, 255, 0) if geo_conf > config.GEO_CONF_MODERATE else (0, 255, 255)
@@ -558,6 +632,8 @@ class YOLODartDetector:
 
         # Draw confirmed darts
         for ordinal, dart in self.confirmed_darts.items():
+            if dart["tip"] is None:
+                continue   # a typed dart has no tip to mark
             tx, ty = dart["tip"]
             color = config.DART_ORDINAL_COLORS.get(ordinal, (255, 255, 255))
             cv2.circle(out, (tx, ty), 8, color, 2)

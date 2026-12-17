@@ -451,7 +451,8 @@ class Record:
             )
         return self.get_dart(dart_id)
 
-    def add_missed_dart(self, round_id: int, text: str, position: int | None = None) -> dict:
+    def add_missed_dart(self, round_id: int, text: str, position: int | None = None,
+                        frame_path: str | None = None) -> dict:
         with self._write() as db:
             if db.execute("SELECT 1 FROM rounds WHERE id = ?", (round_id,)).fetchone() is None:
                 raise NotFound(f"No round {round_id}")
@@ -467,9 +468,9 @@ class Record:
             now = time.time()
             cur = db.execute(
                 """INSERT INTO darts (round_id, position, created_at, segment, score,
-                       status, reviewed_at)
-                   VALUES (?, ?, ?, ?, ?, 'added', ?)""",
-                (round_id, position, now, segment, segment_score(segment), now),
+                       status, reviewed_at, frame_path)
+                   VALUES (?, ?, ?, ?, ?, 'added', ?, ?)""",
+                (round_id, position, now, segment, segment_score(segment), now, frame_path),
             )
             dart_id = cur.lastrowid
         return self.get_dart(dart_id)

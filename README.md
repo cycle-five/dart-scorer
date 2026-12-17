@@ -210,6 +210,8 @@ uv run python scorer.py --game 501
 uv run python scorer.py --game 301 --conf 0.3
 ```
 
+If the scorer misses a dart, press `SPACE` in the scorer window. It looks again at a very low confidence and records the strongest box that is not a dart already scored. If it finds nothing, type the segment (`t20`, `d16`, `s5`, `sb`, `db`, `m`) and press ENTER, or ESC to cancel; the dart is saved as an added dart with its picture and no tip. A round made only of such darts does not end by itself: press `p` when you pull the darts: the round ends once the board looks empty (`r` would also reset a game). A held or double-tapped SPACE records only one dart. `y` and `n` work on a typed dart.
+
 Every scored dart is saved to a local record. `uv run scorer` serves a history page (default port 8766, `--no-web` to disable) where you can review, correct, delete and add darts; `uv run dartboard` serves the same page without the scorer. A Stats view (press `s`; `h` returns to History) shows averages, where darts land and scorer accuracy for this session, today or all time.
 
 The live window lights up the board cell each dart landed in and flashes the round's total when the third dart lands or the darts are pulled; `--no-fx` turns this off. `uv run python scripts/preview_fx.py --frame IMG --calibration NPZ --out DIR` renders it on a saved frame.

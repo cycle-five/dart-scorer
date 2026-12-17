@@ -867,3 +867,12 @@ def test_label_round_lists_every_dart_in_capture_order(tmp_path):
     assert out["session_started_at"] > 0 and out["started_at"] > 0
     assert rec.label_round(rid + 99) is None
     rec.close()
+
+
+def test_add_missed_dart_keeps_its_frame(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    rid = rec.start_round(rec.start_session("w.pt", "tip"))
+    d = rec.add_missed_dart(rid, "t20", frame_path="frames/s1/r1_1.jpg")
+    assert d["frame_path"] == "frames/s1/r1_1.jpg"
+    assert d["status"] == "added" and d["tip_x"] is None and d["model_segment"] is None
+    assert rec.add_missed_dart(rid, "s1")["frame_path"] is None
