@@ -99,11 +99,6 @@ def append_labels(path, entries: list[dict]) -> None:
             f.write(text)
 
 
-def append_label(path, entry: dict) -> None:
-    """Add one line, in a single write, creating the directory if needed."""
-    append_labels(path, [entry])
-
-
 # -- filters -----------------------------------------------------------
 
 def matches(filter_name: str, dart: dict) -> bool:

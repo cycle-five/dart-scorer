@@ -154,44 +154,52 @@ uv run python train.py --restore "before-doubles-push"
 
 ### Labelling play frames
 
-Normal play saves a picture for every scored dart, but those pictures are not training data yet: only tips you clicked yourself are. The Label page lets you click the true tips on play frames so they can be used to train the tip model.
+Normal play saves a picture for every scored dart, but those pictures are not training data yet: only tips you clicked yourself are. You can click the true tip, and the back of the flight (the tail), of each dart on those pictures, so they can be used to train the tip model. A label belongs to a dart, not to a picture: you click it once, on the picture where it landed, and the later pictures of the round carry it forward.
 
-1. Open the page. `uv run scorer` serves it on the same port as the history page, and so does `uv run dartboard`. It is the third tab, "Label"; from the history page, press `l`.
-2. Pick what to go through with the chips at the top. Newest rounds come first.
+You can label from two places, and both use the same labelling part:
 
-   | Chip | Shows rounds with at least one dart that is |
-   |------|---------------------------------------------|
-   | Everything | any dart |
-   | Reviewed | one you have confirmed, corrected, deleted or added |
-   | Model was wrong | one you corrected, deleted or added |
-   | Unsure | one the history page flags as unsure |
-   | Unsure, was right | flagged unsure, and you confirmed it |
-   | Unsure, was wrong | flagged unsure, and you corrected or deleted it |
+- **History.** Each round has a chip beside its name ("not labelled", "partly labelled 1/3", "labelled 3/3") and each dart a small mark. Click the chip to open that round's pictures over the page; Escape or Close returns. `/?label=<round id>` opens it directly.
+- **Label page.** `uv run scorer` serves it on the same port as the history page, and so does `uv run dartboard`. It is the third tab, "Label"; from the history page, press `l`. A column of rounds sits beside the pictures. The chips at the top choose what to go through (newest first):
 
-   The session picker limits the list to one session. "To do only" hides rounds where every frame is already labelled or skipped; it is on by default.
-3. Click the tip of every dart in the picture: where the steel point enters the board, not the end of the barrel. The lens beside the picture shows the area under the pointer at six times. You are shown the whole round, not one dart, because every tip in a picture has to be clicked, including darts thrown earlier in the round. A frame you have not labelled starts with the tips from the nearest earlier labelled frame of the round; nothing is saved until you save.
-4. Save with Enter or Space (a frame with no tips at all asks for a second Enter; holding a key does nothing). After saving, the model's tips are drawn in amber with a line to your click, and the frame's row says how far off it was, and warns when your click lands in a different bed than the record says, when a dart has no click near it, or when the number of tips differs from what the record expects. The model's tip is not shown for a frame until you have saved it. After the last frame of a round the page stays so you can read the check; press Enter again for the next round.
+  | Chip | Shows rounds with at least one dart that is |
+  |------|---------------------------------------------|
+  | Everything | any dart |
+  | Reviewed | one you have confirmed, corrected, deleted or added |
+  | Model was wrong | one you corrected, deleted or added |
+  | Unsure | one the history page flags as unsure |
+  | Unsure, was right | flagged unsure, and you confirmed it |
+  | Unsure, was wrong | flagged unsure, and you corrected or deleted it |
+  | Unlabelled | a round that is not yet fully labelled |
+
+  The session picker limits the list to one session. "To do" jumps to the first round in the list that is not fully labelled. "Open in History" opens the round on the history page.
+
+To label a round:
+
+1. Click the tip of the first dart: where the steel point enters the board, not the end of the barrel. The lens beside the picture shows the area under the pointer at five times.
+2. Click its tail: the centre of the back end of the flight. If you cannot see the point (a dart hidden behind another dart's flight), Shift+click, or press "Hidden (guess)" first, and place it where it must be; it is stored as guessed. If a tail cannot be placed at all (out of the picture), press "No tail".
+3. The next dart in the picture becomes the active one; click its row to jump to another. Darts from earlier pictures of the round are drawn in white and carry their labels forward. If a later dart knocked one, press "Moved" on it and click it again on this picture. "Gone" says it is no longer on the board from this picture on, and "Bring back" undoes that. "Redo" takes your points off a dart you just clicked.
+4. "Save and next" (Enter) saves the picture's changes and goes to the next picture, then the next round. After saving, the model's tip is drawn in amber with a line to your click, and a note says how far off it was and warns when your click lands in a different bed than the record says. The model's tip is not shown for a dart until you have saved a label for it. A picture with no darts of its own (a phantom) saves as "checked" when it is right; an empty picture needs a second deliberate Enter, and then counts as an example of an empty board. "Skip picture" leaves a picture out of training (hand in shot, dart half out).
 
 | Key | Action |
 |-----|--------|
-| Click | Add a tip |
-| Right-click | Remove the nearest tip |
-| Z or Backspace | Remove the tip you added most recently on this frame (does nothing when only carried or saved tips remain) |
-| Enter / Space | Save the frame and go on |
-| X or Delete | Skip the frame (hand in shot, dart half out) and go on; after a round's last frame it goes to the next round |
-| U | Clear the frame's label |
-| J, K or the arrow keys | Next or previous frame |
-| N / P, or PageDown / PageUp | Next or previous round |
-| O | Open this round in History |
-| H / S | History / Stats |
+| Click | Place the tip, then the tail, of the active dart |
+| Shift+click | Place a guessed (hidden) point |
+| Right-click | Remove the nearest point |
+| Enter | Save and go on |
+| Space | No tail for the active dart |
+| Backspace | Undo the last point |
+| Delete | Skip the picture |
+| Arrow keys | Previous or next picture |
+| PageDown / PageUp | Next or previous round |
+| Escape | Close (on History) |
 
-Every action also has a button under the zoom lens. If your browser has a keyboard-navigation extension such as Vimium, it takes the letter keys before the page sees them (X closes the tab). Use the buttons or Delete, Backspace, the arrows and PageDown / PageUp, or add the scorer's address (`http://127.0.0.1:8766/*`) to the extension's excluded pages; that also frees the history page's keys.
+Every action also has a button. The keys are all ones that keyboard-navigation extensions such as Vimium leave alone (they take the letter keys before the page sees them, and `x` closes the tab); there is no letter-key shortcut. Holding a key does nothing: Enter, Delete and Space act once per press. Nothing is written until you save, and leaving a picture with unsaved points asks first.
 
 The check shows pixels always. It shows millimetres and beds only for sessions that started after the board calibration was last written, because earlier sessions were recorded against a different calibration.
 
-Labels are written to `data/play_labels.jsonl`, beside the record (beside the database when you run `dartboard --db`). The file is append-only and the newest line for a frame wins. Delete it to start over. The label page never changes the dart record.
+Labels are written to `data/dart_labels.jsonl`, beside the record (beside the database when you run `dartboard --db`). The file is append-only and the newest line wins. Delete it to start over. Labelling never changes the dart record. Labels from the older Label page (`data/play_labels.jsonl`) are still read and still used, but nothing writes that file any more; those darts show as "tip only" until you add their tails. Tails are stored but no model uses them yet.
 
-`uv run python scripts/build_tip_dataset.py` includes the clicked play frames by default when the file exists. `--no-play` leaves them out, and `--labels PATH` reads a different file.
+`uv run python scripts/build_tip_dataset.py` includes the labelled play frames by default. It reads the dart record (read only; `--db PATH` names a different one) to know which darts are in each picture, and the label file beside it (`--dart-labels PATH`). `--no-guessed` leaves out pictures that hold a guessed tip. `--no-play` leaves out all play frames, and `--labels PATH` reads a different old label file.
 
 `scripts/eval_tip.py` judges play frames from every session against the current calibration, so use `--from YYYYMMDD` to keep to sessions recorded since the last calibration. For frames from before the camera moved, `--calibration data/board_homography.<timestamp>.npz` scores with the calibration that was in use then (`calibrate` keeps each replaced file under the time it was replaced). `--calibration by-time` does that per frame, for a test split that spans several camera positions; the scoring header lists how many frames each file scored.
 
@@ -378,8 +386,10 @@ dartscorer/
 ├── audio_trigger.py          # ML audio dart classifier (MFCC + RandomForest)
 ├── window_manager.py         # Persistent OpenCV window sizes
 │
-├── playlabels.py             # Play-frame label file, filters, queue, check after saving
-├── labelpage.py              # The Label page (/label) for clicking tips on play frames
+├── dartlabels.py             # Dart labels (tip and tail per dart): file, resolve, status, save, queue
+├── labelkit.py               # The labelling part used by History and the Label page
+├── playlabels.py             # Old play_labels.jsonl (read only) and point pairing
+├── labelpage.py              # The Label page (/label): filters, round queue, hosts the kit
 │
 ├── convert_v1_to_v3.py       # V1 (189-class) → V3 (63-class) label conversion
 ├── convert_v1_data.py        # V1 → V2 conversion (historical)
@@ -399,7 +409,8 @@ dartscorer/
     ├── audio/
     │   ├── samples/          # Audio clips (.npy)
     │   └── dart_classifier.pkl → .joblib
-    ├── play_labels.jsonl     # Clicked tips on play frames (append-only)
+    ├── dart_labels.jsonl     # Clicked tips and tails per dart (append-only)
+    ├── play_labels.jsonl     # Older clicked tips on play frames (no longer written)
     ├── lens_params.npz       # Camera intrinsics
     ├── board_homography.npz  # Perspective transform
     └── crop_roi.npz          # Crop region

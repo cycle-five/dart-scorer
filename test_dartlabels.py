@@ -597,7 +597,7 @@ def test_label_store_merges_the_old_file_and_honours_clear(tmp_path):
 
     new_path, old_path = tmp_path / "dart_labels.jsonl", tmp_path / "play_labels.jsonl"
     old = _old(3, [(305, 298, "S3"), (101, 99, "S1"), (198, 203, "S2")])
-    playlabels.append_label(old_path, {k: v for k, v in old.items()})
+    playlabels.append_labels(old_path, [dict(old)])
     store = dl.LabelStore(new_path, old_path)
     r = _three()
     assert sorted(store.labels_for(r)["darts"]) == [(1, 3), (2, 3), (3, 3)]

@@ -28,10 +28,10 @@ def round_of(*darts, started=100.0):
 
 def test_read_labels_newest_wins_and_cleared_drops(tmp_path):
     p = tmp_path / "l.jsonl"
-    playlabels.append_label(p, {"dart_id": 7, "state": "labelled", "tips": []})
-    playlabels.append_label(p, {"dart_id": 7, "state": "excluded", "tips": []})
+    playlabels.append_labels(p, [{"dart_id": 7, "state": "labelled", "tips": []}])
+    playlabels.append_labels(p, [{"dart_id": 7, "state": "excluded", "tips": []}])
     assert playlabels.read_labels(p)[7]["state"] == "excluded"
-    playlabels.append_label(p, {"dart_id": 7, "state": "cleared", "tips": []})
+    playlabels.append_labels(p, [{"dart_id": 7, "state": "cleared", "tips": []}])
     assert playlabels.read_labels(p) == {}
 
 
@@ -47,9 +47,9 @@ def test_read_labels_without_a_file_is_empty(tmp_path):
     assert playlabels.read_labels(tmp_path / "none.jsonl") == {}
 
 
-def test_append_label_creates_the_directory_and_one_line(tmp_path):
+def test_append_labels_creates_the_directory_and_one_line(tmp_path):
     p = tmp_path / "deep" / "l.jsonl"
-    playlabels.append_label(p, {"dart_id": 1, "state": "excluded", "tips": []})
+    playlabels.append_labels(p, [{"dart_id": 1, "state": "excluded", "tips": []}])
     lines = p.read_text().splitlines()
     assert len(lines) == 1 and json.loads(lines[0])["dart_id"] == 1
 
@@ -57,7 +57,7 @@ def test_append_label_creates_the_directory_and_one_line(tmp_path):
 def test_append_after_a_torn_line_keeps_the_new_line_whole(tmp_path):
     p = tmp_path / "l.jsonl"
     p.write_text('{"dart_id": 2, "sta')
-    playlabels.append_label(p, {"dart_id": 3, "state": "excluded", "tips": []})
+    playlabels.append_labels(p, [{"dart_id": 3, "state": "excluded", "tips": []}])
     assert set(playlabels.read_labels(p)) == {3}
 
 
