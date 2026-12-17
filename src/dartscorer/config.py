@@ -459,7 +459,8 @@ RECORD_FRAMES_DIR = PROJECT_ROOT / "data" / "frames"
 RECORD_LABELS_NAME = "play_labels.jsonl"
 RECORD_LABELS_PATH = RECORD_DB_PATH.parent / RECORD_LABELS_NAME
 LABEL_MATCH_MAX_FRAC = 0.06  # of the picture width: a click pairs with a model tip this close
-LABEL_MAX_TIPS = 12
+DART_LABELS_NAME = "dart_labels.jsonl"
+LABEL_MAX_DARTS = 12
 WEB_PORT = 8766
 
 # ---------------------------------------------------------------------------
@@ -508,6 +509,7 @@ STORE_INCLUDE = (
     "data/v3/unlabeled.jsonl",
     "data/frames",
     "data/play_labels.jsonl",
+    "data/dart_labels.jsonl",
     "data/audio",
     "data/verified",
     "data/verified.jsonl",

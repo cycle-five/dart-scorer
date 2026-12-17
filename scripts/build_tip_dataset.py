@@ -16,9 +16,11 @@ the board is D16", which breaks when the camera moves and starves rare
 segments. Here every dart is the same class, and the board homography turns
 the predicted tip into a segment.
 
-Frames clicked on the labelling page (play_labels.jsonl, beside the dart
-record) join as a second source unless --no-play is given. Their pictures are
-JPEGs, they carry no dart boxes, and a dart may have no known segment.
+Dart labels (dart_labels.jsonl, beside the dart record, resolved against the
+record read-only) and older play labels (play_labels.jsonl) join as a second
+source unless --no-play is given. Their pictures are JPEGs, they carry no dart
+boxes, and a dart may have no known segment. --no-guessed leaves out pictures
+holding a tip that was guessed rather than seen.
 
 Frames are used only when their annotation agrees with the label file
 (same number of on-board darts). Misses are kept: they are still darts.
@@ -40,6 +42,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import sys
 from collections import Counter
 from pathlib import Path
@@ -49,7 +52,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import cv2  # noqa: E402
 
 from dartscorer import config  # noqa: E402
+from dartscorer import dartlabels  # noqa: E402
 from dartscorer import playlabels  # noqa: E402
+from dartscorer import record  # noqa: E402
 from dartscorer import tipdata  # noqa: E402
 
 
@@ -103,42 +108,111 @@ def collect_frames(src_dir, trusted_only=True):
     return frames, skipped
 
 
-def collect_play_frames(labels_path):
-    """Select usable play-labelled frames. Returns ({stem: record}, Counter)."""
+def _check_picture(base_dir, frame, width, height, tips, skipped):
+    """The file checks every play picture passes. Returns (path, w, h) or None."""
+    img = base_dir / frame
+    try:
+        img.resolve().relative_to(base_dir.resolve())
+    except ValueError:
+        skipped["frame outside the record directory"] += 1
+        return None
+    if not img.is_file():
+        skipped["image missing"] += 1
+        return None
+    pic = cv2.imread(str(img))
+    if pic is None:
+        skipped["image missing"] += 1
+        return None
+    h, w = pic.shape[:2]
+    if (w, h) != (width, height):
+        skipped["size changed"] += 1
+        return None
+    if any(not (0 <= x < w and 0 <= y < h) for x, y in tips):
+        skipped["tip outside image"] += 1
+        return None
+    return img, w, h
+
+
+def _covered(new):
+    """Pictures the new label file has any line for, cleared ones included.
+    Pass labels already cut to one round by `dartlabels.for_round`: a line
+    written for another file than the dart's current picture is ignored
+    everywhere else, so it does not count here either."""
+    covered = {k[1] for k in new["darts"]} | set(new["pictures"])
+    return covered | {k[1] for k in new["cleared"]["darts"]} | set(new["cleared"]["pictures"])
+
+
+def collect_play_frames(labels_path, dart_labels_path=None, db_path=None, guessed=True):
+    """Select usable play-labelled frames. Returns ({stem: record}, Counter).
+
+    With a record at `db_path`, dart labels (plus the old file, adapted) decide
+    every picture of every round; an old picture the new system knows nothing
+    about is then added as before. Without a record: the old file only.
+    `guessed=False` skips a picture holding a tip marked as guessed. Each record
+    carries "origin": "dart labels", or "old labels" when every tip came from an
+    old-file line. Raises sqlite3.Error when the record cannot be read.
+    """
     labels_path = Path(labels_path)
     frames, skipped = {}, Counter()
-    for _, line in sorted(playlabels.read_labels(labels_path).items()):
+    old = playlabels.read_labels(labels_path)
+    if db_path is not None and Path(db_path).is_file():
+        db_path = Path(db_path)
+        if dart_labels_path is None:
+            dart_labels_path = dartlabels.labels_path_for(db_path)
+        rounds = record.read_label_rounds(db_path)
+        new = dartlabels.read(Path(dart_labels_path))
+        handled = set()   # pictures the new system decides, by lines or by adapting old ones
+        for round_ in rounds:
+            adapted = dartlabels.adapt_old(round_, old)
+            # `covered` only keeps the old-file fallback off a picture the new file speaks about;
+            # the labels are resolved by the one function the server uses.
+            handled |= _covered(dartlabels.for_round(round_, new))
+            handled |= {k[1] for k in adapted["darts"]} | set(adapted["pictures"])
+            labels = dartlabels.labels_for_round(round_, new, old)
+            pics, why = dartlabels.usable_pictures(round_, labels)
+            skipped.update(why)
+            resolved = dartlabels.resolve(round_, labels)
+            for pic in pics:
+                tips = pic["tips"]
+                got = _check_picture(db_path.parent, pic["frame"], pic["width"],
+                                     pic["height"], [(t["x"], t["y"]) for t in tips], skipped)
+                if got is None:
+                    continue
+                img, w, h = got
+                if not guessed and any(not t["seen"] for t in tips):
+                    skipped["guessed tip"] += 1
+                    continue
+                stem = tipdata.play_stem(pic["taken_at"], w, h)
+                if stem in frames:
+                    skipped["duplicate stem"] += 1
+                    continue
+                entries = resolved.get(pic["picture"], [])
+                pline = labels["pictures"].get(pic["picture"])
+                from_old = (all(e["legacy"] for e in entries) if entries
+                            else bool(pline and pline.get("legacy")))
+                frames[stem] = {
+                    "w": w, "h": h, "boxes": [], "image": img, "round": pic["round_id"],
+                    "origin": "old labels" if from_old else "dart labels",
+                    "darts": [{"tip_x": t["x"], "tip_y": t["y"], "segment": t.get("segment"),
+                               "guessed": not t["seen"]} for t in tips]}
+        old = {d: line for d, line in old.items() if d not in handled}
+    for _, line in sorted(old.items()):
         if line["state"] == "excluded":
             skipped["excluded by hand"] += 1
             continue
-        img = labels_path.parent / line["frame"]
-        try:
-            img.resolve().relative_to(labels_path.parent.resolve())
-        except ValueError:
-            skipped["frame outside the record directory"] += 1
-            continue
-        if not img.is_file():
-            skipped["image missing"] += 1
-            continue
-        pic = cv2.imread(str(img))
-        if pic is None:
-            skipped["image missing"] += 1
-            continue
-        h, w = pic.shape[:2]
-        if (w, h) != (line["width"], line["height"]):
-            skipped["size changed"] += 1
-            continue
         darts = [{"tip_x": t["x"], "tip_y": t["y"], "segment": t.get("segment")}
                  for t in line["tips"]]
-        if any(not (0 <= d["tip_x"] < w and 0 <= d["tip_y"] < h) for d in darts):
-            skipped["tip outside image"] += 1
+        got = _check_picture(labels_path.parent, line["frame"], line["width"],
+                             line["height"], [(d["tip_x"], d["tip_y"]) for d in darts], skipped)
+        if got is None:
             continue
+        img, w, h = got
         stem = tipdata.play_stem(line["taken_at"], w, h)
         if stem in frames:
             skipped["duplicate stem"] += 1
             continue
         frames[stem] = {"w": w, "h": h, "darts": darts, "boxes": [], "image": img,
-                        "round": line["round_id"]}
+                        "round": line["round_id"], "origin": "old labels"}
     return frames, skipped
 
 
@@ -253,6 +327,14 @@ def main():
                         help="Leave out frames clicked on the labelling page")
     parser.add_argument("--labels", type=Path, default=config.RECORD_LABELS_PATH,
                         help="Play label file (default: beside the dart record)")
+    parser.add_argument("--dart-labels", type=Path, default=None,
+                        help="Dart label file (default: beside the --db record)")
+    parser.add_argument("--db", type=Path, default=config.RECORD_DB_PATH,
+                        help="The dart record, read only, to resolve dart labels "
+                             "(default: the real record)")
+    parser.add_argument("--no-guessed", action="store_true",
+                        help="Leave out pictures holding a tip that was guessed, "
+                             "not seen")
     parser.add_argument("--stats", action="store_true", help="Report only, write nothing")
     args = parser.parse_args()
 
@@ -265,10 +347,24 @@ def main():
     frames, skipped = collect_frames(config.DATASET_DIR,
                                      trusted_only=not args.include_unverified)
     play, play_skipped = {}, Counter()
-    if not args.no_play and Path(args.labels).exists():
-        label_files.append(label_source(args.labels))
-        label_paths.append(Path(args.labels))
-        play, play_skipped = collect_play_frames(args.labels)
+    use_record = Path(args.db).is_file()
+    if args.dart_labels is None:
+        args.dart_labels = dartlabels.labels_path_for(args.db)
+    if not args.no_play:
+        if not use_record and Path(args.dart_labels).exists():
+            print(f"Dart labels not used: the dart record was not found at {args.db}.")
+        for path in (args.labels, args.dart_labels if use_record else None):
+            if path is not None and Path(path).exists():
+                label_files.append(label_source(path))
+                label_paths.append(Path(path))
+        if Path(args.labels).exists() or use_record:
+            try:
+                play, play_skipped = collect_play_frames(
+                    args.labels, args.dart_labels, args.db if use_record else None,
+                    guessed=not args.no_guessed)
+            except sqlite3.Error as e:
+                sys.exit(f"Cannot read the dart record ({e}). Stop the scorer, or "
+                         "try again in a moment.")
     frames.update(play)
     if not frames:
         print("No frames with clicked tips yet. Throw some rounds:")
@@ -280,7 +376,9 @@ def main():
     for reason, n in skipped.most_common():
         print(f"  skipped {n:5d}  {reason}")
     if play or play_skipped:
-        print(f"Play frames used: {len(play)}")
+        from_old = sum(r["origin"] == "old labels" for r in play.values())
+        print(f"Play frames used: {len(play)}  "
+              f"({len(play) - from_old} from dart labels, {from_old} from old labels)")
         for reason, n in play_skipped.most_common():
             print(f"  skipped {n:5d}  {reason}  (play)")
 
@@ -319,7 +417,9 @@ def main():
                   sources={"labels": label_files,
                            "frames": {"click": sum(s not in play for s in train),
                                       "play": sum(s in play for s in train)},
-                           "include_unverified": bool(args.include_unverified)})
+                           "include_unverified": bool(args.include_unverified),
+                           "guessed_tips": sum(d.get("guessed", False)
+                                               for s in train for d in frames[s]["darts"])})
     print(f"\nWrote {config.TIP_DATASET_DIR} ({args.format}).")
     print("Next: uv run train --tip")
 

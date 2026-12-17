@@ -12,13 +12,15 @@ import re
 import socket
 import sys
 import threading
+import time
 import traceback
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import config, playlabels, stats
+from . import config, dartlabels, playlabels, stats
+from .labelkit import KIT_PAGE
 from .labelpage import LABEL_PAGE
 from .overlaypage import BOARD_PAGE, SCORE_PAGE
 from .record import NotFound, Record, RecordError
@@ -28,8 +30,8 @@ _SESSION = re.compile(r"/api/sessions/(\d+)")
 _FRAME = re.compile(r"/api/darts/(\d+)/frame")
 _DART_ACTION = re.compile(r"/api/darts/(\d+)/(confirm|correct|delete|restore)")
 _ROUND_DARTS = re.compile(r"/api/rounds/(\d+)/darts")
-_LABEL_ROUND = re.compile(r"/api/label/rounds/(\d+)")
-_LABEL_FRAME = re.compile(r"/api/label/frames/(\d+)")
+_ROUND_LABELS = re.compile(r"/api/rounds/(\d+)/labels")
+_PICTURE_LABELS = re.compile(r"/api/pictures/(\d+)/labels")
 _DIGITS = re.compile(r"\d+")
 MAX_BODY = 65536
 # A 1x1 transparent GIF: the overlay pages fetch it to learn whether the scorer is up.
@@ -52,7 +54,8 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, addr, handler, db_path, frames_dir, live=None,
-                 mapping=None, calibrated_at=None, labels_path=None):
+                 mapping=None, calibrated_at=None, labels_path=None,
+                 dart_labels_path=None):
         self.live = live
         self.db_path = Path(config.RECORD_DB_PATH if db_path is None else db_path)
         self.frames_dir = Path(config.RECORD_FRAMES_DIR if frames_dir is None else frames_dir)
@@ -60,6 +63,9 @@ class _Server(ThreadingHTTPServer):
         self.calibrated_at = calibrated_at
         self.labels_path = Path(playlabels.labels_path_for(self.db_path)
                                 if labels_path is None else labels_path)
+        self.dart_labels_path = Path(dartlabels.labels_path_for(self.db_path)
+                                     if dart_labels_path is None else dart_labels_path)
+        self.label_store = dartlabels.LabelStore(self.dart_labels_path, self.labels_path)
         super().__init__(addr, handler)
 
 
@@ -161,16 +167,20 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/label":
             self._send(200, LABEL_PAGE.encode("utf-8"), "text/html; charset=utf-8")
             return
-        m = _LABEL_ROUND.fullmatch(path)
+        if path == "/labelkit":
+            self._send(200, KIT_PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            return
+        m = _ROUND_LABELS.fullmatch(path)
         if m:
-            self._label_round(int(m[1]))
+            self._round_labels(int(m[1]))
             return
         if path == "/":
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
             return
         if path == "/api/version":
             with self._record() as rec:
-                self._json(200, {"version": rec.version()})
+                version = rec.version()
+            self._json(200, {"version": self._version_text(version)})
             return
         if path == "/api/sessions":
             with self._record() as rec:
@@ -189,6 +199,7 @@ class _Handler(BaseHTTPRequestHandler):
             if session is None:
                 self._error(404, "unknown session")
             else:
+                self._add_label_status(session)
                 self._json(200, session)
             return
         m = _FRAME.fullmatch(path)
@@ -300,38 +311,73 @@ class _Handler(BaseHTTPRequestHandler):
         if session != "all" and not _DIGITS.fullmatch(session):
             self._error(400, "session must be 'all' or a session id")
             return
-        if values["filter"] not in playlabels.FILTERS:
+        if values["filter"] not in dartlabels.FILTERS:
             self._error(400, f"Unknown filter '{values['filter']}'")
             return
         with self._record() as rec:
             if session != "all" and not rec.session_exists(int(session)):
                 self._error(404, "unknown session")
                 return
-            rows = rec.label_rows(None if session == "all" else int(session))
-        labels = playlabels.read_labels(self.server.labels_path)
-        self._json(200, playlabels.queue(rows, labels, values["filter"]))
+            sid = None if session == "all" else int(session)
+            rounds = rec.label_rounds(sid)
+        result = dartlabels.queue(rounds, self.server.label_store, values["filter"])
+        self._json(200, result)
 
-    def _label_round(self, round_id: int) -> None:
+    def _round_labels(self, round_id: int) -> None:
         with self._record() as rec:
             round_ = rec.label_round(round_id)
         if round_ is None:
             self._error(404, "unknown round")
             return
-        labels = playlabels.read_labels(self.server.labels_path)
-        self._json(200, playlabels.round_view(
-            round_, labels, self.server.mapping, self.server.calibrated_at))
+        self._json(200, self._round_view(round_))
 
-    def _label_save(self, dart_id: int) -> None:
+    def _round_view(self, round_: dict) -> dict:
+        store = self.server.label_store
+        return dartlabels.round_view(
+            round_, store.labels_for(round_), self.server.mapping,
+            self.server.calibrated_at, store.old_labels())
+
+    def _picture_save(self, dart_id: int) -> None:
         body = self._read_object(allow_empty=False)
         with self._record() as rec:
             dart = rec.get_dart(dart_id)
-            round_ = None if dart is None else rec.label_round(dart["round_id"])
+            if dart is None or not dart["frame_path"]:
+                self._error(404, "no such picture")
+                return
+            round_ = rec.label_round(dart["round_id"])
         if round_ is None:
-            self._error(404, "unknown dart")
+            self._error(404, "unknown round")
             return
-        frame = playlabels.save(self.server.labels_path, round_, dart_id, body,
-                                self.server.mapping, self.server.calibrated_at)
-        self._json(200, {"frame": frame})
+        dartlabels.save(self.server.dart_labels_path, round_, dart_id, body, time.time)
+        self._json(200, {"round": self._round_view(round_)})
+
+    def _version_text(self, version: int) -> str:
+        """The record's version plus both label files' size and time, so a save moves it."""
+        parts = [str(version)]
+        for path in (self.server.dart_labels_path, self.server.labels_path):
+            stamp = dartlabels.file_stamp(path)
+            parts.append("-" if stamp is None else f"{stamp[0]}.{stamp[1]}")
+        return "-".join(parts)
+
+    def _add_label_status(self, session: dict) -> None:
+        """Label status on each round and dart of a session payload; never fails the page."""
+        try:
+            with self._record() as rec:
+                rounds = {r["id"]: r for r in rec.label_rounds(session["id"])}
+            store = self.server.label_store
+            for r in session["rounds"]:
+                full = rounds.get(r["id"])
+                if full is None:
+                    continue
+                st = store.status_for(full)
+                r["label"] = {"round": st["round"], "labelled": st["labelled"], "of": st["of"]}
+                for d in r["darts"]:
+                    d["label"] = st["darts"].get(d["id"])
+        except Exception:
+            for r in session.get("rounds", []):
+                r.pop("label", None)
+                for d in r.get("darts", []):
+                    d.pop("label", None)
 
     def _frame(self, dart_id: int) -> None:
         with self._record() as rec:
@@ -370,9 +416,9 @@ class _Handler(BaseHTTPRequestHandler):
                     dart = getattr(rec, action)(dart_id)
             self._json(200, {"dart": dart})
             return
-        m = _LABEL_FRAME.fullmatch(path)
+        m = _PICTURE_LABELS.fullmatch(path)
         if m:
-            self._label_save(int(m[1]))
+            self._picture_save(int(m[1]))
             return
         m = _ROUND_DARTS.fullmatch(path)
         if m:
@@ -424,7 +470,7 @@ class _OpenRecord:
 
 def make_server(port: int = config.WEB_PORT, db_path=None, frames_dir=None,
                 live=None, mapping=None, calibrated_at=None,
-                labels_path=None) -> ThreadingHTTPServer:
+                labels_path=None, dart_labels_path=None) -> ThreadingHTTPServer:
     """Bind 127.0.0.1:port (0 = ephemeral). Raises OSError if the port is taken.
 
     ``live`` is the scorer's LiveHub (None: the overlay routes answer 503).
@@ -432,7 +478,7 @@ def make_server(port: int = config.WEB_PORT, db_path=None, frames_dir=None,
     label page check clicks against the board; ``labels_path`` defaults to the
     label file beside the database."""
     return _Server(("127.0.0.1", port), _Handler, db_path, frames_dir, live,
-                   mapping, calibrated_at, labels_path)
+                   mapping, calibrated_at, labels_path, dart_labels_path)
 
 
 def start_in_thread(port: int = config.WEB_PORT, db_path=None, frames_dir=None, live=None,

@@ -67,12 +67,14 @@ def test_default_rules_on_a_project_shaped_tree(tmp_path):
         "data/tip/t.txt", "data/frames/1/f.png", "data/dartscorer.db",
         "data/dartscorer.db-wal", "data/board_homography.20261204_194159.npz",
         "data/crop_roi.npz", "data/demo/demo.db", "data/play_labels.jsonl",
+        "data/dart_labels.jsonl",
     ]:
         touch(tmp_path, rel)
     got = select(tmp_path, config.STORE_INCLUDE, config.STORE_EXCLUDE)
     assert got == [
         "data/board_homography.20261204_194159.npz",
         "data/crop_roi.npz",
+        "data/dart_labels.jsonl",
         "data/frames/1/f.png",
         "data/play_labels.jsonl",
         "data/v3/images/a.png",

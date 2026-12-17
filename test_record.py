@@ -836,23 +836,6 @@ def test_round_darts_are_live_in_position_order(tmp_path):
     assert rec.round_darts(rid + 99) == []
 
 
-def test_label_rows_newest_round_first_with_frame_flag(tmp_path):
-    rec = Record(tmp_path / "r.db")
-    s1 = rec.start_session("w.pt", "tip")
-    r1 = rec.start_round(s1)
-    a = rec.add_scored_dart(r1, segment="S20", tip=(1, 2), yolo_confidence=.9, geo_confidence=1.0,
-                            geo_agrees=True, frame_path="frames/1/a.jpg")
-    r2 = rec.start_round(s1)
-    b = rec.add_scored_dart(r2, segment="S5", tip=(3, 4), yolo_confidence=.9, geo_confidence=.2,
-                            geo_agrees=False)
-    rows = rec.label_rows()
-    assert [r["id"] for r in rows] == [b["id"], a["id"]]
-    assert rows[1]["has_frame"] is True and rows[0]["has_frame"] is False
-    assert rows[0]["geo_agrees"] is False and rows[0]["round_number"] == 2
-    assert rec.label_rows(session_id=s1 + 1) == []
-    rec.close()
-
-
 def test_label_round_lists_every_dart_in_capture_order(tmp_path):
     rec = Record(tmp_path / "r.db")
     sid, rid = new_round(rec)
@@ -876,3 +859,68 @@ def test_add_missed_dart_keeps_its_frame(tmp_path):
     assert d["frame_path"] == "frames/s1/r1_1.jpg"
     assert d["status"] == "added" and d["tip_x"] is None and d["model_segment"] is None
     assert rec.add_missed_dart(rid, "s1")["frame_path"] is None
+
+
+def _two_rounds(path):
+    rec = Record(path)
+    sid = rec.start_session("w.pt", "tip")
+    r1 = rec.start_round(sid)
+    rec.add_scored_dart(r1, segment="S9", tip=(10, 20), yolo_confidence=0.9,
+                        geo_confidence=1.0, geo_agrees=True, frame_path="frames/a.jpg")
+    d2 = rec.add_scored_dart(r1, segment="S5", tip=(30, 40), yolo_confidence=0.9,
+                             geo_confidence=1.0, geo_agrees=True)
+    rec.delete(d2["id"])
+    r2 = rec.start_round(sid)
+    rec.add_scored_dart(r2, segment="T20", tip=(50, 60), yolo_confidence=0.9,
+                        geo_confidence=1.0, geo_agrees=True, frame_path="frames/b.jpg")
+    return rec, sid, r1, r2
+
+
+def test_label_rounds_newest_first_with_darts(tmp_path):
+    rec, sid, r1, r2 = _two_rounds(tmp_path / "r.db")
+    got = rec.label_rounds()
+    assert [r["id"] for r in got] == [r2, r1]
+    assert got[1] == rec.label_round(r1)
+    assert [d["status"] for d in got[1]["darts"]] == ["unreviewed", "deleted"]
+    assert got[1]["session_started_at"] is not None
+    other = rec.start_session("w.pt", "tip")
+    rec.start_round(other)
+    assert [r["id"] for r in rec.label_rounds(sid)] == [r2, r1]
+    assert len(rec.label_rounds()) == 3
+    rec.close()
+
+
+def test_read_label_rounds_is_read_only(tmp_path):
+    from dartscorer.record import read_label_rounds
+
+    path = tmp_path / "r.db"
+    rec, sid, r1, r2 = _two_rounds(path)
+    rec.close()
+    import os
+    before_files = sorted(os.listdir(tmp_path))
+    before_bytes = path.read_bytes()
+    got = read_label_rounds(path)
+    assert [r["id"] for r in got] == [r1, r2]
+    assert got[0]["darts"][0]["frame_path"] == "frames/a.jpg"
+    assert sorted(os.listdir(tmp_path)) == before_files
+    assert path.read_bytes() == before_bytes
+    gone = tmp_path / "sub" / "none.db"
+    with pytest.raises(FileNotFoundError):
+        read_label_rounds(gone)
+    assert not gone.parent.exists()
+
+
+def test_read_label_rounds_beside_an_open_record_sees_its_rows(tmp_path):
+    from dartscorer.record import read_label_rounds
+
+    path = tmp_path / "r.db"
+    rec, sid, r1, r2 = _two_rounds(path)
+    try:
+        assert [r["id"] for r in read_label_rounds(path)] == [r1, r2]
+    finally:
+        rec.close()
+
+
+def test_a_dart_whose_round_is_not_listed_is_skipped():
+    rows_r = [{"id": 1, "session_id": 1, "number": 1, "started_at": 1.0, "session_started_at": 0.5}]
+    assert Record._assemble_label_rounds(rows_r, [{"round_id": 2}]) == [{**rows_r[0], "darts": []}]

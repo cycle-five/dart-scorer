@@ -1,10 +1,13 @@
 """The single HTML page served at ``/``: the dart history editor.
 
 One document, inline CSS and JavaScript, no external requests. All dynamic
-text goes into the DOM through ``textContent``.
+text goes into the DOM through ``textContent``. The label kit (``labelkit.py``)
+is part of the document: a round's label chip opens it in a layer over the page.
 """
 
-PAGE = r"""<!doctype html>
+from .labelkit import KIT_CSS, KIT_SCRIPT
+
+_PAGE = r"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -103,14 +106,31 @@ select:disabled { opacity: 0.4; }
 .stats .trend svg { width: 100%; max-width: 600px; }
 .stats .accuracy { color: var(--dim); font-size: 0.85em; }
 .stats .error { color: var(--red); padding: 1rem 0; }
+.round-head .rh { display: inline-flex; align-items: baseline; gap: 1.2ch; }
+.round-head .lchip {
+  font: inherit; font-size: 0.8em; line-height: 1.3; padding: 0 0.8ch; border-radius: 3px; cursor: pointer;
+  background: transparent; color: var(--dim); border: 1px solid var(--line);
+}
+.round-head .lchip:hover { border-color: var(--dim); background: var(--panel); }
+.round-head .lchip.partial { color: var(--amber); border-color: var(--amber); }
+.round-head .lchip.labelled { color: var(--green); border-color: var(--green); }
+.dart .lm { margin-left: 1ch; font-size: 0.75em; color: var(--dim); }
+.dart .lm.labelled { color: var(--green); }
+.dart .lm.tip { color: var(--amber); }
+#lklayer { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 50; background: #12141a; }
+#lklayer .lkhost { width: 100%; height: 100%; }
 @media (max-width: 40rem) {
   .dart { grid-template-columns: 2ch 12ch 3ch 1fr; }
   .dart .pct { display: none; }
 }
+@@KITCSS@@
 </style>
 </head>
 <body>
 <div id="root"></div>
+<script>
+@@KITSCRIPT@@
+</script>
 <script>
 "use strict";
 
@@ -132,6 +152,7 @@ const state = {
   statsError: null, statsErrorFor: null,
   scrollTop: false,              // next render starts at the top (a view switch)
   jump: null,                    // {session, round}: scroll this round into view once loaded
+  layer: null,                   // {roundId, kit, host, stale}: the label kit's layer, while it is open
 };
 const frames = new Map();        // dart id -> {status, img}
 const root = document.getElementById("root");
@@ -152,7 +173,6 @@ function when(t) {
   });
 }
 function sessionLabel(s) { return when(s.started_at) + (s.ended_at === null ? " · live" : ""); }
-function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
 
 // ---- network -----------------------------------------------------------
 
@@ -419,6 +439,17 @@ function buildState(d) {
   return st;
 }
 
+// A small mark after the dart's name, inside the same grid cell, so the columns do not move.
+function buildLabelMark(d) {
+  const marks = { labelled: ["\u25cf", "labelled"], tip: ["\u25d0", "tip only"], unlabelled: ["\u25cb", "not labelled"],
+                  excluded: ["\u2013", "skipped"] };
+  const m = marks[d.label];
+  if (!m) return null;
+  const n = el("span", "lm " + d.label, m[0]);
+  n.title = "label: " + m[1];
+  return n;
+}
+
 function buildDartRow(d) {
   const row = el("div", "dart " + d.status);
   if (d.flag) row.classList.add("flagged");
@@ -427,6 +458,8 @@ function buildDartRow(d) {
   row.dataset.dart = String(d.id);
   row.appendChild(el("span", "pos", d.position === null ? "·" : String(d.position)));
   const name = el("span", "name", d.name);
+  const mark = buildLabelMark(d);
+  if (mark) name.appendChild(mark);
   row.appendChild(name);
   row.appendChild(el("span", "score", String(d.score)));
   row.appendChild(el("span", "pct", "yolo " + pct(d.yolo_confidence)));
@@ -571,12 +604,27 @@ function buildAddBox(round) {
   return wrap;
 }
 
+// The round's label status: words and colour, a real button. No pictures, no chip.
+function buildLabelChip(r) {
+  if (!r.label || r.label.round === "none") return null;
+  const b = el("button", "lchip " + r.label.round, statusWord(r.label.round) + " " + r.label.labelled + "/" + r.label.of);
+  b.type = "button";
+  b.dataset.lchip = String(r.id);
+  b.title = "Open this round's labels: tips and tails";
+  b.addEventListener("click", ev => { ev.stopPropagation(); openLayer(r.id); });
+  return b;
+}
+
 function buildRound(v) {
   const r = v.round;
   const sec = el("section", "round");
   sec.dataset.round = String(r.number);
   const head = el("div", "round-head");
-  head.appendChild(el("span", null, "Round " + r.number));
+  const left = el("span", "rh");
+  left.appendChild(el("span", null, "Round " + r.number));
+  const chip = buildLabelChip(r);
+  if (chip) left.appendChild(chip);
+  head.appendChild(left);
   head.appendChild(el("span", "total", "total " + r.total));
   sec.appendChild(head);
   for (const d of v.darts) {
@@ -932,6 +980,7 @@ function buildAll() {
 }
 
 function render() {
+  if (state.layer) return;       // the layer is open: closeLayer draws again
   const y = state.scrollTop ? 0 : window.scrollY;
   state.scrollTop = false;
   const active = document.activeElement;
@@ -957,6 +1006,44 @@ function render() {
   }
 }
 
+// ---- the label layer ---------------------------------------------------
+
+// The label kit over the whole window. While it is open the page behind neither redraws nor
+// answers keys (the kit takes its own); closing it draws the page again with the new status.
+function openLayer(roundId) {
+  if (state.layer) return;
+  const opener = document.activeElement;
+  if (opener && opener.blur) opener.blur();   // or the kit's Enter would press the chip
+  const host = el("div");
+  host.id = "lklayer";
+  const box = el("div", "lkhost");
+  host.appendChild(box);
+  document.body.appendChild(host);
+  document.body.style.overflow = "hidden";
+  state.layer = { roundId, kit: null, host, opener };
+  root.inert = true;             // nothing behind the layer can be tabbed to or pressed
+  state.layer.kit = LabelKit.mount(box, { roundId, editable: true, onClose: closeLayer });
+  host.tabIndex = -1;
+  host.focus();                  // keys and Tab start inside the layer
+}
+function closeLayer() {
+  const l = state.layer;
+  if (!l) return;
+  state.layer = null;
+  if (l.kit) l.kit.destroy();
+  l.host.remove();
+  document.body.style.overflow = "";
+  root.inert = false;
+  render();
+  // back to the chip that opened it (found by its round; the page is drawn again after the refresh too)
+  const toChip = () => { const c = root.querySelector('[data-lchip="' + l.roundId + '"]'); if (c) c.focus(); };
+  toChip();
+  refresh().then(() => { if (!state.layer && !typing()) toChip(); });
+}
+window.addEventListener("beforeunload", ev => {
+  if (state.layer && state.layer.kit && state.layer.kit.hasUnsaved()) { ev.preventDefault(); ev.returnValue = ""; }
+});
+
 // ---- keyboard ----------------------------------------------------------
 
 function typing() {
@@ -965,6 +1052,7 @@ function typing() {
 }
 
 document.addEventListener("keydown", ev => {
+  if (state.layer) return;       // the label kit has the keys
   if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
   if (ev.key === "Escape" && !typing() && (state.editing || state.adding)) {
     state.editing = null; state.adding = null; render(); return;
@@ -1013,9 +1101,19 @@ function openFromQuery() {
     try { history.replaceState(null, "", location.pathname); } catch (e) { /* ignore */ }
   }
 }
-refresh().then(openFromQuery);
+// Loaded as /?label=<round id>: open that round's labels at once (how stills are taken).
+function openLabelFromQuery() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has("label")) return;
+  const id = parseInt(q.get("label"), 10);
+  try { history.replaceState(null, "", location.pathname + location.hash); } catch (e) { /* ignore */ }
+  if (Number.isInteger(id) && id > 0) openLayer(id);
+}
+refresh().then(openFromQuery).then(openLabelFromQuery);
 setInterval(poll, 1000);
 </script>
 </body>
 </html>
 """
+
+PAGE = _PAGE.replace("@@KITCSS@@", KIT_CSS).replace("@@KITSCRIPT@@", KIT_SCRIPT)
