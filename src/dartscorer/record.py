@@ -557,30 +557,6 @@ class Record:
             out.append(d)
         return out
 
-    def label_rows(self, session_id: int | None = None) -> list[dict]:
-        """Every dart, deleted ones included, flattened for the label queue.
-
-        Newest round first: session id descending, round number descending,
-        then capture order inside the round.
-        """
-        sql = """SELECT d.id, d.round_id, r.session_id, r.number AS round_number,
-                        d.status, d.position, d.geo_confidence, d.geo_agrees,
-                        (d.frame_path IS NOT NULL AND d.frame_path != '') AS has_frame,
-                        d.frame_path
-                   FROM darts d JOIN rounds r ON r.id = d.round_id"""
-        args: list = []
-        if session_id is not None:
-            sql += " WHERE r.session_id = ?"
-            args.append(session_id)
-        sql += " ORDER BY r.session_id DESC, r.number DESC, d.id ASC"
-        out = []
-        for row in self._db.execute(sql, args):
-            d = dict(row)
-            d["geo_agrees"] = None if d["geo_agrees"] is None else bool(d["geo_agrees"])
-            d["has_frame"] = bool(d["has_frame"])
-            out.append(d)
-        return out
-
     @staticmethod
     def _assemble_label_rounds(round_rows, dart_rows) -> list[dict]:
         """Rounds with their darts attached; a dart whose round is not listed is skipped."""

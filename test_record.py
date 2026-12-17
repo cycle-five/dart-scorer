@@ -836,23 +836,6 @@ def test_round_darts_are_live_in_position_order(tmp_path):
     assert rec.round_darts(rid + 99) == []
 
 
-def test_label_rows_newest_round_first_with_frame_flag(tmp_path):
-    rec = Record(tmp_path / "r.db")
-    s1 = rec.start_session("w.pt", "tip")
-    r1 = rec.start_round(s1)
-    a = rec.add_scored_dart(r1, segment="S20", tip=(1, 2), yolo_confidence=.9, geo_confidence=1.0,
-                            geo_agrees=True, frame_path="frames/1/a.jpg")
-    r2 = rec.start_round(s1)
-    b = rec.add_scored_dart(r2, segment="S5", tip=(3, 4), yolo_confidence=.9, geo_confidence=.2,
-                            geo_agrees=False)
-    rows = rec.label_rows()
-    assert [r["id"] for r in rows] == [b["id"], a["id"]]
-    assert rows[1]["has_frame"] is True and rows[0]["has_frame"] is False
-    assert rows[0]["geo_agrees"] is False and rows[0]["round_number"] == 2
-    assert rec.label_rows(session_id=s1 + 1) == []
-    rec.close()
-
-
 def test_label_round_lists_every_dart_in_capture_order(tmp_path):
     rec = Record(tmp_path / "r.db")
     sid, rid = new_round(rec)

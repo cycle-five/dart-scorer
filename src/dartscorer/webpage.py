@@ -173,7 +173,6 @@ function when(t) {
   });
 }
 function sessionLabel(s) { return when(s.started_at) + (s.ended_at === null ? " · live" : ""); }
-function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
 
 // ---- network -----------------------------------------------------------
 

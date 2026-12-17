@@ -780,3 +780,18 @@ def test_label_kit_page_is_served(server):
     assert status == 200
     assert headers["Content-Type"].startswith("text/html")
     assert b"LabelKit.mount" in body and b"<title>Label kit</title>" in body
+
+
+def test_history_script_names_do_not_collide_with_the_kit():
+    # the kit runs in its own <script> before History's: a top-level name both declare
+    # (a const or let against anything) is a SyntaxError that stops the whole History script
+    import re
+
+    from dartscorer.webpage import PAGE
+
+    def names(src):
+        return set(re.findall(r"^(?:function|const|let|var|class)\s+(\w+)", src, re.M))
+
+    own = PAGE.split("</script>\n<script>\n", 1)[1]
+    assert KIT_SCRIPT not in own
+    assert names(own) & names(KIT_SCRIPT) == set()

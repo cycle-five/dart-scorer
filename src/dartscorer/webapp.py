@@ -348,16 +348,14 @@ class _Handler(BaseHTTPRequestHandler):
         if round_ is None:
             self._error(404, "unknown round")
             return
-        store = self.server.label_store
-        dartlabels.save(self.server.dart_labels_path, round_, dart_id, body,
-                        store.labels_for(round_), time.time)
+        dartlabels.save(self.server.dart_labels_path, round_, dart_id, body, time.time)
         self._json(200, {"round": self._round_view(round_)})
 
     def _version_text(self, version: int) -> str:
         """The record's version plus both label files' size and time, so a save moves it."""
         parts = [str(version)]
         for path in (self.server.dart_labels_path, self.server.labels_path):
-            stamp = dartlabels._stamp(path)
+            stamp = dartlabels.file_stamp(path)
             parts.append("-" if stamp is None else f"{stamp[0]}.{stamp[1]}")
         return "-".join(parts)
 

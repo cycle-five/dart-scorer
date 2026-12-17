@@ -347,22 +347,22 @@ def _entry(dart_id, state="labelled", tip=(10, 20, True), tail=None):
 
 
 def _parse(body, picture=3, r=None, labels=None):
-    return dl.parse_save(r or _three(), picture, body, labels or _labels())
+    return dl.parse_save(r or _three(), picture, body)
 
 
 def test_parse_save_gives_dart_lines_then_one_picture_line():
     r = _three()
-    r["darts"][0]["status"] = "corrected"
-    r["darts"][0]["segment"] = "T20"
+    r["darts"][2]["status"] = "corrected"
+    r["darts"][2]["segment"] = "T20"
     r["darts"][1]["status"] = "unreviewed"
-    body = _body(darts=[_entry(1, tail=(30.126, 40, False)),
+    body = _body(darts=[_entry(3, tail=(30.126, 40, False)),
                         _entry(2, tip=(1.005, 2, False), tail="none"),
-                        _entry(3, state="gone", tip=None)],
+                        _entry(1, state="gone", tip=None)],
                  picture="checked")
     lines = _parse(body, r=r)
     assert [l["kind"] for l in lines] == ["dart", "dart", "dart", "picture"]
     a, b, c, pic = lines
-    assert a["dart_id"] == 1 and a["picture"] == 3 and a["state"] == "labelled"
+    assert a["dart_id"] == 3 and a["picture"] == 3 and a["state"] == "labelled"
     assert a["tip"] == {"x": 10, "y": 20, "seen": True}
     assert a["tail"] == {"x": 30.13, "y": 40, "seen": False}
     assert a["segment"] == "T20" and a["source"] == "click"
@@ -418,7 +418,7 @@ BAD = [
 def test_parse_save_refuses_and_save_writes_nothing(tmp_path, name, make, word):
     path = tmp_path / "dart_labels.jsonl"
     with pytest.raises(dl.LabelError) as exc:
-        dl.save(path, _three(), 3, make(), _labels())
+        dl.save(path, _three(), 3, make())
     assert word in str(exc.value)
     assert isinstance(exc.value, RecordError)
     assert not path.exists()
@@ -427,7 +427,7 @@ def test_parse_save_refuses_and_save_writes_nothing(tmp_path, name, make, word):
 def test_parse_save_refuses_a_dart_that_is_not_in_the_picture(tmp_path):
     path = tmp_path / "dart_labels.jsonl"
     with pytest.raises(dl.LabelError, match="in this picture"):
-        dl.save(path, _three(), 1, _body(darts=[_entry(3)]), _labels())
+        dl.save(path, _three(), 1, _body(darts=[_entry(3)]))
     assert not path.exists()
 
 
@@ -441,7 +441,7 @@ def test_parse_save_unknown_picture_is_not_found():
     r = _round([_dart(1, 1), _dart(2, 2, frame=False)])
     for pid in (2, 99):
         with pytest.raises(NotFound):
-            dl.parse_save(r, pid, _body(), _labels())
+            dl.parse_save(r, pid, _body())
 
 
 def test_a_dart_that_is_gone_here_can_still_be_saved_again_on_this_picture():
@@ -452,9 +452,9 @@ def test_a_dart_that_is_gone_here_can_still_be_saved_again_on_this_picture():
 
 def test_save_appends_all_lines_in_one_write(tmp_path):
     path = tmp_path / "dart_labels.jsonl"
-    body = _body(darts=[_entry(1), _entry(2, tail="none"), _entry(3, "gone", None)],
+    body = _body(darts=[_entry(3), _entry(2, tail="none"), _entry(1, "gone", None)],
                  picture="checked")
-    n = dl.save(path, _three(), 3, body, _labels(), now=lambda: 77.5)
+    n = dl.save(path, _three(), 3, body, now=lambda: 77.5)
     assert n == 4
     text = path.read_text()
     assert text.endswith("\n")
@@ -464,21 +464,21 @@ def test_save_appends_all_lines_in_one_write(tmp_path):
     got = dl.read(path)
     assert sorted(got["darts"]) == [(1, 3), (2, 3), (3, 3)] and 3 in got["pictures"]
     assert dl.save(path, _three(), 3, _body(darts=[_entry(1, tip=(5, 5, False))]),
-                   _labels(), now=lambda: 80.0) == 1
+                   now=lambda: 80.0) == 1
     assert len(path.read_text().splitlines()) == 5
     assert dl.read(path)["darts"][(1, 3)]["tip"]["x"] == 5
 
 
 def test_save_with_nothing_to_write_writes_nothing(tmp_path):
     path = tmp_path / "dart_labels.jsonl"
-    assert dl.save(path, _three(), 3, _body(), _labels()) == 0
+    assert dl.save(path, _three(), 3, _body()) == 0
     assert not path.exists()
 
 
 def test_save_after_a_torn_last_line_keeps_the_new_lines(tmp_path):
     path = tmp_path / "dart_labels.jsonl"
     path.write_text('{"kind": "dart", "dart_i', encoding="utf-8")
-    dl.save(path, _three(), 1, _body(darts=[_entry(1)]), _labels())
+    dl.save(path, _three(), 1, _body(darts=[_entry(1)]))
     assert list(dl.read(path)["darts"]) == [(1, 1)]
 
 
@@ -583,7 +583,7 @@ def test_label_store_rereads_only_when_a_file_changes(tmp_path, monkeypatch):
     store.labels_for(r)
     store.status_for(r)
     assert len(calls) == 1
-    dl.save(new_path, r, 1, _body(darts=[_entry(1)]), _labels())
+    dl.save(new_path, r, 1, _body(darts=[_entry(1)]))
     got = store.labels_for(r)
     assert list(got["darts"]) == [(1, 1)] and len(calls) == 2
     assert store.status_for(r)["darts"][1] == "tip"
@@ -602,7 +602,7 @@ def test_label_store_merges_the_old_file_and_honours_clear(tmp_path):
     r = _three()
     assert sorted(store.labels_for(r)["darts"]) == [(1, 3), (2, 3), (3, 3)]
     assert 3 in store.old_labels()
-    dl.save(new_path, r, 3, _body(darts=[_entry(1, "cleared", None)]), store.labels_for(r))
+    dl.save(new_path, r, 3, _body(darts=[_entry(1, "cleared", None)]))
     got = store.labels_for(r)
     assert sorted(got["darts"]) == [(2, 3), (3, 3)]
     assert dl.status(r, got)["darts"][1] == "unlabelled"
@@ -622,7 +622,7 @@ def test_label_store_is_thread_safe(tmp_path):
     def work(i):
         try:
             for j in range(20):
-                dl.save(new_path, r, 1, _body(darts=[_entry(1, tip=(i + 1, j + 1, True))]), _labels())
+                dl.save(new_path, r, 1, _body(darts=[_entry(1, tip=(i + 1, j + 1, True))]))
                 store.labels_for(r)
         except Exception as exc:
             errors.append(exc)
@@ -639,12 +639,12 @@ def test_old_marker_clears_once_the_new_file_says_something_about_the_picture(tm
     old = {3: _old(3, [(305, 298, "S3"), (101, 99, "S1"), (198, 203, "S2"), (500, 500, None)])}
     path = tmp_path / "dart_labels.jsonl"
     assert dl.round_view(r, _labels(), old_labels=old)["pictures"][2]["old"] is True
-    dl.save(path, r, 3, _body(darts=[_entry(3)]), _labels())
+    dl.save(path, r, 3, _body(darts=[_entry(3)]))
     assert dl.round_view(r, dl.read(path), old_labels=old)["pictures"][2]["old"] is False
     # a picture line alone, and a cleared key alone, also count
     assert dl.round_view(r, _labels(_pic(3)), old_labels=old)["pictures"][2]["old"] is False
     p2 = tmp_path / "c.jsonl"
-    dl.save(p2, r, 3, _body(darts=[_entry(3, "cleared", None)]), _labels())
+    dl.save(p2, r, 3, _body(darts=[_entry(3, "cleared", None)]))
     assert dl.round_view(r, dl.read(p2), old_labels=old)["pictures"][2]["old"] is False
 
 
@@ -696,3 +696,102 @@ def test_round_view_lists_a_gone_dart_on_its_picture_and_every_later_one():
     assert by[3]["gone"] == [] and by[2]["gone"] == []
     inherited = [e for e in by[3]["darts"] if e["dart_id"] == 1][0]
     assert inherited["from"] == 1 and inherited["tip"]["x"] == 100
+
+
+# -- final review fix wave -----------------------------------------------------
+
+def _deleted_labelled_round():
+    return _round([_dart(1, 1, tip=(100, 100)), _dart(2, None, status="deleted", tip=(200, 200)),
+                   _dart(3, 2, tip=(300, 300))])
+
+
+def test_a_phantom_whose_dart_was_labelled_is_not_looked_at_by_that_line():
+    r = _deleted_labelled_round()
+    labels = _labels(_line(1, 1), _line(2, 2), _line(3, 3))
+    pics, skipped = dl.usable_pictures(r, labels)
+    assert [p["picture"] for p in pics] == [1]
+    assert skipped["a deleted dart was labelled here"] == 2   # picture 2 and the later picture 3
+
+
+def test_a_deleted_labelled_dart_blocks_its_picture_and_later_ones_until_cleared():
+    r = _deleted_labelled_round()
+    # even a checked picture line does not make it usable
+    labels = _labels(_line(1, 1), _line(2, 2), _pic(2), _line(3, 3))
+    pics, skipped = dl.usable_pictures(r, labels)
+    assert [p["picture"] for p in pics] == [1]
+    assert "not looked at" not in skipped
+    # cleared: the picture needs `checked`, then it and the later one are used again
+    cleared = _labels(_line(1, 1), _line(3, 3), _pic(2))
+    pics, skipped = dl.usable_pictures(r, cleared)
+    assert [p["picture"] for p in pics] == [1, 2, 3] and not skipped
+    pics, skipped = dl.usable_pictures(r, _labels(_line(1, 1), _line(3, 3)))
+    assert [p["picture"] for p in pics] == [1, 3] and skipped == {"not looked at": 1}
+
+
+def test_pictures_before_a_deleted_labelled_dart_stay_usable():
+    r = _deleted_labelled_round()
+    labels = _labels(_line(1, 1), _line(2, 2))
+    pics, _ = dl.usable_pictures(r, labels)
+    assert [p["picture"] for p in pics] == [1]
+
+
+def _three_at(base):
+    """_three() with every dart id shifted by `base` (a second round in the same files)."""
+    r = _three()
+    r = {**r, "id": base, "darts": [{**d, "id": d["id"] + base,
+                                      "frame_path": f"frames/f{d['id'] + base}.jpg"}
+                                     for d in r["darts"]]}
+    return r
+
+
+def test_the_indexed_store_gives_what_the_plain_functions_give(tmp_path):
+    from dartscorer import playlabels
+
+    r1, r2, r3 = _three(), _three_at(10), _three_at(20)
+    new_path, old_path = tmp_path / "dart_labels.jsonl", tmp_path / "play_labels.jsonl"
+    playlabels.append_labels(old_path, [_old(3, [(305, 298, "S3"), (101, 99, "S1"), (198, 203, "S2")]),
+                                        _old(13, [(305, 298, "S3"), (101, 99, "S1"), (198, 203, "S2")])])
+    lines = [_line(1, 1), _line(3, 3, tail=(5, 5, True)), _line(1, 3, state="cleared"),
+             _line(11, 12, tail="none", frame="frames/f12.jpg"), _pic(2),
+             _line(12, 13, state="gone", frame="frames/f13.jpg"),
+             _line(21, 21, frame="frames/f21.jpg"), _pic(23, "excluded")]
+    new_path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    store = dl.LabelStore(new_path, old_path)
+    new, old = dl.read(new_path), playlabels.read_labels(old_path)
+    for r in (r1, r2, r3):
+        assert store.labels_for(r) == dl.for_round(r, dl.merge(new, dl.adapt_old(r, old)))
+        assert store.labels_for(r) == dl.labels_for_round(r, new, old)
+    assert store.status_for(r2) == dl.status(r2, dl.for_round(r2, dl.merge(new, dl.adapt_old(r2, old))))
+
+
+def test_the_store_index_follows_a_change_to_either_file(tmp_path):
+    from dartscorer import playlabels
+
+    new_path, old_path = tmp_path / "dart_labels.jsonl", tmp_path / "play_labels.jsonl"
+    store = dl.LabelStore(new_path, old_path)
+    r = _three()
+    assert store.labels_for(r)["darts"] == {}
+    new_path.write_text(json.dumps(_line(2, 2)) + "\n")
+    assert list(store.labels_for(r)["darts"]) == [(2, 2)]
+    playlabels.append_labels(old_path, [_old(3, [(305, 298, "S3"), (101, 99, "S1"), (198, 203, "S2")])])
+    assert sorted(store.labels_for(r)["darts"]) == [(1, 3), (2, 2), (2, 3), (3, 3)]
+
+
+def test_gone_is_refused_on_a_darts_home_picture_and_allowed_later():
+    r = _three()
+    with pytest.raises(dl.LabelError, match="own picture"):
+        dl.parse_save(r, 2, _body(darts=[_entry(2, "gone", None)]))
+    lines = dl.parse_save(r, 3, _body(darts=[_entry(2, "gone", None)]))
+    assert [(x["dart_id"], x["state"]) for x in lines] == [(2, "gone")]
+
+
+def test_the_model_tip_is_sent_only_in_a_picture_where_the_dart_is_labelled():
+    r = _three()
+    labels = _labels(_line(1, 3, (5, 5, True)))     # dart 1's only line is on picture 3
+    v = dl.round_view(r, labels)
+    by_pic = {p["picture"]: {d["dart_id"]: d["model"] for d in p["darts"]} for p in v["pictures"]}
+    assert by_pic[1][1] is None and by_pic[3][1] == [100, 100]
+    labels = _labels(_line(1, 1), _line(1, 3, (5, 5, True)))
+    by_pic = {p["picture"]: {d["dart_id"]: d["model"] for d in p["darts"]}
+              for p in dl.round_view(r, labels)["pictures"]}
+    assert by_pic[1][1] == [100, 100] and by_pic[2][1] == [100, 100]

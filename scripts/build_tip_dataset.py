@@ -164,13 +164,11 @@ def collect_play_frames(labels_path, dart_labels_path=None, db_path=None, guesse
         handled = set()   # pictures the new system decides, by lines or by adapting old ones
         for round_ in rounds:
             adapted = dartlabels.adapt_old(round_, old)
-            covered = _covered(dartlabels.for_round(round_, new))
-            handled |= covered
-            adapted = {"darts": {k: v for k, v in adapted["darts"].items() if k[1] not in covered},
-                       "pictures": {k: v for k, v in adapted["pictures"].items() if k not in covered},
-                       "cleared": adapted["cleared"]}
+            # `covered` only keeps the old-file fallback off a picture the new file speaks about;
+            # the labels are resolved by the one function the server uses.
+            handled |= _covered(dartlabels.for_round(round_, new))
             handled |= {k[1] for k in adapted["darts"]} | set(adapted["pictures"])
-            labels = dartlabels.for_round(round_, dartlabels.merge(new, adapted))
+            labels = dartlabels.labels_for_round(round_, new, old)
             pics, why = dartlabels.usable_pictures(round_, labels)
             skipped.update(why)
             resolved = dartlabels.resolve(round_, labels)
