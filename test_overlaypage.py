@@ -331,3 +331,14 @@ def test_board_page_fits_the_picture_inside_the_window():
     assert "width: 100vw" not in BOARD_PAGE.split("#stage {")[1].split("}")[0]
     assert "min(100vw, calc(100vh * var(--ar)))" in BOARD_PAGE
     assert 'setProperty("--ar"' in BOARD_SCRIPT
+
+
+def test_board_page_flattens_the_board_unless_asked_not_to():
+    from dartscorer.overlaypage import BOARD_PAGE, BOARD_SCRIPT
+    assert 'PARAMS.get("flat") === "off"' in BOARD_SCRIPT and "matrix3d(" in BOARD_SCRIPT
+    # the picture and the lights are warped together; marks, numbers and the total are not
+    plane = BOARD_PAGE[BOARD_PAGE.index('<div id="plane">'):BOARD_PAGE.index('<svg id="decor">')]
+    for inside in ('id="pic"', 'id="tint"', 'id="glow"', 'id="top"'):
+        assert inside in plane
+    assert 'id="totals"' not in plane and "decor.appendChild(ring)" in BOARD_SCRIPT
+    assert "setInterval" not in BOARD_SCRIPT

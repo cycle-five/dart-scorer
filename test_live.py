@@ -70,7 +70,7 @@ def test_geometry_has_every_cell():
 def test_geometry_without_mapping():
     assert build_geometry(None, 64, 48) == {"width": 64, "height": 48, "centre": None,
                                             "px_per_mm": None, "cells": {},
-                                            "edge": None, "feather": None}
+                                            "edge": None, "feather": None, "flat": None}
 
 
 def test_geometry_has_the_board_edge():
@@ -258,3 +258,42 @@ def test_failure_closes_the_hub_and_wakes_waiters():
     th.join(3)
     assert not th.is_alive() and got["dt"] < 2.0
     assert hub.closed is True
+
+
+def _flat_points(g, pts):
+    m = np.array(g["flat"]["matrix"]).reshape(3, 3)
+    x = np.c_[np.asarray(pts, dtype=float), np.ones(len(pts))] @ m.T
+    return x[:, :2] / x[:, 2:3]
+
+
+def test_geometry_flat_puts_the_bull_in_the_middle_and_20_up():
+    from dartscorer.board import BoardMapping
+    # a tilted, rotated camera with a lens term: board mm (+170) from picture pixels
+    h = np.array([[0.9, 0.25, -60.0], [-0.2, 1.3, -150.0], [0.0004, 0.0009, 1.0]])
+    mapping = BoardMapping(h, k1=-0.1, lens_center=(300.0, 280.0))
+    g = build_geometry(mapping, 600, 560)
+    size = g["flat"]["size"]
+    half = config.OVERLAY_BOARD_EDGE_MM + config.OVERLAY_EDGE_FEATHER_MM
+    assert size == round(2 * half * g["px_per_mm"]) and len(g["flat"]["matrix"]) == 9
+    c = np.array(config.CANONICAL_CENTER, dtype=float)
+    mm = np.array([[0.0, 0.0], [0.0, -170.0], [170.0, 0.0], [0.0, 170.0], [-170.0, 0.0]])
+    got = _flat_points(g, mapping.to_image_many(mm + c))
+    want = (mm + half) * (size / (2 * half))
+    # one matrix cannot undo the lens term: allow 3 mm
+    assert np.abs(got - want).max() < 3 * size / (2 * half)
+    assert got[1][1] < got[0][1] and abs(got[1][0] - got[0][0]) < 0.02 * size   # 20 straight up
+
+
+def test_geometry_flat_is_exact_without_a_lens_term():
+    g = build_geometry(np.diag([0.5, 0.5, 1.0]), 680, 680)   # 2 px per mm
+    half = config.OVERLAY_BOARD_EDGE_MM + config.OVERLAY_EDGE_FEATHER_MM
+    assert g["flat"]["size"] == round(4 * half)
+    bull = _flat_points(g, [[340.0, 340.0]])[0]
+    assert bull == pytest.approx([g["flat"]["size"] / 2] * 2, abs=0.01)
+
+
+def test_geometry_keeps_the_cells_when_flat_fails(monkeypatch):
+    from dartscorer import live
+    monkeypatch.setattr(live, "_flat", lambda *a: 1 / 0)
+    g = build_geometry(np.eye(3), 340, 340)
+    assert g["flat"] is None and g["cells"] and g["edge"]
