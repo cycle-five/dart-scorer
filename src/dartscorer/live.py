@@ -111,9 +111,36 @@ def _edge_path(mapping) -> str | None:
     return _path(pts)
 
 
+def _flat(mapping, px_per_mm: float) -> dict | None:
+    """The head-on view: the matrix (row-major 3x3) taking picture pixels to a
+    square `size` pixels wide, centred on the bull, 20 straight up.
+
+    Fitted to the whole mapping over the board's face, so it also takes up as
+    much of the lens term as one homography can.
+    """
+    half = config.OVERLAY_BOARD_EDGE_MM + config.OVERLAY_EDGE_FEATHER_MM
+    size = int(round(2 * half * px_per_mm))
+    if size < 2:
+        return None
+    angles = np.deg2rad(np.arange(0.0, 360.0, 15.0))
+    mm = [[0.0, 0.0]] + [[r * np.cos(a), r * np.sin(a)]
+                         for r in np.linspace(0.0, half, 9)[1:] for a in angles]
+    mm = np.array(mm, dtype=np.float64)
+    img = np.asarray(mapping.to_image_many(mm + np.array(config.CANONICAL_CENTER, dtype=np.float64)),
+                     dtype=np.float64).reshape(-1, 2)
+    flat = (mm + half) * (size / (2 * half))
+    if not np.all(np.isfinite(img)):
+        return None
+    m, _ = cv2.findHomography(img, flat, 0)
+    if m is None or not np.all(np.isfinite(m)) or abs(m[2, 2]) < 1e-12:
+        return None
+    m = m / m[2, 2]
+    return {"size": size, "matrix": [float(f"{v:.10g}") for v in m.ravel()]}
+
+
 def build_geometry(mapping, width: int, height: int) -> dict:
     geo = {"width": width, "height": height, "centre": None, "px_per_mm": None, "cells": {},
-           "edge": None, "feather": None}
+           "edge": None, "feather": None, "flat": None}
     if mapping is None:
         return geo
     mapping = as_mapping(mapping)
@@ -136,6 +163,10 @@ def build_geometry(mapping, width: int, height: int) -> dict:
             geo["feather"] = round(config.OVERLAY_EDGE_FEATHER_MM * geo["px_per_mm"], 2)
     except Exception:  # noqa: BLE001
         geo["edge"] = geo["feather"] = None
+    try:  # without it the page shows the picture as the camera sees it
+        geo["flat"] = _flat(mapping, geo["px_per_mm"])
+    except Exception:  # noqa: BLE001
+        geo["flat"] = None
     return geo
 
 

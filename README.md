@@ -287,6 +287,7 @@ The board page takes URL parameters, which go on the page's URL: `http://127.0.0
 - `points=off`: no per-dart points pop
 - `video=off`: lights only, transparent, for a native capture underneath
 - `mask=off`: show the whole picture instead of cutting it to the board
+- `flat=off`: show the board at the camera's angle instead of straightened to head on (the straightened page is square)
 
 To arrange the scene without throwing darts, stop the scorer and run the preview on the port the files look at:
 

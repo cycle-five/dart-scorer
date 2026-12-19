@@ -143,7 +143,10 @@ body { display: grid; place-items: center; }
 #stage { position: relative; width: min(100vw, calc(100vh * var(--ar))); container-type: inline-size;
   visibility: hidden; }
 #stage.ready { visibility: visible; }
-#stage > * { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+#stage > *, #plane > * { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+/* head-on: the plane is the picture at its own size, carried by one matrix onto the square stage */
+#stage.flat { overflow: hidden; }
+#stage.flat #plane { transform-origin: 0 0; }
 #pic.off { visibility: hidden; }
 #tint { mix-blend-mode: multiply; }
 #glow { mix-blend-mode: screen; }
@@ -224,7 +227,10 @@ const NO_TOTAL = PARAMS.get("total") === "off";
 const NO_POINTS = PARAMS.get("points") === "off";
 const NO_VIDEO = PARAMS.get("video") === "off";
 const NO_MASK = PARAMS.get("mask") === "off";
+const NO_FLAT = PARAMS.get("flat") === "off";
 const stage = document.getElementById("stage");
+const plane = document.getElementById("plane");
+const decor = document.getElementById("decor");
 const pic = document.getElementById("pic");
 const layers = {
   tint: document.getElementById("tint"),
@@ -234,6 +240,8 @@ const layers = {
 const totals = document.getElementById("totals");
 
 let geo = null;
+let flat = null;            // {size, matrix}: the head-on view, or null for the picture as it is
+let view = {w: 0, h: 0};    // the stage in its own units: the square when flat, else the picture
 let prev = null;
 let session = 0;
 let chain = Promise.resolve();
@@ -310,24 +318,40 @@ function sync(flashKeys) {
   });
 }
 
+function toView(x, y) {
+  // picture pixels to stage units; the marks and numbers are drawn upright, never warped
+  if (!flat) return [x, y];
+  const m = flat.matrix, w = m[6] * x + m[7] * y + m[8];
+  return [(m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w];
+}
+
+function fitPlane() {
+  if (!geo || !flat) return;
+  const m = flat.matrix, s = stage.clientWidth / flat.size;
+  plane.style.transform = "matrix3d(" + [s * m[0], s * m[3], 0, m[6], s * m[1], s * m[4], 0, m[7],
+                                         0, 0, 1, 0, s * m[2], s * m[5], 0, m[8]].join(",") + ")";
+}
+window.addEventListener("resize", fitPlane);
+
 function landDecor(dart) {
   if (!dart.tip) return;
-  const x = dart.tip[0], y = dart.tip[1];
+  const at = toView(dart.tip[0], dart.tip[1]);
+  const x = at[0], y = at[1];
   const kind = landRingClass(dart);
   if (kind) {
     const ring = svgEl("circle", "ring " + kind);
     ring.setAttribute("cx", x);
     ring.setAttribute("cy", y);
     ring.addEventListener("animationend", function () { ring.remove(); }, {once: true});
-    layers.top.appendChild(ring);
+    decor.appendChild(ring);
   }
   if (!NO_POINTS) {
     const t = svgEl("text", "pop" + (dart.miss ? " miss" : ""));
-    t.setAttribute("x", Math.max(8, Math.min(geo.width - 60, x + 10)));
+    t.setAttribute("x", Math.max(8, Math.min(view.w - 60, x + 10)));
     t.setAttribute("y", Math.max(28, y - 8));
     t.textContent = dart.miss ? "miss" : String(dart.score);
     t.addEventListener("animationend", function () { t.remove(); }, {once: true});
-    layers.top.appendChild(t);
+    decor.appendChild(t);
   }
 }
 
@@ -377,6 +401,7 @@ function clearAll() {
   Object.keys(layers).forEach(function (k) {
     Array.from(layers[k].children).forEach(function (c) { if (c.tagName !== "defs") c.remove(); });
   });
+  decor.replaceChildren();
   totals.replaceChildren();
   prev = null;
 }
@@ -419,11 +444,20 @@ function maskPicture(g) {
 function setUp(g) {
   geo = g;
   maskPicture(g);
-  stage.style.setProperty("--ar", g.width / g.height);
-  stage.style.aspectRatio = g.width + " / " + g.height;
+  const f = g.flat;
+  flat = (!NO_FLAT && f && f.size > 0 && Array.isArray(f.matrix) && f.matrix.length === 9) ? f : null;
+  view = flat ? {w: flat.size, h: flat.size} : {w: g.width, h: g.height};
+  stage.style.setProperty("--ar", view.w / view.h);
+  stage.style.aspectRatio = view.w + " / " + view.h;
   Object.keys(layers).forEach(function (k) {
     layers[k].setAttribute("viewBox", "0 0 " + g.width + " " + g.height);
   });
+  decor.setAttribute("viewBox", "0 0 " + view.w + " " + view.h);
+  stage.classList.toggle("flat", !!flat);
+  plane.style.width = flat ? g.width + "px" : "";
+  plane.style.height = flat ? g.height + "px" : "";
+  plane.style.transform = "";
+  fitPlane();
   stage.classList.add("ready");
   if (!NO_VIDEO) {
     pic.classList.remove("off");
@@ -485,10 +519,13 @@ BOARD_HTML = """<!doctype html>
 </head>
 <body>
 <div id="stage">
+<div id="plane">
 <img id="pic" class="off" alt="">
 <svg id="tint"></svg>
 <svg id="glow"><defs><radialGradient id="g-cold" cx="50%" cy="50%" r="75%"><stop offset="0" style="stop-color:var(--cold)"/><stop offset="1" style="stop-color:var(--cold);stop-opacity:0.5"/></radialGradient><radialGradient id="g-hot" cx="50%" cy="50%" r="75%"><stop offset="0" style="stop-color:var(--hot)"/><stop offset="1" style="stop-color:var(--hot);stop-opacity:0.5"/></radialGradient></defs></svg>
 <svg id="top"></svg>
+</div>
+<svg id="decor"></svg>
 <div id="totals"></div>
 </div>
 <script>@@SCRIPT@@</script>
