@@ -865,11 +865,6 @@ def test_a_tip_with_no_stored_segment_takes_the_reviewed_darts_current_one(statu
     assert got == {1: {1: "T20"}, 2: {1: "T20", 2: None}}
 
 
-def test_a_stored_segment_wins_over_the_record():
-    darts = [{**_dart(1, 1), "segment": "T20"}]
-    assert _tip_segments(darts, _line(1, 1, seg="S5")) == {1: {1: "S5"}}
-
-
 def test_a_moved_darts_later_click_gets_no_segment_from_the_record():
     darts = [{**_dart(1, 1), "segment": "T20"}, _dart(2, 2), _dart(3, 3)]
     got = _tip_segments(darts, _line(1, 1), _line(1, 2, (150, 150, True)),

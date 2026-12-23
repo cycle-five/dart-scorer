@@ -21,7 +21,7 @@ import pytest  # noqa: E402
 from dartscorer import config, dartlabels  # noqa: E402
 from dartscorer.labelkit import KIT_CSS, KIT_SCRIPT  # noqa: E402
 from dartscorer.live import LiveHub  # noqa: E402
-from dartscorer.record import Record, round_picture_path  # noqa: E402
+from dartscorer.record import Record, RecordError, round_picture_path  # noqa: E402
 from dartscorer.webapp import make_server, start_in_thread  # noqa: E402
 
 
@@ -1296,3 +1296,153 @@ def test_history_page_offers_the_clicked_segment(server):
     _, _, body = _do(urllib.request.Request(server.base + "/"))
     assert b"label says " in body and b'"use it"' in body
     assert b'src="http' not in body and b'href="http' not in body and b"innerHTML" not in body
+
+
+# -- the segment a clicked dart takes to training, through real saves ---------------
+
+def _training_segments(server, round_id=1):
+    rec = Record(server.db)
+    try:
+        round_ = rec.label_round(round_id)
+    finally:
+        rec.close()
+    pics, _ = dartlabels.usable_pictures(round_, server.httpd.label_store.labels_for(round_))
+    return {p["picture"]: {t["dart_id"]: t["segment"] for t in p["tips"]} for p in pics}
+
+
+def _save(server, picture, *tips, tail=None):
+    """One save of `picture`: (dart_id, tip) pairs."""
+    darts = [_save_body(i, tip=t, tail=tail)["darts"][0] for i, t in tips]
+    status, body = post(f"{server.base}/api/pictures/{picture}/labels",
+                        {"width": 340, "height": 340, "picture": None, "darts": darts})
+    assert status == 200, body
+
+
+def test_a_moved_darts_click_does_not_carry_the_segment_it_scored(calibrated):
+    _two_pictures(calibrated)
+    _save(calibrated, 1, (1, _S9))
+    assert _dart_row(calibrated)["status"] == "confirmed"
+    _save(calibrated, 2, (1, _S20), (2, _S9))             # "Moved": dart 2 knocked it into the 20
+    got = _training_segments(calibrated)
+    assert got[1] == {1: "S9"}
+    assert got[2] == {1: None, 2: "S9"}
+
+
+def test_a_later_correction_beats_what_a_second_save_stored(calibrated):
+    _save(calibrated, 1, (1, _S9))
+    _save(calibrated, 1, (1, _S9), tail=(4, 4, True))     # confirmed by now, so S9 is stored
+    assert '"segment":"S9"' in _dart_labels(calibrated).read_text().splitlines()[-1]
+    assert post(calibrated.base + "/api/darts/1/correct", {"segment": "s14"})[0] == 200
+    assert _training_segments(calibrated)[1] == {1: "S14"}
+
+
+def _shared_picture(server):
+    """Darts 1 and 2 are both first shown by dart 2's picture."""
+    _two_pictures(server)
+    con = sqlite3.connect(server.db)
+    con.execute("UPDATE darts SET frame_path = NULL WHERE id = 1")
+    con.commit()
+    con.close()
+
+
+@pytest.mark.parametrize("error, printed", [(RuntimeError("boom"), True),
+                                            (RecordError("changed meanwhile"), False)])
+def test_one_dart_that_cannot_be_confirmed_does_not_stop_the_others(
+        calibrated, monkeypatch, capsys, error, printed):
+    _shared_picture(calibrated)
+    real = Record.confirm
+
+    def confirm(self, dart_id):
+        if dart_id == 1:
+            raise error
+        return real(self, dart_id)
+
+    monkeypatch.setattr(Record, "confirm", confirm)
+    _save(calibrated, 2, (1, _S9), (2, _S9))
+    assert [_dart_row(calibrated, i)["status"] for i in (1, 2)] == ["unreviewed", "confirmed"]
+    assert ("Traceback" in capsys.readouterr().err) is printed
+
+
+# -- which calibration the standalone server reads clicks through ---------------
+
+def _write_calibration(path, matrix, mtime):
+    with open(path, "wb") as f:
+        np.savez(f, homography=matrix)
+    os.utime(path, (mtime, mtime))
+
+
+def test_the_standalone_server_follows_the_calibration_file(server, tmp_path):
+    first, second = tmp_path / "first.npz", tmp_path / "second.npz"
+    _write_calibration(first, np.eye(3), 1000)
+    # a half turn about the board's centre: S9's picture point is no longer in S9
+    _write_calibration(second, np.array([[-1.0, 0, 340], [0, -1, 340], [0, 0, 1]]), 2000)
+    live = tmp_path / "board.npz"
+    server.httpd.calibration_path = live               # as `dartboard` sets it up
+
+    def note():
+        return _session_dart(server).get("click", {}).get("segment")
+
+    _save(server, 1, (1, _S9))                          # no file yet: nothing is confirmed
+    assert _dart_row(server)["status"] == "unreviewed" and note() is None
+    shutil.copy2(second, live)
+    assert note() == "S15" != _dart_row(server)["segment"]
+    live.write_bytes(b"half a file")                    # cannot be read: the old pair stays
+    assert note() == "S15"
+    live.unlink()
+    assert note() == "S15"
+    shutil.copy2(first, live)
+    assert note() is None
+    _save(server, 1, (1, _S9))
+    assert _dart_row(server)["status"] == "confirmed"
+    # a calibration written after the session started says nothing about its darts
+    _write_calibration(live, np.eye(3), time.time() + 1000)
+    assert server.httpd.calibration()[1] > time.time()
+
+
+def test_a_server_given_a_mapping_keeps_it(server, tmp_path, monkeypatch):
+    path = tmp_path / "board.npz"
+    _write_calibration(path, np.eye(3), 1000)
+    monkeypatch.setattr(config, "BOARD_HOMOGRAPHY_PATH", path)
+    server.httpd.mapping, server.httpd.calibrated_at = "kept", 5.0
+    assert server.httpd.calibration_path is None
+    assert server.httpd.calibration() == ("kept", 5.0)
+
+
+def test_dartboard_watches_the_calibration_file(monkeypatch, tmp_path):
+    from dartscorer import webapp
+
+    path = tmp_path / "board.npz"
+    _write_calibration(path, np.eye(3), 1000)
+    monkeypatch.setattr(config, "BOARD_HOMOGRAPHY_PATH", path)
+    monkeypatch.setattr("sys.argv", ["dartboard", "--db", str(tmp_path / "r.db")])
+    seen = {}
+
+    def fake(*args, **kwargs):
+        seen.update(kwargs)
+        raise OSError("enough")
+
+    monkeypatch.setattr(webapp, "make_server", fake)
+    with pytest.raises(SystemExit):
+        webapp.main()
+    assert seen["calibration_path"] == path and seen["calibrated_at"] == 1000
+
+
+# -- darts with a note need review (run in node) --------------------------------
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_a_dart_with_a_note_needs_review():
+    from dartscorer.webpage import PAGE, REVIEW_JS
+
+    assert PAGE.count(REVIEW_JS) == 1
+    click = {"segment": "S12", "name": "Single 12"}
+    rounds = [{"darts": [{"needs_review": True}, {"needs_review": False, "click": click}]},
+              {"darts": [{"needs_review": False}, {"needs_review": True, "click": click}]}]
+    out = subprocess.run(
+        [shutil.which("node"), "-e", REVIEW_JS + "\nconst r = " + json.dumps(rounds)
+         + ";\nconsole.log(JSON.stringify([reviewCount(r), r[0].darts.map(toReview),"
+           " r[1].darts.map(toReview)]));"],
+        capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [3, [True, True], [False, True]]
+    assert '"needs review: " + (s ? reviewCount(s.rounds) : 0)' in PAGE
+    assert "r.darts.filter(d => toReview(d) ||" in PAGE

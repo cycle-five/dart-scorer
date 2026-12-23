@@ -7,6 +7,15 @@ is part of the document: a round's label chip opens it in a layer over the page.
 
 from .labelkit import KIT_CSS, KIT_SCRIPT
 
+# Which darts want the owner's eye: flagged ones, and ones clicked outside their recorded
+# segment. No DOM, so node can test it.
+REVIEW_JS = r"""
+function toReview(d) { return Boolean(d.needs_review || d.click); }
+function reviewCount(rounds) {
+  return rounds.reduce((n, r) => n + r.darts.filter(toReview).length, 0);
+}
+"""
+
 # The add form's decisions, from what the page knows; no DOM, so node can test it.
 ADD_JS = r"""
 // f: picture (the round has one), last (the chosen place), live (darts in the round), shown (the
@@ -162,6 +171,7 @@ select:disabled { opacity: 0.4; }
 </script>
 <script>
 "use strict";
+@@REVIEWJS@@
 @@ADDJS@@
 const state = {
   sessions: [], defaultId: null,
@@ -355,7 +365,7 @@ function visibleRounds() {
   const out = [];
   for (const r of state.session.rounds) {
     const darts = state.onlyReview
-      ? r.darts.filter(d => d.needs_review || d.id === state.selected ||
+      ? r.darts.filter(d => toReview(d) || d.id === state.selected ||
                             (state.editing && state.editing.id === d.id))
       : r.darts;
     if (darts.length) out.push({ round: r, darts });
@@ -454,7 +464,7 @@ function buildHeader() {
     ? plural(s.darts, "dart") + " · " + plural(s.round_count, "round") + (avg === null ? "" : " · avg " + avg)
     : ""));
   h.appendChild(el("span", "grow"));
-  const btn = el("button", state.onlyReview ? "on" : "", "needs review: " + (s ? s.needs_review : 0));
+  const btn = el("button", state.onlyReview ? "on" : "", "needs review: " + (s ? reviewCount(s.rounds) : 0));
   btn.dataset.fk = "review";
   btn.addEventListener("click", () => { state.onlyReview = !state.onlyReview; render(); });
   h.appendChild(btn);
@@ -1213,4 +1223,4 @@ setInterval(poll, 1000);
 """
 
 PAGE = (_PAGE.replace("@@KITCSS@@", KIT_CSS).replace("@@KITSCRIPT@@", KIT_SCRIPT)
-        .replace("@@ADDJS@@", ADD_JS))
+        .replace("@@ADDJS@@", ADD_JS).replace("@@REVIEWJS@@", REVIEW_JS))

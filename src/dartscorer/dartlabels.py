@@ -370,16 +370,16 @@ def adapt_old(round_: dict, old_labels: dict) -> dict:
 # -- training data ---------------------------------------------------------------
 
 def _tip_segment(round_: dict, mine: dict, dart: dict, entry: dict, line: dict) -> str | None:
-    """The segment stored with the click, else the record's if the dart was reviewed since.
+    """The segment a tip is known to be in, or None.
 
-    Labels are usually clicked before the review, so the line has none. The record's segment
-    says where the dart scored, so it holds only for a click on the dart's own first picture.
+    A dart's segment says where it scored. That holds for a click on its own first picture,
+    where a reviewed dart's record wins over what the line stored (it may be corrected since).
+    On a later picture the dart may have been knocked elsewhere, so what a save stored there
+    is not used; an old label's segment was judged on its own picture and stays.
     """
-    if line.get("segment") is not None:
-        return line["segment"]
-    if dart["status"] in REVIEWED and entry["from"] == home_picture(round_, mine, dart["id"]):
-        return dart["segment"]
-    return None
+    if entry["from"] == home_picture(round_, mine, dart["id"]):
+        return dart["segment"] if dart["status"] in REVIEWED else line.get("segment")
+    return line.get("segment") if entry["legacy"] else None
 
 
 def usable_pictures(round_: dict, labels: dict) -> tuple[list[dict], Counter]:
