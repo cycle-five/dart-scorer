@@ -145,6 +145,9 @@ select:disabled { opacity: 0.4; }
 .dart .lm.tip { color: var(--amber); }
 #lklayer { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 50; background: #12141a; }
 #lklayer .lkhost { width: 100%; height: 100%; }
+@media (max-width: 56rem) {     /* no room beside the columns: the label's note gets its own line */
+  .dart .state.note { grid-column: 2 / -1; }
+}
 @media (max-width: 40rem) {
   .dart { grid-template-columns: 2ch 12ch 3ch 1fr; }
   .dart .pct { display: none; }
@@ -468,6 +471,15 @@ function buildState(d) {
     b.addEventListener("click", ev => { ev.stopPropagation(); state.selected = d.id; restoreDart(d.id); });
     st.appendChild(b);
   } else if (d.status === "corrected") st.textContent = "corrected (was " + d.model_name + ")";
+  else if (d.click) {     // the label's click lies outside the recorded segment
+    st.classList.add("note");
+    st.textContent = "label says " + d.click.name;
+    const b = el("button", null, "use it");
+    b.addEventListener("click", ev => {
+      ev.stopPropagation(); state.selected = d.id; correctDart(d.id, d.click.segment);
+    });
+    st.appendChild(b);
+  }
   return st;
 }
 

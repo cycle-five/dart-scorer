@@ -295,6 +295,38 @@ def status(round_: dict, labels: dict) -> dict:
     return {"round": rnd, "darts": darts, "labelled": done, "of": of}
 
 
+# -- what the click says -------------------------------------------------------
+
+def click_segments(round_: dict, labels: dict, mapping, calibrated_at) -> dict[int, str]:
+    """The segment each unreviewed dart was clicked in, for the darts where a click says so.
+
+    Only a tip clicked on the real point, on the dart's own first picture: a guess proves
+    nothing, and on a later picture the dart may have been knocked from where it scored.
+    Empty without a calibration that was there before the session. `labels` is what
+    `LabelStore.labels_for` gives.
+    """
+    if not playlabels._is_calibrated(round_, mapping, calibrated_at):
+        return {}
+    waiting = [d["id"] for d in round_["darts"] if d["status"] == "unreviewed"]
+    if not waiting:
+        return {}
+    mine = for_round(round_, labels)
+    resolved = _resolve_clean(round_, mine)
+    out: dict[int, str] = {}
+    for did in waiting:
+        home = home_picture(round_, mine, did)
+        if home is None or mine["pictures"].get(home, {}).get("state") == "excluded":
+            continue
+        e = next((x for x in resolved[home] if x["dart_id"] == did), None)
+        if e is None or e["from"] != home or not e["tip"]["seen"]:
+            continue
+        try:
+            out[did] = playlabels._segment_at((e["tip"]["x"], e["tip"]["y"]), mapping)[1]
+        except Exception:  # a point the board mapping cannot place says nothing
+            continue
+    return out
+
+
 # -- old labels ----------------------------------------------------------------
 
 def adapt_old(round_: dict, old_labels: dict) -> dict:

@@ -580,10 +580,12 @@ def _record_snapshot(db):
         con.close()
 
 
-def test_label_does_not_touch_the_record(server):
+def test_label_without_a_calibration_does_not_touch_the_record(server):
     before = _record_snapshot(server.db)
     for body in (_save_body(1), _save_body(1, picture="excluded"), _save_body(1, picture="cleared")):
         assert post(server.base + "/api/pictures/1/labels", body)[0] == 200
+        _, session = get(server.base + "/api/sessions/1")
+        assert not any("click" in d for d in session["rounds"][0]["darts"])
     assert _record_snapshot(server.db) == before
 
 
@@ -757,7 +759,7 @@ def test_session_survives_a_label_file_that_is_a_directory(server):
 def test_session_has_no_label_fields_when_the_status_fails(server):
     def boom(self, round_):
         raise OSError("cannot read")
-    server.httpd.label_store.status_for = boom.__get__(server.httpd.label_store)
+    server.httpd.label_store.labels_for = boom.__get__(server.httpd.label_store)
     status, session = get(server.base + "/api/sessions/1")
     assert status == 200
     assert "label" not in session["rounds"][0]
@@ -1131,3 +1133,158 @@ def test_add_plan():
         (None, True, "the picture could not be loaded: the dart is added without it", LAST_HINT),
         ("1.2", False, None, LAST_HINT),
     ]
+
+
+# -- a label confirms the dart ---------------------------------------------------
+
+# With an identity mapping a picture point is a board point. Darts 1 and 2 are recorded as S9.
+_S9 = (129.5, 140.6, True)
+_S20 = (170, 120, True)
+
+
+@pytest.fixture
+def calibrated(server):
+    from dartscorer.board import BoardMapping
+
+    server.httpd.mapping = BoardMapping(np.eye(3))
+    server.httpd.calibrated_at = 0.0
+    return server
+
+
+def _click(server, tip=_S9, dart_id=1, picture=None, tail=None):
+    body = _save_body(dart_id, tip=tip, tail=tail, picture=picture)
+    body.update(width=340, height=340)
+    return post(f"{server.base}/api/pictures/{dart_id}/labels", body)
+
+
+def _dart_row(server, dart_id=1):
+    rec = Record(server.db)
+    try:
+        return rec.get_dart(dart_id)
+    finally:
+        rec.close()
+
+
+def _session_dart(server, dart_id=1):
+    _, session = get(server.base + "/api/sessions/1")
+    return next(d for r in session["rounds"] for d in r["darts"] if d["id"] == dart_id)
+
+
+def test_a_click_in_the_recorded_segment_confirms_the_dart(calibrated):
+    version = get(calibrated.base + "/api/version")[1]["version"]
+    status, body = _click(calibrated)
+    assert status == 200
+    # the answer is the round as it is after confirming
+    assert body["round"]["darts"][0]["record_status"] == "confirmed"
+    dart = _dart_row(calibrated)
+    assert dart["status"] == "confirmed" and dart["reviewed_at"] is not None
+    assert (dart["segment"], dart["score"]) == ("S9", 9)
+    assert get(calibrated.base + "/api/version")[1]["version"] != version
+    assert "click" not in _session_dart(calibrated)
+    assert _dart_row(calibrated, 2)["status"] == "unreviewed"      # not in this save
+
+
+def test_saving_twice_and_clearing_afterwards_keep_it_confirmed(calibrated):
+    assert _click(calibrated)[0] == 200
+    first = _dart_row(calibrated)
+    assert _click(calibrated)[0] == 200
+    assert _dart_row(calibrated) == first
+    body = {"width": 340, "height": 340, "picture": "cleared",
+            "darts": [{"dart_id": 1, "state": "cleared"}]}
+    assert post(calibrated.base + "/api/pictures/1/labels", body)[0] == 200
+    assert _dart_row(calibrated) == first
+
+
+@pytest.mark.parametrize("tip, segment, name", [
+    (_S20, "S20", "Single 20"),
+    ((170, 170, True), "D_BULL", "Double Bull"),
+    ((170, 160, True), "S_BULL", "Single Bull"),
+    ((2, 2, True), "MISS", "Miss"),
+])
+def test_a_click_elsewhere_is_offered_and_correct_takes_it(calibrated, tip, segment, name):
+    before = _record_snapshot(calibrated.db)
+    assert _click(calibrated, tip=tip)[0] == 200
+    assert _record_snapshot(calibrated.db) == before
+    assert _session_dart(calibrated)["click"] == {"segment": segment, "name": name}
+    assert post(calibrated.base + "/api/darts/1/correct", {"segment": segment})[0] == 200
+    assert _dart_row(calibrated)["status"] == "corrected"
+    assert "click" not in _session_dart(calibrated)
+
+
+def test_right_takes_the_note_away(calibrated):
+    assert _click(calibrated, tip=_S20)[0] == 200
+    assert "click" in _session_dart(calibrated)
+    assert post(calibrated.base + "/api/darts/1/confirm", {})[0] == 200
+    assert "click" not in _session_dart(calibrated)
+    assert _dart_row(calibrated)["segment"] == "S9"
+
+
+def test_a_guessed_tip_confirms_nothing_and_offers_nothing(calibrated):
+    before = _record_snapshot(calibrated.db)
+    for tip in ((*_S9[:2], False), (*_S20[:2], False)):
+        assert _click(calibrated, tip=tip)[0] == 200
+        assert "click" not in _session_dart(calibrated)
+    assert _record_snapshot(calibrated.db) == before
+
+
+@pytest.mark.parametrize("review", ["correct", "added", "confirm"])
+def test_a_reviewed_dart_is_left_alone(calibrated, review):
+    if review == "correct":
+        post(calibrated.base + "/api/darts/1/correct", {"segment": "s20"})
+        tip = _S20
+    elif review == "confirm":
+        post(calibrated.base + "/api/darts/1/confirm", {})
+        tip = _S9
+    else:
+        con = sqlite3.connect(calibrated.db)
+        con.execute("UPDATE darts SET status = 'added' WHERE id = 1")
+        con.commit()
+        con.close()
+        tip = _S9
+    before = _record_snapshot(calibrated.db)
+    assert _click(calibrated, tip=tip)[0] == 200
+    assert _record_snapshot(calibrated.db) == before
+    assert _click(calibrated, tip=_S20)[0] == 200
+    assert "click" not in _session_dart(calibrated)
+
+
+def test_a_save_on_a_later_picture_confirms_no_earlier_dart(calibrated):
+    _two_pictures(calibrated)
+    # dart 1's own picture was labelled before the calibration was there to read it
+    calibrated.httpd.calibrated_at = 1e12
+    assert _click(calibrated)[0] == 200
+    calibrated.httpd.calibrated_at = 0.0
+    body = _save_body(1, tip=_S9)
+    body.update(width=340, height=340)
+    assert post(calibrated.base + "/api/pictures/2/labels", body)[0] == 200
+    assert _dart_row(calibrated)["status"] == "unreviewed"
+
+
+@pytest.mark.parametrize("method", ["confirm", "get_dart", "label_round"])
+def test_a_failing_record_never_fails_a_saved_label(calibrated, monkeypatch, method):
+    real = getattr(Record, method)
+    saved = {"done": False}
+    real_save = dartlabels.save
+
+    def save(*args, **kwargs):
+        n = real_save(*args, **kwargs)
+        saved["done"] = True
+        return n
+
+    def locked(self, *args, **kwargs):
+        if saved["done"]:
+            raise sqlite3.OperationalError("database is locked")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(dartlabels, "save", save)
+    monkeypatch.setattr(Record, method, locked)
+    status, body = _click(calibrated)
+    assert status == 200 and body["round"]["status"]["labelled"] == 0
+    assert body["round"]["pictures"][0]["darts"][0]["tip"] is not None
+    assert len(_dart_labels(calibrated).read_text().splitlines()) == 1
+
+
+def test_history_page_offers_the_clicked_segment(server):
+    _, _, body = _do(urllib.request.Request(server.base + "/"))
+    assert b"label says " in body and b'"use it"' in body
+    assert b'src="http' not in body and b'href="http' not in body and b"innerHTML" not in body

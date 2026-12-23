@@ -24,7 +24,7 @@ from . import config, dartlabels, playlabels, stats
 from .labelkit import KIT_PAGE
 from .labelpage import LABEL_PAGE
 from .overlaypage import BOARD_PAGE, SCORE_PAGE
-from .record import NotFound, Record, RecordError, round_picture_path
+from .record import NotFound, Record, RecordError, round_picture_path, segment_name
 from .webpage import PAGE
 
 _SESSION = re.compile(r"/api/sessions/(\d+)")
@@ -367,7 +367,33 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(404, "unknown round")
             return
         dartlabels.save(self.server.dart_labels_path, round_, dart_id, body, time.time)
+        round_ = self._confirm_clicked(round_, dart_id, body)
         self._json(200, {"round": self._round_view(round_)})
+
+    def _confirm_clicked(self, round_: dict, picture_id: int, body: dict) -> dict:
+        """Confirm the darts this save clicked in their recorded segment; the round after it.
+
+        Only a dart labelled by this save, on its own first picture. The label is already
+        saved, so a failure here never fails the request.
+        """
+        try:
+            labels = self.server.label_store.labels_for(round_)
+            clicks = dartlabels.click_segments(
+                round_, labels, self.server.mapping, self.server.calibrated_at)
+            mine = [e["dart_id"] for e in body["darts"] if e["state"] == "labelled"
+                    and dartlabels.home_picture(round_, labels, e["dart_id"]) == picture_id]
+            if not any(i in clicks for i in mine):
+                return round_
+            with self._record() as rec:
+                for i in mine:
+                    dart = rec.get_dart(i)        # again: it may have changed meanwhile
+                    if (dart is not None and dart["status"] == "unreviewed"
+                            and clicks.get(i) == dart["segment"]):
+                        rec.confirm(i)
+                return rec.label_round(round_["id"]) or round_
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+            return round_
 
     def _version_text(self, version: int, newest: dict | None) -> str:
         """The record's version, both label files' size and time (so a save moves it) and the
@@ -381,7 +407,8 @@ class _Handler(BaseHTTPRequestHandler):
         return "-".join(parts)
 
     def _add_label_status(self, session: dict) -> None:
-        """Label status on each round and dart of a session payload; never fails the page."""
+        """Label status on each round and dart of a session payload, and on a dart clicked
+        outside its recorded segment the segment clicked; never fails the page."""
         try:
             with self._record() as rec:
                 rounds = {r["id"]: r for r in rec.label_rounds(session["id"])}
@@ -390,15 +417,22 @@ class _Handler(BaseHTTPRequestHandler):
                 full = rounds.get(r["id"])
                 if full is None:
                     continue
-                st = store.status_for(full)
+                labels = store.labels_for(full)
+                st = dartlabels.status(full, labels)
+                clicks = dartlabels.click_segments(
+                    full, labels, self.server.mapping, self.server.calibrated_at)
                 r["label"] = {"round": st["round"], "labelled": st["labelled"], "of": st["of"]}
                 for d in r["darts"]:
                     d["label"] = st["darts"].get(d["id"])
+                    seg = clicks.get(d["id"])
+                    if seg is not None and seg != d["segment"]:
+                        d["click"] = {"segment": seg, "name": segment_name(seg)}
         except Exception:
             for r in session.get("rounds", []):
                 r.pop("label", None)
                 for d in r.get("darts", []):
                     d.pop("label", None)
+                    d.pop("click", None)
 
     # -- the round's picture (roundpicture.py writes it) ----------------
 
