@@ -32,8 +32,9 @@ function liveRounds(session, state, open) {
 function rowView(dart) {
   const labelled = dart.label === "labelled";
   let tone = "plain", word = labelled ? "labelled" : "";
-  if (dart.click) {
-    tone = "differs"; word = "label says " + shortSegment(dart.click.segment);
+  if (dart.click) {       // an unsure one keeps its amber number
+    tone = dart.needs_review ? "unsure" : "differs";
+    word = "label says " + shortSegment(dart.click.segment);
   } else if (dart.needs_review) {
     tone = "unsure"; word = "unsure";
   } else if (dart.status === "confirmed" || dart.status === "corrected" || dart.status === "added") {
@@ -45,6 +46,13 @@ function rowView(dart) {
 // How many of these rounds still have something to label.
 function leftToLabel(rounds) {
   return rounds.filter(r => r.label && r.label.round !== "labelled" && r.label.round !== "none").length;
+}
+
+// The line over the list; "all labelled" only when every round's status is known.
+function leftWords(rounds) {
+  const left = leftToLabel(rounds);
+  if (left) return left + " to label";
+  return rounds.length && rounds.every(r => r.label) ? "all labelled" : "";
 }
 """
 
@@ -59,6 +67,8 @@ const S = {
   expanded: new Set(),           // ids of earlier rounds shown dart by dart
   errors: {},                    // "d<dart>" / "r<round>" -> message
   newSession: false,             // the scorer started one while a form was open
+  failed: false,                 // the last read failed: the next poll reads again
+  forms: 0,                      // numbers the form objects, to tell one from another
   pictureTick: 0,                // counts the rounds' pictures that arrived
   drawnTick: 0,                  // the count at the last redraw
   focusKey: null,                // data-fk to focus after the next render
@@ -115,18 +125,29 @@ async function refreshOnce() {
   try {
     const v = await api("GET", "/api/version");      // first, so a change while reading is seen
     const newest = (await api("GET", "/api/sessions")).default;
-    let id = newest;
-    if (S.sessionId !== null && newest !== S.sessionId && busy()) id = S.sessionId;
-    else if (newest !== S.sessionId) { S.expanded.clear(); S.errors = {}; }
-    S.session = id === null ? null : await api("GET", "/api/sessions/" + id);
+    const held = id => S.sessionId !== null && id !== S.sessionId && busy();
+    const id = held(newest) ? S.sessionId : newest;
+    const session = id === null ? null : await api("GET", "/api/sessions/" + id);
+    if (held(id)) { refreshAgain = true; return; }     // a form was opened during the read
+    if (id !== S.sessionId) { S.expanded.clear(); S.errors = {}; }
+    S.session = session;
     S.sessionId = id;
     S.newSession = newest !== id;
     S.version = v.version;
     S.offline = false;
+    S.failed = false;
   } catch (e) {
-    S.offline = true;
+    readFailed(e);
   }
   render();
+}
+
+// Stopped only when the server cannot be reached: an answer with a status is one failed read.
+// Either way what is shown stays and the next poll reads again.
+function readFailed(e) {
+  S.offline = !e.status;
+  S.failed = true;
+  S.version = null;
 }
 
 async function poll() {
@@ -136,7 +157,9 @@ async function poll() {
       if (S.offline || v.version !== S.version) await refresh();
     }
   } catch (e) {
-    if (!S.offline) { S.offline = true; render(); }
+    const was = S.offline;
+    readFailed(e);
+    if (was !== S.offline) render();
   }
   setTimeout(poll, 1000);
 }
@@ -188,23 +211,26 @@ const forms = RoundForms({
   focus: key => { S.focusKey = key; },
 });
 
-// Forms with nothing typed make way for the one being opened; typed text stays.
+// Whether the owner has put nothing into a form: no text, and an add form's place and tick as opened.
+function isEmpty(form) { return !form.text && (form.pos === undefined || (form.pos === "last" && form.tick)); }
+
+// Empty forms make way for the one being opened; what was typed or chosen stays.
 function closeEmpty() {
-  for (const [id, f] of [...S.edits]) if (!f.text) closeFix(id);
-  for (const [id, f] of [...S.adds]) if (!f.text) closeAdd(id);
+  for (const [id, f] of [...S.edits]) if (isEmpty(f)) closeFix(id);
+  for (const [id, f] of [...S.adds]) if (isEmpty(f)) closeAdd(id);
 }
 function toggleFix(dart) {
   if (S.edits.has(dart.id)) closeFix(dart.id);
   else {
     closeEmpty();
-    S.edits.set(dart.id, { text: "" });
+    S.edits.set(dart.id, { text: "", id: ++S.forms });
     S.focusKey = forms.fixKey(dart);
   }
   render();
 }
 function openAdd(round) {
   closeEmpty();
-  S.adds.set(round.id, forms.openAdd(round));
+  S.adds.set(round.id, { ...forms.openAdd(round), id: ++S.forms });
   S.focusKey = forms.addKey(round);
   render();
 }
@@ -275,9 +301,10 @@ function dartParts(dart, place, big, many) {
     return b;
   })].concat(errorPart("d" + dart.id));
   if (open) {
-    out.push(part("x" + dart.id, dart.click ? dart.click.segment : null, () => {
+    const form = S.edits.get(dart.id);
+    out.push(part("x" + dart.id, [form.id, dart.click ? dart.click.segment : null], () => {
       const box = el("div", "edit");
-      box.appendChild(forms.fix(dart, S.edits.get(dart.id)));
+      box.appendChild(forms.fix(dart, form));
       return box;
     }));
   }
@@ -308,7 +335,7 @@ function missedButton(round) {
 function addPart(round, pulled) {
   const form = S.adds.get(round.id);
   const live = liveDarts(round).length;
-  return part("add" + round.id, [form.pos, round.picture, live, S.pictureTick, pulled], () => {
+  return part("add" + round.id, [form.id, form.pos, round.picture, live, S.pictureTick, pulled], () => {
     const box = el("div", "add");
     if (pulled) box.appendChild(el("div", "note", "to round " + round.number + ", already pulled"));
     if (live >= 3) box.appendChild(el("div", "note", "the round is full"));
@@ -409,13 +436,15 @@ function earlierPart(round) {
 }
 
 // The list keeps the round at its top edge where it is, unless it was scrolled to the start.
-function syncList(parts, count) {
-  const scroller = $("old"), list = $("list");
+function syncList(parts, words) {
+  const list = $("list");
+  // beside the board the list scrolls by itself; under it the whole panel does
+  const scroller = getComputedStyle($("old")).overflowY === "visible" ? $("old").parentElement : $("old");
   const edge = scroller.getBoundingClientRect().top;
-  const anchor = scroller.scrollTop > 0 &&
+  const anchor = scroller.scrollTop > 0 && list.getBoundingClientRect().top < edge &&
     [...list.children].find(n => n.getBoundingClientRect().bottom > edge);
   const before = anchor ? anchor.getBoundingClientRect().top : 0;
-  $("left").textContent = count ? (count.left ? count.left + " to label" : "all labelled") : "";
+  $("left").textContent = words;
   sync(list, parts);
   if (anchor && anchor.isConnected) scroller.scrollTop += anchor.getBoundingClientRect().top - before;
 }
@@ -467,7 +496,7 @@ function render() {
   }
   const v = liveRounds(S.session, S.board || null, open);
   sync($("round"), roundParts(v));
-  syncList(v.earlier.map(earlierPart), v.earlier.length ? { left: leftToLabel(v.earlier) } : null);
+  syncList(v.earlier.map(earlierPart), leftWords(v.earlier));
 
   const want = S.focusKey || (key && document.activeElement !== active ? key : null);
   if (want) {
@@ -484,7 +513,7 @@ function render() {
   }
   S.focusKey = null;
   S.drawnTick = S.pictureTick;
-  if (S.newSession && !busy() && !S.offline) refresh();    // a read in flight reads once more
+  if (S.newSession && !busy() && !S.failed) refresh();    // a read in flight reads once more
 }
 
 render();

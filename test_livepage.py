@@ -110,9 +110,15 @@ def test_row_words_and_tones():
 
 
 @needs_node
-def test_a_label_that_disagrees_goes_before_unsure():
-    d = dart(1, "S1", needs_review=True, click={"segment": "S5", "name": "Single 5"})
+def test_a_label_that_disagrees_says_so():
+    d = dart(1, "S1", "confirmed", click={"segment": "S5", "name": "Single 5"})
     assert row(d) == {"name": "1", "tone": "differs", "word": "label says 5"}
+
+
+@needs_node
+def test_an_unsure_dart_that_disagrees_keeps_the_amber_number():
+    d = dart(1, "S1", needs_review=True, click={"segment": "S5", "name": "Single 5"})
+    assert row(d) == {"name": "1", "tone": "unsure", "word": "label says 5"}
 
 
 @needs_node
@@ -129,6 +135,18 @@ def test_left_to_label():
     assert call(f"leftToLabel({json.dumps(rounds)})") == 2
     assert call(f"leftToLabel({json.dumps([round_(9, 9, dart(9))])})") == 0    # status unknown
     assert call("leftToLabel([])") == 0
+
+
+@needs_node
+def test_all_labelled_only_when_every_status_is_known():
+    def words(*statuses):
+        rounds = [round_(i, i, dart(i), label=s) for i, s in enumerate(statuses, start=1)]
+        return call(f"leftWords({json.dumps(rounds)})")
+
+    assert words("labelled", "none") == "all labelled"
+    assert words("labelled", "partial", None) == "1 to label"
+    assert words("labelled", None) == ""
+    assert words() == ""
 
 
 def test_the_page_is_self_contained_and_has_one_board():
