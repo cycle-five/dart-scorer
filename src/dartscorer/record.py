@@ -608,6 +608,17 @@ class Record:
         found = self._label_rounds(self._db, "WHERE r.id = ?", (round_id,))
         return found[0] if found else None
 
+    def round_place(self, round_id: int | None = None) -> dict | None:
+        """{id, session_id, number, live} of a round (None: of the newest round), or None."""
+        where, params = ("", ()) if round_id is None else ("WHERE r.id = ?", (round_id,))
+        row = self._db.execute(
+            "SELECT r.id, r.session_id, r.number, "
+            "(SELECT COUNT(*) FROM darts d WHERE d.round_id = r.id AND d.status != 'deleted') "
+            f"AS live FROM rounds r {where} ORDER BY r.id DESC LIMIT 1",
+            params,
+        ).fetchone()
+        return None if row is None else dict(row)
+
     def label_rounds(self, session_id: int | None = None) -> list[dict]:
         """Every round (of one session, or of all) as label_round shapes it, newest first."""
         if session_id is None:

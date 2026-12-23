@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import socket
 import sys
@@ -23,19 +24,30 @@ from . import config, dartlabels, playlabels, stats
 from .labelkit import KIT_PAGE
 from .labelpage import LABEL_PAGE
 from .overlaypage import BOARD_PAGE, SCORE_PAGE
-from .record import NotFound, Record, RecordError
+from .record import NotFound, Record, RecordError, round_picture_path
 from .webpage import PAGE
 
 _SESSION = re.compile(r"/api/sessions/(\d+)")
 _FRAME = re.compile(r"/api/darts/(\d+)/frame")
 _DART_ACTION = re.compile(r"/api/darts/(\d+)/(confirm|correct|delete|restore)")
 _ROUND_DARTS = re.compile(r"/api/rounds/(\d+)/darts")
+_ROUND_PICTURE = re.compile(r"/api/rounds/(\d+)/picture")
 _ROUND_LABELS = re.compile(r"/api/rounds/(\d+)/labels")
 _PICTURE_LABELS = re.compile(r"/api/pictures/(\d+)/labels")
 _DIGITS = re.compile(r"\d+")
 MAX_BODY = 65536
 # A 1x1 transparent GIF: the overlay pages fetch it to learn whether the scorer is up.
 _PING_GIF = bytes.fromhex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b")
+
+
+_NOT_LAST = "a picture is saved only with a dart added last"
+_NO_PICTURE = "this round has no picture"
+_PICTURE_CHANGED = "the picture changed: look at the new one and add again"
+
+
+def _stamp(st: os.stat_result) -> str:
+    """What tells one round picture from the next: the scorer replaces the file whole."""
+    return f"{st.st_mtime_ns}.{st.st_size}"
 
 
 class _TooLarge(Exception):
@@ -180,7 +192,8 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/version":
             with self._record() as rec:
                 version = rec.version()
-            self._json(200, {"version": self._version_text(version)})
+                newest = rec.round_place()
+            self._json(200, {"version": self._version_text(version, newest)})
             return
         if path == "/api/sessions":
             with self._record() as rec:
@@ -200,11 +213,16 @@ class _Handler(BaseHTTPRequestHandler):
                 self._error(404, "unknown session")
             else:
                 self._add_label_status(session)
+                self._add_pictures(session)
                 self._json(200, session)
             return
         m = _FRAME.fullmatch(path)
         if m:
             self._frame(int(m[1]))
+            return
+        m = _ROUND_PICTURE.fullmatch(path)
+        if m:
+            self._round_picture(int(m[1]))
             return
         self._error(404, "not found")
 
@@ -351,12 +369,15 @@ class _Handler(BaseHTTPRequestHandler):
         dartlabels.save(self.server.dart_labels_path, round_, dart_id, body, time.time)
         self._json(200, {"round": self._round_view(round_)})
 
-    def _version_text(self, version: int) -> str:
-        """The record's version plus both label files' size and time, so a save moves it."""
+    def _version_text(self, version: int, newest: dict | None) -> str:
+        """The record's version, both label files' size and time (so a save moves it) and the
+        newest round's picture (so the add form shows the one the scorer just replaced)."""
         parts = [str(version)]
         for path in (self.server.dart_labels_path, self.server.labels_path):
             stamp = dartlabels.file_stamp(path)
             parts.append("-" if stamp is None else f"{stamp[0]}.{stamp[1]}")
+        picture = None if newest is None else self._picture_stamp(newest["session_id"], newest["id"])
+        parts.append(picture or "-")
         return "-".join(parts)
 
     def _add_label_status(self, session: dict) -> None:
@@ -378,6 +399,80 @@ class _Handler(BaseHTTPRequestHandler):
                 r.pop("label", None)
                 for d in r.get("darts", []):
                     d.pop("label", None)
+
+    # -- the round's picture (roundpicture.py writes it) ----------------
+
+    def _picture_path(self, session_id: int, round_id: int) -> Path:
+        return round_picture_path(self.server.frames_dir, session_id, round_id)
+
+    def _picture_stamp(self, session_id: int, round_id: int) -> str | None:
+        try:
+            return _stamp(self._picture_path(session_id, round_id).stat())
+        except Exception:  # none yet, or it cannot be looked at: the page shows none
+            return None
+
+    def _add_pictures(self, session: dict) -> None:
+        for r in session["rounds"]:
+            r["picture"] = self._picture_stamp(session["id"], r["id"])
+
+    def _round_picture(self, round_id: int) -> None:
+        with self._record() as rec:
+            place = rec.round_place(round_id)
+        if place is None:
+            self._error(404, "unknown round")
+            return
+        try:
+            data = self._picture_path(place["session_id"], round_id).read_bytes()
+        except OSError:
+            self._error(404, "no picture")
+            return
+        self._send(200, data, "image/jpeg", no_store=True)
+
+    def _add_with_picture(self, rec: Record, round_id: int, segment: str,
+                          position: int | None, seen: str) -> dict:
+        """Add a missed dart with a copy of the round's picture, the one stamped ``seen``."""
+        place = rec.round_place(round_id)
+        if place is None:
+            raise NotFound(f"No round {round_id}")
+        if position is not None and position != place["live"] + 1:
+            raise _BadRequest(_NOT_LAST)
+        try:
+            source = self._picture_path(place["session_id"], round_id).open("rb")
+        except FileNotFoundError:
+            raise _BadRequest(_NO_PICTURE) from None
+        with source:  # stamp and bytes from one open file: a replacement cannot slip between
+            if _stamp(os.fstat(source.fileno())) != seen:
+                raise _BadRequest(_PICTURE_CHANGED)
+            data = source.read()
+        copy = self._write_copy(place, data)
+        try:
+            # no position: last, whatever was added since the check above
+            return rec.add_missed_dart(
+                round_id, segment,
+                frame_path=copy.relative_to(self.server.frames_dir.parent).as_posix())
+        except BaseException:
+            copy.unlink(missing_ok=True)
+            raise
+
+    def _write_copy(self, place: dict, data: bytes) -> Path:
+        """The dart's own file, named like the scorer's frames; never over an existing one."""
+        folder = self.server.frames_dir / str(place["session_id"])
+        folder.mkdir(parents=True, exist_ok=True)
+        ms = int(time.time() * 1000)
+        while True:
+            path = folder / f"r{place['number']}_{ms}.jpg"
+            try:
+                target = path.open("xb")
+            except FileExistsError:
+                ms += 1
+                continue
+            try:
+                with target:
+                    target.write(data)
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
+            return path
 
     def _frame(self, dart_id: int) -> None:
         with self._record() as rec:
@@ -427,8 +522,14 @@ class _Handler(BaseHTTPRequestHandler):
             position = body.get("position")
             if position is not None and (type(position) is not int):
                 raise _BadRequest("position must be an integer")
+            seen = body.get("picture")
+            if seen is not None and not isinstance(seen, str):
+                raise _BadRequest("picture must be a string")
             with self._record() as rec:
-                dart = rec.add_missed_dart(int(m[1]), segment, position)
+                if seen is None:
+                    dart = rec.add_missed_dart(int(m[1]), segment, position)
+                else:
+                    dart = self._add_with_picture(rec, int(m[1]), segment, position, seen)
             self._json(200, {"dart": dart})
             return
         self._error(404, "not found")
