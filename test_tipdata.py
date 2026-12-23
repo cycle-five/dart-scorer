@@ -556,3 +556,153 @@ def test_force_floor_is_above_the_ghost_boxes_seen_in_play():
     # barrel; a box that weak must open the typed prompt instead.
     from dartscorer import config
     assert 0.149 < config.FORCE_DART_CONF < config.YOLO_DEFAULT_CONF
+
+
+# --- removing darts and following the record --------------------------------
+
+def test_removed_dart_is_ignored_and_the_real_one_is_scored():
+    t = _tracker()
+    a, ghost, c, real = {"tip": (100, 100)}, {"tip": (200, 200)}, {"tip": (300, 300)}, {"tip": (400, 100)}
+    assert len(_run(t, [[a, ghost, c]] * 4)) == 3
+    ordinal = next(o for o, d in t.confirmed.items() if d["tip"] == (200, 200))
+    assert t.remove(ordinal)["tip"] == (200, 200)
+    assert sorted(t.confirmed) == [1, 2]
+    assert [d["ordinal"] for d in t.confirmed.values()] == [1, 2]
+    assert _run(t, [[a, ghost, c, real]] * 10) == [(3, (400, 100))]
+    assert t.ignores(ghost) and not t.ignores(real)
+    t.reset()
+    assert t.removed == [] and len(_run(t, [[ghost]] * 4)) == 1
+
+
+def test_remove_unknown_ordinal_changes_nothing():
+    t = _tracker()
+    _run(t, [[{"tip": (100, 100)}]] * 4 + [[{"tip": (100, 100)}, {"tip": (200, 200)}]])
+    before = (dict(t.confirmed), list(t.candidates))
+    assert t.remove(2) is None and t.remove(0) is None
+    assert (t.confirmed, t.candidates) == before and t.removed == []
+
+
+def _row(dart_id, segment, position):
+    return {"id": dart_id, "segment": segment, "position": position}
+
+
+def _recorded_tracker():
+    """Three darts the record knows as ids 1, 2, 3: S20, S13, S5."""
+    t = _tracker()
+    for dart_id, (x, seg) in enumerate(zip((100, 200, 300), ("S20", "S13", "S5")), 1):
+        t.force({"tip": (x, 100), "segment": seg, "dart_id": dart_id})
+    return t
+
+
+def _ids(tracker):
+    return [(o, d["ordinal"], d.get("dart_id")) for o, d in tracker.confirmed.items()]
+
+
+def _kinds(changes):
+    return [(kind, d.get("dart_id")) for kind, d in changes]
+
+
+def test_follow_removes_restores_adds_and_changes():
+    t = _recorded_tracker()
+    dart2 = t.confirmed[2]
+    rows = [_row(1, "S20", 1), _row(3, "S5", 2)]
+    assert t.follow(rows) == [("removed", dart2)]
+    assert t.count == 2 and t.removed == [dart2]
+    assert t.follow(rows) == []
+
+    changes = t.follow(rows + [_row(9, "S4", 3)])
+    assert _kinds(changes) == [("added", 9)]
+    added = changes[0][1]
+    assert added["tip"] is None and added["score"] == 4 and added["ordinal"] == 3
+    assert added["segment"] == "S4" and added["forced"] is True
+    assert added["yolo_confidence"] == 0.0 and added["confidence"] == 0.0
+    assert added["geo_agrees"] is True and added["classification"] is None
+    assert added["yolo_class"] == "typed"
+
+    full = [_row(1, "S20", 1), _row(2, "S13", 2), _row(3, "S5", 3)]
+    assert _kinds(t.follow(full)) == [("removed", 9), ("restored", 2)]
+    assert _ids(t) == [(1, 1, 1), (2, 2, 2), (3, 3, 3)]
+    assert t.confirmed[2] is dart2
+
+    full[2] = _row(3, "T5", 3)
+    dart3 = t.confirmed[3]
+    assert t.follow(full) == [("changed", dart3)]
+    assert dart3["segment"] == "T5" and dart3["score"] == 15
+    assert t.confirmed[3] is dart3
+
+
+def test_follow_takes_a_miss_from_the_record():
+    t = _recorded_tracker()
+    t.follow([_row(1, "MISS", 1), _row(2, "S13", 2), _row(3, "S5", 3)])
+    assert t.confirmed[1]["score"] == 0 and t.confirmed[1]["label"] == "Miss → 0"
+
+
+def test_follow_applies_a_delete_and_an_add_in_one_read():
+    t = _recorded_tracker()
+    changes = t.follow([_row(1, "S20", 1), _row(3, "S5", 2), _row(9, "S4", 3)])
+    assert t.count == 3
+    assert _kinds(changes) == [("removed", 2), ("added", 9)]
+    assert _ids(t) == [(1, 1, 1), (2, 2, 3), (3, 3, 9)]
+
+
+def test_follow_keeps_a_dart_without_a_record_id():
+    t = _tracker()
+    t.force({"tip": (100, 100), "segment": "S1"})
+    t.force({"tip": (200, 100), "segment": "S2", "dart_id": 2})
+    kept = t.confirmed[1]
+    changes = t.follow([_row(5, "S3", 1)])
+    assert _kinds(changes) == [("removed", 2), ("added", 5)]
+    assert [d.get("dart_id") for d in t.confirmed.values()] == [5, None]
+    assert t.confirmed[2] is kept and kept["ordinal"] == 2
+
+
+def test_follow_without_a_difference_keeps_candidates_settling():
+    t = _tracker()
+    t.force({"tip": (100, 100), "segment": "S20", "dart_id": 1})
+    new = {"tip": (300, 300)}
+    assert _run(t, [[new]] * 3) == []
+    assert t.follow([_row(1, "S20", 1)]) == []
+    assert _run(t, [[new]]) == [(2, (300, 300))]
+
+
+def test_follow_that_removes_a_dart_makes_candidates_settle_afresh():
+    t = _tracker()
+    t.force({"tip": (100, 100), "segment": "S20", "dart_id": 1})
+    new = {"tip": (300, 300)}
+    _run(t, [[new]] * 3)
+    t.follow([])
+    assert _run(t, [[new]] * 3) == [] and _run(t, [[new]]) == [(1, (300, 300))]
+
+
+def _detector(tracker):
+    from dartscorer.yolo_detector import YOLODartDetector
+    d = YOLODartDetector.__new__(YOLODartDetector)
+    d.tip_model = True
+    d.tracker = tracker
+    d.board_center = None
+    return d
+
+
+def test_force_dart_skips_a_removed_spot():
+    import numpy as np
+    t = _tracker()
+    t.force({"tip": (100, 100)})
+    t.remove(1)
+    d = _detector(t)
+    d._tip_detections = lambda frame, conf: [{"tip": (101, 100), "yolo_confidence": 0.9}]
+    assert d.force_dart(np.zeros((400, 400, 3), np.uint8)) is None
+    assert t.count == 0
+
+
+def test_debug_drawing_skips_an_ignored_box():
+    import numpy as np
+    t = _tracker()
+    t.force({"tip": (100, 100)})
+    t.force({"tip": None})
+    t.remove(2)
+    t.remove(1)
+    d = _detector(t)
+    frame = np.zeros((300, 300, 3), np.uint8)
+    drawn = d.get_debug_frame(frame, [{"tip": (101, 100)}])
+    assert np.array_equal(drawn, d.get_debug_frame(frame, []))
+    assert not np.array_equal(d.get_debug_frame(frame, [{"tip": (200, 200)}]), drawn)

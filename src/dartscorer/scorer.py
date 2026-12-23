@@ -29,7 +29,7 @@ import cv2
 import numpy as np
 from dartscorer import config
 from dartscorer.recorder import SessionRecorder
-from dartscorer.yolo_detector import YOLODartDetector
+from dartscorer.yolo_detector import YOLODartDetector, segment_fields
 
 
 class State(Enum):
@@ -115,15 +115,11 @@ def apply_correction(det, text):
 
     Returns True if the text was a valid segment.
     """
-    from dartscorer.classes_v2 import parse_class_name, segment_shorthand
+    from dartscorer.classes_v2 import segment_shorthand
     seg = segment_shorthand(text)
     if seg is None:
         return False
-    if seg == "MISS":
-        det.update(segment="MISS", score=0, label="Miss → 0")
-    else:
-        info = parse_class_name(seg)
-        det.update(segment=info["segment"], score=info["score"], label=info["label"])
+    det.update(segment_fields(seg))
     return True
 
 
