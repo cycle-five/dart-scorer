@@ -487,6 +487,9 @@ def main():
 
             # Run YOLO detection + geometry classification
             detections = detector.process_frame(frame)
+            # A removed dart's place may still show a box after the darts are
+            # pulled; it must not keep the round open.
+            board_empty = all(detector.tracker.ignores(d) for d in detections)
 
             if state == State.WAITING:
                 new_darts = detector.get_new_darts(detections)
@@ -499,7 +502,7 @@ def main():
                     state = State.WAITING_FOR_REMOVAL
                     empty_frames = 0
                 elif (ends_on_empty(detector.round_dart_count, detector.tracker.has_seen_dart, pulled)
-                      and len(detections) == 0):
+                      and board_empty):
                     empty_frames += 1
                     if empty_frames >= REMOVAL_THRESHOLD:
                         end_round("  (Darts removed — new round)\n")
@@ -508,7 +511,7 @@ def main():
 
             elif state == State.WAITING_FOR_REMOVAL:
                 # After `p`, a round whose darts were all removed still has to end.
-                if (len(detections) == 0
+                if (board_empty
                         and (ends_on_empty(detector.round_dart_count, detector.tracker.has_seen_dart, pulled)
                              or (pulled and detector.round_dart_count == 0))):
                     empty_frames += 1

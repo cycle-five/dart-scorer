@@ -7,8 +7,9 @@ import webbrowser
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
+import pytest  # noqa: E402
 
-from dartscorer import board, calibrate, config, scorer, webapp, yolo_detector  # noqa: E402
+from dartscorer import board, calibrate, config, recorder, scorer, webapp, yolo_detector  # noqa: E402
 from dartscorer.record import Record  # noqa: E402
 
 
@@ -186,7 +187,8 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None):
 
     assert now[0] == END        # the script ran out: nothing quit early
     record = Record(config.RECORD_DB_PATH)
-    rounds = record.get_session(record.list_sessions()[0]["id"])["rounds"]
+    sessions = record.list_sessions()      # none when the record is off
+    rounds = record.get_session(sessions[0]["id"])["rounds"] if sessions else []
     record.close()
     return rounds[::-1], texts
 
@@ -315,3 +317,40 @@ def test_a_failing_follow_prints_one_line_and_x_still_works(tmp_path, monkeypatc
     assert live(rounds[0]) == [(1, "S20"), (2, "S5"), (3, "S4")]
     assert capsys.readouterr().out.count(
         "record: could not follow the round (boom), scoring continues") == 1
+
+
+@pytest.mark.parametrize("keys", [{10: "x", 11: "2"}, {10: "x", 11: "2", 13: "p"}],
+                         ids=["by itself", "after p"])
+def test_a_removed_box_still_seen_does_not_hold_the_round_open(tmp_path, monkeypatch, keys):
+    def frames(i):
+        if i < 15:
+            return [S20, S13, S5]
+        return [S13] if i < 30 else [S13, S4]      # pulled; only the ghost stays
+
+    rounds, texts = run_loop(tmp_path, monkeypatch, frames, keys)
+    assert len(rounds) == 2
+    assert live(rounds[0]) == [(1, "S20"), (2, "S5")]
+    assert "S4" in [segment for _, segment in live(rounds[1])]
+
+
+def test_x_with_the_record_off(tmp_path, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("no disk")
+
+    monkeypatch.setattr(recorder, "Record", broken)
+    rounds, texts = run_loop(tmp_path, monkeypatch, three_then_a_fourth, {10: "x", 11: "2"})
+    assert rounds == []
+    assert "removed S13" in texts
+    assert "dart 3: S4" in texts
+
+
+def test_a_missed_dart_prompt_stays_open_across_a_history_edit(tmp_path, monkeypatch):
+    def history(i, edit):
+        if i == 12:
+            edit(delete_s13)
+
+    rounds, texts = run_loop(tmp_path, monkeypatch, lambda i: [S20, S13],
+                             {10: " ", 14: "s", 15: "4", 16: ENTER}, on_frame=history)
+    assert "removed S13" in texts
+    assert "missed dart: s4_   ENTER=record ESC=cancel" in texts
+    assert live(rounds[0]) == [(1, "S20"), (2, "S4")]
