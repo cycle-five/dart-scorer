@@ -631,8 +631,11 @@ function buildAddBox(round) {
       if (v === state.adding.pos) o.selected = true;
       pos.appendChild(o);
     }
-    // blur: a focused selector holds back the redraws that bring a new picture
-    pos.addEventListener("change", () => { state.adding.pos = pos.value; pos.blur(); render(); });
+    // off the selector (it holds back the redraws that bring a new picture) and back to the
+    // segment, or the next keys would reach the page's own: s opens Stats, x deletes a dart
+    pos.addEventListener("change", () => {
+      state.adding.pos = pos.value; pos.blur(); state.focusKey = "add-" + round.id; render();
+    });
     const go = el("button", null, "add");
     const last = pos.value === "last" || parseInt(pos.value, 10) === live + 1;
     const shown = round.picture && last ? ensurePicture(round) : null;

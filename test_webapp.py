@@ -1004,6 +1004,8 @@ def test_history_page_offers_the_round_picture(server):
     assert "thrown before a dart that was scored? choose its place instead" in page
     assert "it will be labelled on the picture of the dart after it" in page
     assert NOT_LAST not in page                       # only the server says it now
+    # after a place is chosen the typing goes to the segment, not to the page's letter keys
+    assert 'pos.blur(); state.focusKey = "add-" + round.id; render();' in page
     assert "http://" not in page.replace("http://www.w3.org/2000/svg", "")
     assert "https://" not in page
 
