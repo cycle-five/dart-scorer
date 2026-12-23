@@ -378,6 +378,9 @@ window.addEventListener("hashchange", () => setView(location.hash === "#stats" ?
 function buildHeader() {
   const h = el("header");
   const tabs = el("span", "tabs");
+  const live = el("button", null, "Live");
+  live.addEventListener("click", () => { location.href = "/live"; });
+  tabs.appendChild(live);
   for (const [v, label] of [["history", "History"], ["stats", "Stats"]]) {
     const b = el("button", state.view === v ? "on" : "", label);
     b.addEventListener("click", () => setView(v));

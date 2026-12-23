@@ -22,6 +22,7 @@ import pytest  # noqa: E402
 from dartscorer import config, dartlabels  # noqa: E402
 from dartscorer.labelkit import KIT_CSS, KIT_SCRIPT  # noqa: E402
 from dartscorer.live import LiveHub  # noqa: E402
+from dartscorer.livepage import LIVE_PAGE  # noqa: E402
 from dartscorer.record import Record, RecordError, round_picture_path  # noqa: E402
 from dartscorer.webapp import make_server, start_in_thread  # noqa: E402
 
@@ -608,6 +609,19 @@ def test_make_server_carries_the_label_settings(tmp_path):
 def test_label_page_is_the_real_page(server):
     status, _headers, body = _do(urllib.request.Request(server.base + "/label"))
     assert status == 200 and b"<title>Label</title>" in body and b"not built yet" not in body
+
+
+def test_live_page_is_served(server):
+    status, headers, body = _do(urllib.request.Request(server.base + "/live"))
+    assert status == 200 and headers["Content-Type"].startswith("text/html")
+    assert body == LIVE_PAGE.encode("utf-8")
+
+
+def test_history_and_label_pages_link_to_live(server):
+    _status, _headers, history = _do(urllib.request.Request(server.base + "/"))
+    assert b'location.href = "/live"' in history
+    _status, _headers, label = _do(urllib.request.Request(server.base + "/label"))
+    assert b'["Live", "/live"], ["History", "/"]' in label
 
 
 def test_history_page_links_to_label(server):

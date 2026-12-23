@@ -118,7 +118,7 @@ def three_then_a_fourth(i):
 
 
 def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
-             end=END, refresh=0, pixels=None, check=None, hubs=None):
+             end=END, refresh=0, pixels=None, check=None, hubs=None, browser=None):
     """Drive the real scorer.main() with nothing real behind it.
 
     frames(i) lists the detections in frame i, keys maps a frame number to the
@@ -127,7 +127,8 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
     round picture is kept without waiting; edit(fn) calls fn(record, round_id) on a second
     connection, as History does. With `hubs` (a list) the scorer makes its real
     LiveHub, which is appended to it (no server is started), and `check` stands
-    in for the picture check (None: --no-picture-check). Returns (the record's rounds, oldest first,
+    in for the picture check (None: --no-picture-check). `browser` (a list, with
+    `hubs`) lets the scorer open the browser and collects the addresses. Returns (the record's rounds, oldest first,
     and the texts drawn on the window).
     """
     keys = {i: ord(k) if isinstance(k, str) else k for i, k in keys.items()}
@@ -197,6 +198,9 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
 
         web = ["--no-browser"]
         monkeypatch.setattr(webapp, "start_in_thread", served)
+        if browser is not None:
+            web = []
+            monkeypatch.setattr(webbrowser, "open", browser.append)
     if check is None:
         web.append("--no-picture-check")
     else:
@@ -606,3 +610,12 @@ def test_without_a_picture_check_there_is_nothing_to_dismiss(tmp_path, monkeypat
 
     run_loop(tmp_path, monkeypatch, lambda i: [], {}, on_frame=on_frame, hubs=hubs)
     assert seen == {"ok": False, "warnings": []}
+
+
+def test_the_scorer_opens_the_live_page(tmp_path, monkeypatch, capsys):
+    opened = []
+    run_loop(tmp_path, monkeypatch, lambda i: [], {}, end=3, hubs=[], browser=opened)
+    url = f"http://127.0.0.1:{config.WEB_PORT}/"
+    assert opened == [url + "live"]
+    out = capsys.readouterr().out
+    assert f"Live: {url}live" in out and f"History: {url}" in out

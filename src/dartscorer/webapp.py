@@ -24,6 +24,7 @@ from . import config, dartlabels, playlabels, stats
 from .board import load_board_mapping
 from .labelkit import KIT_PAGE
 from .labelpage import LABEL_PAGE
+from .livepage import LIVE_PAGE
 from .overlaypage import BOARD_PAGE, SCORE_PAGE
 from .record import NotFound, Record, RecordError, round_picture_path, segment_name
 from .webpage import PAGE
@@ -210,6 +211,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/":
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            return
+        if path == "/live":
+            self._send(200, LIVE_PAGE.encode("utf-8"), "text/html; charset=utf-8")
             return
         if path == "/api/version":
             with self._record() as rec:
