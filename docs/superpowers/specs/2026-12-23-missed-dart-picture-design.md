@@ -1,7 +1,7 @@
 # A missed dart keeps its picture: design
 
-Date: 2026-12-23. Size: a small change. Would ship as 0.15.0. Status: waiting for
-the owner's approval.
+Date: 2026-12-23. Size: a small change. Ships as 0.15.0. Approved by the
+owner 2026-12-23.
 
 ## Why
 
@@ -32,7 +32,7 @@ darts are up.
 ## Approaches
 
 1. **The scorer keeps one picture per round as a file, and History attaches it
-   (picked, for the owner to confirm).** Works after the round has ended, for any
+   (picked).** Works after the round has ended, for any
    later round too, and with `uv run dartboard` when the scorer is not running.
    The web server never has to give orders to the camera loop.
 2. History asks the running scorer to do what `SPACE` does. Includes the model's
@@ -47,11 +47,14 @@ darts are up.
 **Which picture is kept.** The one that best shows every dart of the round:
 
 - When a dart is recorded, its own picture is the round's picture.
-- After that, whenever the board has been still for one second, the new picture
-  replaces it, provided at least as many recorded darts are found in it as in the
-  one it replaces. A hand in front, or darts already pulled, fail that test.
-- Still means almost no change between frames inside the board. The limit is a
-  constant in `config.py`.
+- After that, whenever the picture has been still for one second and looks
+  different from the one kept, it replaces it, provided at least one recorded
+  dart is found in it, and at least as many as in the one it replaces. A hand in
+  front, or darts already pulled, fail that test. Darts removed since do not
+  count against the new picture.
+- Still, and different, are measured the same way: both pictures in grey at 150
+  pixels wide, and the number of points that changed by more than 20 levels; 20
+  points or more is a change. The limits are constants in `config.py`.
 - It is the clean cropped frame, as for every saved picture.
 
 **Where.** `data/frames/<session>/round_<round id>.jpg`, replaced in one step each
@@ -60,7 +63,9 @@ time. No schema change. About 100 kB a round. Snapshots already cover the folder
 **In History.** The add form of a round that has such a picture shows it, with
 "save this picture with the dart" ticked. Untick it when the dart is not in it.
 On save the picture is copied to a name of its own, so a later change to the
-round's picture never moves under a label.
+round's picture never moves under a label. If the round's picture changed after
+the form showed it, the save is refused, the new one is shown, and the owner
+presses add again.
 
 **Only for the last place.** A dart's picture is taken to show that dart and the
 ones before it in the round. A dart added at an earlier place would come with a
@@ -81,9 +86,11 @@ form works as today.
 
 ## Not known yet
 
-- Whether one second and the stillness limit fit the real camera. There is no
-  recorded video to try them on, only single pictures. The form shows the picture
-  before it is saved, so a bad choice is seen, and both are constants.
+- Whether one second fits the real pace. The change limit was checked on the
+  three pictures of one real round: 0 points between two pictures 2 s apart with
+  no new dart, about 240 when a dart landed. There is no recorded video, so hands
+  and people in the picture are untried. The form shows the picture before it is
+  saved, so a bad choice is seen.
 - A missed dart that hides another dart's tip: the newer picture then shows fewer
   recorded darts and is not taken. The form shows the older one; untick it.
 - If the missed dart is pulled first and the board is then still for a second
