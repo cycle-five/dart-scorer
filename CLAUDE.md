@@ -30,7 +30,7 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds
 - `data/verified.jsonl` is retired; `y`/`n` in the scorer now edit the record.
 - Frames for the history page live in `data/frames/`. A dart with no frame shows "no frame".
 - The server binds loopback only, checks the Host header, and takes POSTs as `application/json` only. A record or web failure must never raise into the camera loop.
-- The board effects are drawn from the record's current round: the scorer's only read of the record, every `config.FX_REFRESH_SECONDS` (and right after a dart, `y` or a correction). They are drawn on the display copy, never on the frame saved to the record.
+- The board effects are drawn from the record's current round: read every `config.FX_REFRESH_SECONDS` (and right after a dart, `y` or a correction). The same read, the scorer's only one, also drives the dart tracker (see "Removing a false dart"). The effects are drawn on the display copy, never on the frame saved to the record.
 - `BoardFX` never raises: on its first internal failure it prints one `board effects: disabled (...)` line and becomes a no-op; a failed record read prints one `record: ...` line and does not stop writing.
 - Statistics (`stats.py`, `GET /api/stats?scope=all|session:<id>|day:YYYY-MM-DD`, the page's Stats view) are computed per request from the record and never stored.
 - Schema version is `PRAGMA user_version`; migrations live in `record.py`. Board positions (`board_x_mm`, `board_y_mm`) are millimetres from the board centre, y down. `uv run python scripts/backfill_board_positions.py [--dry-run] [--db PATH]` fills them for darts recorded before 0.4.0 (only sessions started after the calibration file was last written). Never run it bare in tests: its default target is the real record.
@@ -136,6 +136,16 @@ Superseded by "Dart labels (0.12.0)" below. What still holds from 0.7.0:
 - Round end: empty frames end a round only when it holds a dart the model found itself (`scorer.ends_on_empty`, `DartTracker.has_seen_dart`). A round of forced or typed darts is ended with `p` (darts pulled): it waits for the board to look empty (`REMOVAL_THRESHOLD` empty frames) and then closes the round, so darts the model can still see are never scored again. It never touches the game, which `r` would reset. The status line says so. SPACE ignores a press within `FORCE_DART_COOLDOWN_S` of the last press, accepted or not, so a held key fires once.
 - A typed dart is reviewable: `y`/`n` work on it, and a typed correction replaces its segment (`recorder.correct_last`).
 - Nothing is written to `play_labels.jsonl` or `annotations.jsonl`: a guess is never a click.
+
+## Removing a false dart (0.14.0)
+
+- `x` in the scorer window then `1`, `2` or `3` removes that dart from the round; ESC cancels, every other key does nothing.
+- The scorer follows the record's current round: `DartTracker.follow` takes the live darts `current_round_darts` returns as the truth, so deleting, restoring, adding or correcting a dart of the round in History reaches the running scorer. A dart with no `det["dart_id"]` (record off, or a refused write) is never dropped by it. An ended round is not followed. If `follow` raises, one line is printed and following stops for the session; `x` still works.
+- A removed dart's place is ignored until the round ends: one box within `SCORER_MATCH_RADIUS_PX` of it is neither scored nor drawn as settling, and `SPACE` takes no box within one tip box of it. A round emptied this way is still open; after `p` it ends once the board looks empty.
+- 301/501: a round's darts are always the tail of the game history, so every change is `GameTracker.replace_round(count before, the round's points now)`.
+- Known limit: a dart added in History has no tip, so if the model later finds that same dart while a slot is free, it is counted again. `x` removes it.
+- `run_loop` in `test_scorer.py` drives the real `scorer.main()` with a fake camera, detector and keys and a temporary record: test the camera loop that way, never with the real scorer.
+- Spec: `docs/superpowers/specs/2026-12-23-remove-dart-design.md`.
 
 ## Project layout
 

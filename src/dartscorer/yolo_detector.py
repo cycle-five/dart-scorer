@@ -125,6 +125,13 @@ def segment_fields(segment):
     return {"segment": info["segment"], "score": info["score"], "label": info["label"]}
 
 
+def hand_dart(segment):
+    """A dart entered by hand: no tip, no model behind it."""
+    return {"tip": None, "yolo_confidence": 0.0, "confidence": 0.0,
+            "geo_agrees": True, "classification": None, "yolo_class": "typed",
+            **segment_fields(segment)}
+
+
 def _estimate_tip(bbox, board_center):
     """Estimate dart tip position from bounding box.
 
@@ -320,10 +327,7 @@ class DartTracker:
         for row in rows:
             if row["id"] in known:
                 continue
-            # A dart added by hand: no tip, no model behind it.
-            dart = {"tip": None, "yolo_confidence": 0.0, "confidence": 0.0,
-                    "geo_agrees": True, "classification": None, "yolo_class": "typed",
-                    "forced": True, "dart_id": row["id"], **segment_fields(row["segment"])}
+            dart = {**hand_dart(row["segment"]), "forced": True, "dart_id": row["id"]}
             darts.append(dart)
             changes.append(("added", dart))
 

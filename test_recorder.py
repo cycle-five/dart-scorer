@@ -337,3 +337,41 @@ def test_dart_typed_refused_as_first_dart_opens_no_round(tmp_path):
 def test_dart_typed_is_silent_when_the_record_is_disabled(tmp_path):
     rec, out = make(tmp_path)
     assert rec.dart_typed("t20", FRAME) is None          # never started
+
+
+def test_delete_dart_removes_it_from_the_round(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    first = rec.dart_scored(det("S20"), FRAME)
+    second = rec.dart_scored(det("S13"), FRAME)
+    assert rec.delete_dart(first) is True
+    assert [d["id"] for d in rec.current_round_darts()] == [second]
+    assert rec.last_dart_id == second and out == []
+
+
+def test_delete_dart_twice_prints_one_line_and_scoring_continues(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    did = rec.dart_scored(det(), FRAME)
+    assert rec.delete_dart(did) is True
+    assert rec.delete_dart(did) is False
+    assert len(out) == 1 and out[0].startswith("record: ")
+    assert rec.dart_scored(det("S5"), FRAME) is not None
+
+
+def test_delete_last_dart_leaves_nothing_to_confirm(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    did = rec.dart_scored(det(), FRAME)
+    rec.delete_dart(did)
+    assert rec.last_dart_id is None
+    assert rec.confirm_last() is False and rec.correct_last("t20") is False
+    rec.last_dart_id = did                  # a refusal clears it too
+    assert rec.delete_dart(did) is False and rec.last_dart_id is None
+
+
+def test_delete_dart_none_is_false_and_silent(tmp_path):
+    rec, out = make(tmp_path)
+    assert rec.delete_dart(1) is False      # not started: no record
+    rec.start("w.pt", "tip")
+    assert rec.delete_dart(None) is False and out == []

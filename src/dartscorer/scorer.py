@@ -29,7 +29,7 @@ import cv2
 import numpy as np
 from dartscorer import config
 from dartscorer.recorder import SessionRecorder
-from dartscorer.yolo_detector import YOLODartDetector, segment_fields
+from dartscorer.yolo_detector import YOLODartDetector, hand_dart, segment_fields
 
 
 class State(Enum):
@@ -89,9 +89,13 @@ class GameTracker:
         self.remaining = new_remaining
         return self.remaining, False
 
-    def replace(self, index, points):
-        """Change the score of an earlier dart and recompute what remains."""
-        self.history[index] = points
+    def replace_round(self, old_count, points):
+        """Replace the last `old_count` darts by `points` and recompute what remains.
+
+        A round's darts are always the tail of the history.
+        """
+        self.history[len(self.history) - old_count:] = points
+        self.darts_thrown = len(self.history)
         self.remaining = self.starting_score
         for p in self.history:
             if self.remaining - p >= 0:
@@ -147,12 +151,9 @@ def typed_det(text):
 
     Returns None when the text is not a segment.
     """
-    det = {"tip": None, "yolo_confidence": 0.0, "confidence": 0.0,
-           "geo_agrees": True, "classification": None, "yolo_class": "typed",
-           "segment": "", "score": 0, "label": ""}
-    if not apply_correction(det, text):
-        return None
-    return det
+    from dartscorer.classes_v2 import segment_shorthand
+    seg = segment_shorthand(text)
+    return None if seg is None else hand_dart(seg)
 
 
 def force_refusal(state_is_waiting, dart_count, typing):
@@ -164,6 +165,17 @@ def force_refusal(state_is_waiting, dart_count, typing):
     if dart_count >= 3:
         return "the round already holds three darts"
     return None
+
+
+def state_after_edit(count, pulled):
+    """The state once the round's darts have been removed, restored or added."""
+    return State.WAITING_FOR_REMOVAL if pulled or count >= 3 else State.WAITING
+
+
+def removal_prompt(confirmed):
+    """The `x` prompt: the round's darts by the number that removes each."""
+    darts = "  ".join(f"{n}={det['segment']}" for n, det in sorted(confirmed.items()))
+    return f"remove which dart?  {darts}   ESC=cancel"
 
 
 def main():
@@ -290,7 +302,9 @@ def main():
     state = State.WAITING
     last_score_label = None
     empty_frames = 0
-    review = None     # {"det": dart awaiting y/n, "index": its place in game.history, "status": str}
+    review = None     # {"det": dart awaiting y/n, "status": str}
+    removing = False      # `x` pressed: the next number removes that dart
+    following = True      # the tracker follows the record's round; off once that fails
     typing = None     # text being typed (a correction, or a missed dart), or None
     pending_frame = None  # picture taken at SPACE while a missed dart is typed; None = a correction
     pulled = False        # `p` pressed: end the round as soon as the board looks empty
@@ -300,6 +314,7 @@ def main():
     def end_round(message):
         """The darts are off the board: close the round. Never touches the game."""
         nonlocal review, typing, pending_frame, state, last_score_label, empty_frames, pulled
+        nonlocal removing
         print(message)
         detector.reset()
         if fx is not None:
@@ -310,9 +325,43 @@ def main():
         review = typing = None
         pending_frame = None
         pulled = False
+        removing = False
         state = State.WAITING
         last_score_label = None
         empty_frames = 0
+
+    def round_points():
+        return [det["score"] for _, det in sorted(detector.confirmed_darts.items())]
+
+    def after_edit(changes, count_before, failed=False):
+        """Everything that follows darts removed, restored, added or changed.
+
+        `failed`: following the record raised part way, so trust nothing but
+        what the tracker holds now.
+        """
+        nonlocal review, typing, state, empty_frames, fx_dirty, last_score_label
+        if not changes and not failed:
+            return
+        if game:
+            game.replace_round(count_before, round_points())
+        if failed or any(kind != "changed" for kind, _ in changes):
+            state = state_after_edit(detector.round_dart_count, pulled)
+            empty_frames = 0
+        if review is not None and not any(d is review["det"]
+                                          for d in detector.confirmed_darts.values()):
+            review = None
+            if pending_frame is None:
+                typing = None      # the correction had nothing left to correct
+        texts = {"removed": "removed {}", "restored": "restored {}",
+                 "added": "added in History: {}", "changed": "now {}"}
+        for kind, det in changes:
+            last_score_label = texts[kind].format(det["segment"])
+            print(f"    {last_score_label}")
+        if state == State.WAITING and any(kind == "removed" for kind, _ in changes):
+            print("    looking again: SPACE records the dart if it is not found")
+        if game:
+            print(f"    {game.get_display_text()}")
+        fx_dirty = True
 
     def register_dart(det, frame, forced=False, typed_text=None):
         """Everything that follows a dart that is now confirmed in the tracker.
@@ -352,8 +401,7 @@ def main():
                   f"  (yolo={det['yolo_confidence']:.0%}"
                   f", geo={geo_conf:.0%}){conf_marker}")
 
-        review = {"det": det, "index": game.darts_thrown if game else None,
-                  "status": ""}
+        review = {"det": det, "status": ""}
         typing = None
 
         if game:
@@ -366,10 +414,11 @@ def main():
                 print(f"\n*** GAME OVER! {game_mode} in "
                       f"{game.darts_thrown} darts! ***\n")
 
+        # The id is what lets the tracker follow the record; None if not recorded.
         if typed:
-            recorder.dart_typed(typed_text, frame)
+            det["dart_id"] = recorder.dart_typed(typed_text, frame)
         else:
-            recorder.dart_scored(det, frame)
+            det["dart_id"] = recorder.dart_scored(det, frame)
         fx_dirty = True
         log_detection(det, game_mode,
                      game.remaining if game else None)
@@ -384,6 +433,7 @@ def main():
     print("  w = dismiss a picture warning")
     print("  SPACE = record a dart the scorer missed")
     print("  p = darts pulled (the round ends when the board looks empty)")
+    print("  x = remove a false dart (then its number)")
     print("  y = last dart was scored right   n = wrong (then type e.g. t20, d16, sb, m + ENTER)")
     print()
 
@@ -457,8 +507,10 @@ def main():
                     empty_frames = 0
 
             elif state == State.WAITING_FOR_REMOVAL:
+                # After `p`, a round whose darts were all removed still has to end.
                 if (len(detections) == 0
-                        and ends_on_empty(detector.round_dart_count, detector.tracker.has_seen_dart, pulled)):
+                        and (ends_on_empty(detector.round_dart_count, detector.tracker.has_seen_dart, pulled)
+                             or (pulled and detector.round_dart_count == 0))):
                     empty_frames += 1
                     if empty_frames >= REMOVAL_THRESHOLD:
                         end_round("  (Darts removed — ready for next round)\n")
@@ -468,17 +520,29 @@ def main():
             if typing is None:
                 pending_frame = None   # the round ended while typing: nothing to record
 
-            # --- Board effects: lit from the record's current round ---
-            if fx is not None or live is not None:
-                now = time.monotonic()
-                if fx_dirty or now - fx_refreshed >= config.FX_REFRESH_SECONDS:
-                    round_darts = recorder.current_round_darts()
-                    if fx is not None:
-                        fx.set_round(round_darts)
-                    if live is not None:
-                        live.set_round(round_darts)
-                    fx_refreshed = now
-                    fx_dirty = False
+            # --- The record's current round: the tracker follows it (History
+            # edits), and the board effects are lit from it ---
+            now = time.monotonic()
+            if fx_dirty or now - fx_refreshed >= config.FX_REFRESH_SECONDS:
+                round_darts = recorder.current_round_darts()
+                fx_refreshed = now
+                fx_dirty = False
+                if following and round_darts is not None:
+                    count_before = detector.round_dart_count
+                    try:
+                        changes = detector.tracker.follow(round_darts)
+                    except Exception as e:  # noqa: BLE001 - scoring must go on
+                        print(f"record: could not follow the round ({e}), scoring continues")
+                        following = False
+                        after_edit([], count_before, failed=True)
+                    else:
+                        after_edit(changes, count_before)
+                if fx is not None:
+                    fx.set_round(round_darts)
+                if live is not None:
+                    live.set_round(round_darts)
+            if detector.round_dart_count == 0:
+                removing = False
 
             # --- Draw HUD ---
             # Effects first: the debug frame is a copy drawn on top, so tip dots,
@@ -491,8 +555,10 @@ def main():
             if last_score_label:
                 cv2.putText(display, last_score_label, (10, 40),
                            cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 255), 2)
-            if typing is not None or review is not None:
-                if typing is not None and pending_frame is not None:
+            if removing or typing is not None or review is not None:
+                if removing:
+                    hint, colour = removal_prompt(detector.confirmed_darts), (255, 0, 255)
+                elif typing is not None and pending_frame is not None:
                     hint, colour = f"missed dart: {typing}_   ENTER=record ESC=cancel", (255, 0, 255)
                 elif typing is not None:
                     hint, colour = f"really: {typing}_   ENTER=apply ESC=cancel", (255, 0, 255)
@@ -562,8 +628,8 @@ def main():
                         last_score_label = f"dart {ordinal}: {det['label']} [fixed]".replace(" → ", " = ")
                         review["status"] = f"corrected {was} to {det['segment']}"
                         print(f"    corrected dart {ordinal}: {was} -> {det['segment']}")
-                        if game and review["index"] is not None:
-                            game.replace(review["index"], det["score"])
+                        if game:
+                            game.replace_round(detector.round_dart_count, round_points())
                             print(f"    {game.get_display_text()}")
                         typing = None
                     else:
@@ -575,6 +641,21 @@ def main():
                     typing = typing[:-1]
                 elif 32 < key < 127:
                     typing += chr(key)
+                continue
+            if removing:
+                # Only a dart's number or ESC does anything.
+                if key == 32:
+                    last_space = time.monotonic()   # as while typing
+                elif key == 27:
+                    removing = False
+                elif ord('1') <= key <= ord('3') and key - ord('0') in detector.confirmed_darts:
+                    number = key - ord('0')
+                    det = detector.confirmed_darts[number]
+                    count_before = detector.round_dart_count
+                    recorder.delete_dart(det.get("dart_id"))
+                    detector.tracker.remove(number)
+                    removing = False
+                    after_edit([("removed", det)], count_before)
                 continue
             if key == 32:
                 now = time.monotonic()
@@ -613,6 +694,11 @@ def main():
                     state = State.WAITING_FOR_REMOVAL
                     empty_frames = 0
                     print("    darts pulled: the round ends when the board is empty")
+            elif key == ord('x'):
+                if detector.round_dart_count > 0:
+                    removing = True
+                else:
+                    print("    x: no dart to remove")
             elif key == ord('w') and check is not None:
                 check.dismiss()
             elif key == ord('q'):

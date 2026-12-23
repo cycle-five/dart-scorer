@@ -472,9 +472,9 @@ def test_game_score_can_be_corrected_after_the_fact():
     for p in (20, 60, 5):
         g.add_score(p)
     assert g.remaining == 16
-    assert g.replace(1, 20) == 56          # the T20 was really an S20
+    assert g.replace_round(3, [20, 20, 5]) == 56   # the T20 was really an S20
     assert g.history == [20, 20, 5] and g.darts_thrown == 3
-    g.replace(0, 60)                       # 101-60-20-5
+    g.replace_round(3, [60, 20, 5])                # 101-60-20-5
     assert g.remaining == 16
 
 
