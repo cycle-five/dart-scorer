@@ -147,6 +147,16 @@ Superseded by "Dart labels (0.12.0)" below. What still holds from 0.7.0:
 - `run_loop` in `test_scorer.py` drives the real `scorer.main()` with a fake camera, detector and keys and a temporary record: test the camera loop that way, never with the real scorer.
 - Spec: `docs/superpowers/specs/2026-12-23-remove-dart-design.md`.
 
+## A picture for a missed dart (0.15.0)
+
+- The scorer keeps one JPEG per round, `<frames dir>/<session id>/round_<round id>.jpg` (`record.round_picture_path`), replaced in one step. The path comes from the ids alone, so there is no schema change and nothing about it is in the record. A dart added in History gets it; the scorer window and its `SPACE` are unchanged.
+- The web server never commands the camera loop: it only reads the file, so adding a missed dart works after the darts are pulled, for an older round and with the scorer not running. `GET /api/sessions/<id>` gives each round's `picture` stamp (mtime and size) or `null`, `GET /api/rounds/<id>/picture` serves the file, `/api/version` also moves when the newest round's picture does, and `POST /api/rounds/<id>/darts` takes the stamp the form showed as `picture`. A changed stamp refuses the save: a picture the owner has not seen is never saved.
+- A picture must ask for every dart it shows, and a dart's picture asks for the darts at or before its place. So the picture is offered only for `last`, and on save, when the round's picture is byte for byte a live dart's own frame (the first by place), the missed dart was up when that dart was scored: it is added at that dart's place with no picture of its own (`webapp._add_with_picture`). This rests on `recorder._save_frame` and `save_round_picture` encoding a frame the same way; a test holds them equal. A dart added at an earlier place is labelled on the later darts' pictures. Not detectable: first missed, second found, third missed, both added at `last`; the form's line under the picture is the only guard. When the matched picture belongs to a false dart that is deleted only after the missed dart was added, the missed dart is on no picture (unless a later dart's shows it) and cannot be labelled: delete the false dart first, or delete the added dart and add it again.
+- Otherwise the dart gets a copy under a name of its own (`r<round number>_<ms>.jpg`), never the round's file: the scorer may replace that file later, and a picture a dart or a label uses must not change.
+- `config`: `ROUND_PICTURE_STILL_SECONDS` (1.0) is how long the board must be unchanged; `ROUND_PICTURE_WIDTH` (150), `ROUND_PICTURE_LEVEL` (20) and `ROUND_PICTURE_POINTS` (20) say what "changed" means: in grey at that width, that many points differing by more than that level. The change limit was checked on the three pictures of one real round (0 points between two pictures 2 s apart with no new dart, about 240 when a dart landed). The one second, and hands or people in the picture, are untried; the form shows the picture before it is saved.
+- `RoundPicture` (`roundpicture.py`) never raises into the camera loop: on its first failure it prints one `round picture: disabled (...)` line and stops for the session; the record keeps working.
+- Spec: `docs/superpowers/specs/2026-12-23-missed-dart-picture-design.md`.
+
 ## Project layout
 
 ```
@@ -165,6 +175,7 @@ src/dartscorer/     Core package (installed via uv)
   window_manager.py Sticky OpenCV window sizes
   record.py         SQLite dart record: schema, queries, edits, undo
   recorder.py       Scorer-side writer; swallows its own errors
+  roundpicture.py   RoundPicture: keeps the one picture of each round that best shows its darts
   webapp.py         Stdlib HTTP server + JSON API (`dartboard`)
   webpage.py        The history page (History + Stats views), one inline HTML document
   stats.py          Pure statistics over the record (no HTTP, no OpenCV)
@@ -205,7 +216,7 @@ docs/               Documentation (ARCHITECTURE.md, V2_PLAN.md, prompt.md, store
 old/                Legacy/migration code (v1 classes, converters, classical CV)
 test_board.py       Unit tests (root level)
 test_tipdata.py     Unit tests for splits, tip labels, detector helpers
-test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py, test_playlabels.py, test_dartlabels.py, test_labelkit.py, test_labelpage.py, test_build_tip_dataset.py, test_conditions.py, test_picturecheck.py, test_analyze_conditions.py, test_storebackends.py, test_store.py, test_storecli.py, test_weights.py, test_weightscli.py, test_eval_tip.py, test_scorer.py
+test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py, test_playlabels.py, test_dartlabels.py, test_labelkit.py, test_labelpage.py, test_build_tip_dataset.py, test_conditions.py, test_picturecheck.py, test_analyze_conditions.py, test_storebackends.py, test_store.py, test_storecli.py, test_weights.py, test_weightscli.py, test_eval_tip.py, test_scorer.py, test_roundpicture.py
 ```
 
 ## Key commands
@@ -237,7 +248,7 @@ uv run weights publish tip --snapshot NAME [--note N]       # Publish the tip mo
 uv run dartboard [--db PATH] [--port N] [--no-browser]      # Browse/edit the dart record without the scorer
 uv run python scripts/compare_homography.py --browse        # Compare homography vs labels
 uv run python scripts/generate_dataset_yaml.py              # Regenerate dataset.yaml
-uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_dartlabels.py test_labelkit.py test_labelpage.py test_build_tip_dataset.py test_conditions.py test_picturecheck.py test_analyze_conditions.py test_storebackends.py test_store.py test_storecli.py test_weights.py test_weightscli.py test_eval_tip.py test_scorer.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
+uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_dartlabels.py test_labelkit.py test_labelpage.py test_build_tip_dataset.py test_conditions.py test_picturecheck.py test_analyze_conditions.py test_storebackends.py test_store.py test_storecli.py test_weights.py test_weightscli.py test_eval_tip.py test_scorer.py test_roundpicture.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
 ```
 
 ## Important conventions

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -25,12 +26,14 @@ from dartscorer.conditions import Conditions, measure  # noqa: E402
 BAND = 20
 BARELY_PLAY_SHARE = 2.0   # percent of play pictures a band needs to be worth flagging
 BARELY_RATIO = 0.25       # training's share must be under this fraction of play's
+ROUND_PICTURE = re.compile(r"round_\d+\.jpg")   # kept beside the darts' own pictures of the round
 
 
 def _pictures(folder: Path) -> list[Path]:
     if not folder.is_dir():
         return []
-    return sorted(p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in (".jpg", ".png"))
+    return sorted(p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in (".jpg", ".png")
+                  and not ROUND_PICTURE.fullmatch(p.name))
 
 
 def _measure_counted(folder: Path, every: int = 1) -> tuple[list[Conditions], int]:

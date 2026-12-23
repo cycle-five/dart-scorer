@@ -29,6 +29,7 @@ import cv2
 import numpy as np
 from dartscorer import config
 from dartscorer.recorder import SessionRecorder
+from dartscorer.roundpicture import RoundPicture
 from dartscorer.yolo_detector import YOLODartDetector, hand_dart, segment_fields
 
 
@@ -270,6 +271,7 @@ def main():
         sys.exit(1)
 
     recorder = SessionRecorder(mapping=homography)
+    picture = RoundPicture(recorder.save_round_picture)
     fx = None
     if not args.no_fx:
         from dartscorer.boardfx import BoardFX
@@ -322,6 +324,7 @@ def main():
         if live is not None:
             live.round_ended()
         recorder.round_over()
+        picture.round_ended()
         review = typing = None
         pending_frame = None
         pulled = False
@@ -433,6 +436,11 @@ def main():
             det["dart_id"] = recorder.dart_typed(typed_text, frame)
         else:
             det["dart_id"] = recorder.dart_scored(det, frame)
+        if det["dart_id"] is not None:
+            # A typed dart's picture was taken at SPACE, with every dart up;
+            # this turn's detections may already show them being pulled.
+            seen = detector.tracker.placed if typed else detector.tracker.visible(detections)
+            picture.dart_recorded(frame, seen)
         fx_dirty = True
         log_detection(det, game_mode,
                      game.remaining if game else None)
@@ -552,6 +560,9 @@ def main():
                     live.set_round(round_darts)
             if detector.round_dart_count == 0:
                 removing = False
+
+            # The clean frame: kept for a dart the model missed (History).
+            picture.frame(frame, detector.tracker.visible(detections), detector.tracker.placed)
 
             # --- Draw HUD ---
             # Effects first: the debug frame is a copy drawn on top, so tip dots,
@@ -724,6 +735,7 @@ def main():
                 if live is not None:
                     live.round_ended(flash=False)
                 recorder.round_over()
+                picture.round_ended()
                 state = State.WAITING
                 last_score_label = None
                 review = typing = None

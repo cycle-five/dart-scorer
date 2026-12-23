@@ -109,6 +109,11 @@ def three_dart_average(points: int, darts: int) -> float | None:
     return round(points / darts * 3, 1) if darts else None
 
 
+def round_picture_path(frames_dir, session_id: int, round_id: int) -> Path:
+    """Where the one picture kept of a round lives (roundpicture.py)."""
+    return Path(frames_dir) / str(session_id) / f"round_{round_id}.jpg"
+
+
 _EXACT_SEGMENTS = (
     {f"{ring}{n}" for ring in "SDT" for n in range(1, 21)} | {"S_BULL", "D_BULL", "MISS"}
 )
@@ -602,6 +607,17 @@ class Record:
         """One round with every dart of every status in capture order, or None."""
         found = self._label_rounds(self._db, "WHERE r.id = ?", (round_id,))
         return found[0] if found else None
+
+    def round_place(self, round_id: int | None = None) -> dict | None:
+        """{id, session_id, number, live} of a round (None: of the newest round), or None."""
+        where, params = ("", ()) if round_id is None else ("WHERE r.id = ?", (round_id,))
+        row = self._db.execute(
+            "SELECT r.id, r.session_id, r.number, "
+            "(SELECT COUNT(*) FROM darts d WHERE d.round_id = r.id AND d.status != 'deleted') "
+            f"AS live FROM rounds r {where} ORDER BY r.id DESC LIMIT 1",
+            params,
+        ).fetchone()
+        return None if row is None else dict(row)
 
     def label_rounds(self, session_id: int | None = None) -> list[dict]:
         """Every round (of one session, or of all) as label_round shapes it, newest first."""
