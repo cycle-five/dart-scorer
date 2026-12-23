@@ -706,3 +706,24 @@ def test_debug_drawing_skips_an_ignored_box():
     drawn = d.get_debug_frame(frame, [{"tip": (101, 100)}])
     assert np.array_equal(drawn, d.get_debug_frame(frame, []))
     assert not np.array_equal(d.get_debug_frame(frame, [{"tip": (200, 200)}]), drawn)
+
+
+def test_a_box_belongs_to_the_scored_dart_when_that_is_at_least_as_near():
+    t = _tracker()
+    t.confirmed = {1: {"tip": (100, 100)}, 2: {"tip": None}}
+    t.removed = [{"tip": None}, {"tip": (110, 100)}]
+    assert not t.ignores({"tip": (101, 100)})     # nearer the scored dart
+    assert not t.ignores({"tip": (105, 100)})     # as near: the dart's
+    assert t.ignores({"tip": (108, 100)})         # nearer the removed place
+    assert not t.ignores({"tip": (130, 100)})     # near neither
+    t.confirmed = {1: {"tip": None}}
+    assert t.ignores({"tip": (101, 100)})
+
+
+def test_removed_seen_dart_counts_only_darts_the_model_found():
+    t = _tracker()
+    assert not t.removed_seen_dart
+    t.removed = [{"tip": None, "forced": True}]
+    assert not t.removed_seen_dart
+    t.removed.append({"tip": (1, 1)})
+    assert t.removed_seen_dart

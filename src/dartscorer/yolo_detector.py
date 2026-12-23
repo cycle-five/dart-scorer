@@ -272,10 +272,21 @@ class DartTracker:
         return best
 
     def ignores(self, det):
-        """True if this detection sits where a removed dart was."""
-        return any(dart["tip"] is not None
-                   and self._dist(dart["tip"], det["tip"]) <= self.match_radius
-                   for dart in self.removed)
+        """True if this detection sits where a removed dart was.
+
+        A box at least as near to a scored dart is that dart's.
+        """
+        def nearest(darts):
+            return min((self._dist(d["tip"], det["tip"]) for d in darts
+                        if d["tip"] is not None), default=math.inf)
+
+        removed = nearest(self.removed)
+        return removed <= self.match_radius and removed < nearest(self.confirmed.values())
+
+    @property
+    def removed_seen_dart(self):
+        """True if a removed dart was one the model itself had confirmed."""
+        return any(not d.get("forced") for d in self.removed)
 
     def _number(self, darts):
         """Make `darts` the round, numbered 1.. in the order given."""

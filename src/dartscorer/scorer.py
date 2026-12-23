@@ -301,7 +301,8 @@ def main():
 
     state = State.WAITING
     last_score_label = None
-    empty_frames = 0
+    empty_frames = 0      # frames in a row with no box at all
+    ignored_frames = 0    # frames in a row with no box but on ignored places
     review = None     # {"det": dart awaiting y/n, "status": str}
     removing = False      # `x` pressed: the next number removes that dart
     following = True      # the tracker follows the record's round; off once that fails
@@ -309,12 +310,11 @@ def main():
     pending_frame = None  # picture taken at SPACE while a missed dart is typed; None = a correction
     pulled = False        # `p` pressed: end the round as soon as the board looks empty
     last_space = None     # time of the last SPACE press, accepted or not
-    REMOVAL_THRESHOLD = config.EMPTY_FRAME_REMOVAL_THRESHOLD
 
     def end_round(message):
         """The darts are off the board: close the round. Never touches the game."""
-        nonlocal review, typing, pending_frame, state, last_score_label, empty_frames, pulled
-        nonlocal removing
+        nonlocal review, typing, pending_frame, state, last_score_label, pulled
+        nonlocal removing, empty_frames, ignored_frames
         print(message)
         detector.reset()
         if fx is not None:
@@ -328,7 +328,21 @@ def main():
         removing = False
         state = State.WAITING
         last_score_label = None
-        empty_frames = 0
+        empty_frames = ignored_frames = 0
+
+    def board_cleared(watching, detections):
+        """Count one frame towards the end of the round; True when it is over.
+
+        `watching`: the round may end by the board looking empty.
+        """
+        nonlocal empty_frames, ignored_frames
+        if not watching or any(not detector.tracker.ignores(d) for d in detections):
+            empty_frames = ignored_frames = 0
+            return False
+        empty_frames = 0 if detections else empty_frames + 1
+        ignored_frames += 1
+        return (empty_frames >= config.EMPTY_FRAME_REMOVAL_THRESHOLD
+                or ignored_frames >= config.IGNORED_BOX_REMOVAL_FRAMES)
 
     def round_points():
         return [det["score"] for _, det in sorted(detector.confirmed_darts.items())]
@@ -339,14 +353,14 @@ def main():
         `failed`: following the record raised part way, so trust nothing but
         what the tracker holds now.
         """
-        nonlocal review, typing, state, empty_frames, fx_dirty, last_score_label
+        nonlocal review, typing, state, empty_frames, ignored_frames, fx_dirty, last_score_label
         if not changes and not failed:
             return
         if game:
             game.replace_round(count_before, round_points())
         if failed or any(kind != "changed" for kind, _ in changes):
             state = state_after_edit(detector.round_dart_count, pulled)
-            empty_frames = 0
+            empty_frames = ignored_frames = 0
         if review is not None and not any(d is review["det"]
                                           for d in detector.confirmed_darts.values()):
             review = None
@@ -487,9 +501,6 @@ def main():
 
             # Run YOLO detection + geometry classification
             detections = detector.process_frame(frame)
-            # A removed dart's place may still show a box after the darts are
-            # pulled; it must not keep the round open.
-            board_empty = all(detector.tracker.ignores(d) for d in detections)
 
             if state == State.WAITING:
                 new_darts = detector.get_new_darts(detections)
@@ -500,25 +511,20 @@ def main():
 
                 if detector.round_dart_count >= 3:
                     state = State.WAITING_FOR_REMOVAL
-                    empty_frames = 0
-                elif (ends_on_empty(detector.round_dart_count, detector.tracker.has_seen_dart, pulled)
-                      and board_empty):
-                    empty_frames += 1
-                    if empty_frames >= REMOVAL_THRESHOLD:
-                        end_round("  (Darts removed — new round)\n")
-                else:
-                    empty_frames = 0
+                    empty_frames = ignored_frames = 0
+                elif board_cleared(ends_on_empty(detector.round_dart_count,
+                                                 detector.tracker.has_seen_dart, pulled),
+                                   detections):
+                    end_round("  (Darts removed — new round)\n")
 
             elif state == State.WAITING_FOR_REMOVAL:
-                # After `p`, a round whose darts were all removed still has to end.
-                if (board_empty
-                        and (ends_on_empty(detector.round_dart_count, detector.tracker.has_seen_dart, pulled)
-                             or (pulled and detector.round_dart_count == 0))):
-                    empty_frames += 1
-                    if empty_frames >= REMOVAL_THRESHOLD:
-                        end_round("  (Darts removed — ready for next round)\n")
-                else:
-                    empty_frames = 0
+                # A removed dart the model found counts as seen here: its full
+                # round may have been typed again in History. After `p`, a round
+                # whose darts were all removed still has to end.
+                seen = detector.tracker.has_seen_dart or detector.tracker.removed_seen_dart
+                if board_cleared(ends_on_empty(detector.round_dart_count, seen, pulled)
+                                 or (pulled and detector.round_dart_count == 0), detections):
+                    end_round("  (Darts removed — ready for next round)\n")
 
             if typing is None:
                 pending_frame = None   # the round ended while typing: nothing to record
@@ -651,7 +657,7 @@ def main():
                     last_space = time.monotonic()   # as while typing
                 elif key == 27:
                     removing = False
-                elif ord('1') <= key <= ord('3') and key - ord('0') in detector.confirmed_darts:
+                elif key - ord('0') in detector.confirmed_darts:   # four after a race with History
                     number = key - ord('0')
                     det = detector.confirmed_darts[number]
                     count_before = detector.round_dart_count
@@ -695,7 +701,7 @@ def main():
                 if detector.round_dart_count > 0:
                     pulled = True
                     state = State.WAITING_FOR_REMOVAL
-                    empty_frames = 0
+                    empty_frames = ignored_frames = 0
                     print("    darts pulled: the round ends when the board is empty")
             elif key == ord('x'):
                 if detector.round_dart_count > 0:

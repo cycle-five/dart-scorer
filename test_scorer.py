@@ -113,7 +113,8 @@ def three_then_a_fourth(i):
     return [S20, S13, S5] + ([S4] if i >= 6 else [])
 
 
-def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None):
+def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
+             end=END, refresh=0):
     """Drive the real scorer.main() with nothing real behind it.
 
     frames(i) lists the detections in frame i, keys maps a frame number to the
@@ -134,7 +135,7 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None):
     class Camera:
         def read(self):
             now[0] += 1
-            if now[0] >= END:
+            if now[0] >= end:
                 return False, None
             if on_frame is not None:
                 on_frame(now[0], edit)
@@ -161,7 +162,7 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None):
     for name, value in (("RECORD_DB_PATH", tmp_path / "r.db"),
                         ("RECORD_FRAMES_DIR", tmp_path / "frames"),
                         ("LOG_FILE", tmp_path / "log.csv"),
-                        ("FX_REFRESH_SECONDS", 0)):
+                        ("FX_REFRESH_SECONDS", refresh)):
         monkeypatch.setattr(config, name, value)
     monkeypatch.setattr(board, "load_board_mapping", lambda *a: None)
     monkeypatch.setattr(calibrate, "open_camera", Camera)
@@ -185,7 +186,7 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None):
 
     scorer.main()
 
-    assert now[0] == END        # the script ran out: nothing quit early
+    assert now[0] == end        # the script ran out: nothing quit early
     record = Record(config.RECORD_DB_PATH)
     sessions = record.list_sessions()      # none when the record is off
     rounds = record.get_session(sessions[0]["id"])["rounds"] if sessions else []
@@ -321,16 +322,109 @@ def test_a_failing_follow_prints_one_line_and_x_still_works(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("keys", [{10: "x", 11: "2"}, {10: "x", 11: "2", 13: "p"}],
                          ids=["by itself", "after p"])
-def test_a_removed_box_still_seen_does_not_hold_the_round_open(tmp_path, monkeypatch, keys):
+def test_a_removed_box_still_seen_does_not_hold_the_round_open(tmp_path, monkeypatch, capsys,
+                                                              keys):
+    last = 15 + config.IGNORED_BOX_REMOVAL_FRAMES - 1    # the frame that ends the round
+    printed = {}
+
     def frames(i):
         if i < 15:
             return [S20, S13, S5]
-        return [S13] if i < 30 else [S13, S4]      # pulled; only the ghost stays
+        return [S13] if i < 115 else [S13, S4]     # pulled; only the ghost stays
 
-    rounds, texts = run_loop(tmp_path, monkeypatch, frames, keys)
+    def watch(i, edit):
+        if i in (last, last + 1):                  # what was printed before frame i
+            printed[i] = "Darts removed" in capsys.readouterr().out
+
+    rounds, texts = run_loop(tmp_path, monkeypatch, frames, keys, on_frame=watch, end=135)
+    assert printed == {last: False, last + 1: True}
     assert len(rounds) == 2
     assert live(rounds[0]) == [(1, "S20"), (2, "S5")]
     assert "S4" in [segment for _, segment in live(rounds[1])]
+
+
+# A second box 11 px from the S20: closer than SCORER_MATCH_RADIUS_PX.
+GHOST = seen("S1", 111)
+
+
+def history_at(frame, *edits):
+    def on_frame(i, edit):
+        if i == frame:
+            for fn in edits:
+                edit(fn)
+    return on_frame
+
+
+def delete(segment):
+    def fn(record, round_id):
+        record.delete(next(d["id"] for d in record.round_darts(round_id)
+                           if d["segment"] == segment))
+    return fn
+
+
+def add(segment):
+    return lambda record, round_id: record.add_missed_dart(round_id, segment)
+
+
+def remaining(texts):
+    return [t for t in texts if t.startswith("Remaining")][-1].split()[1]
+
+
+@pytest.mark.parametrize("by", ["x", "History"])
+def test_removing_a_box_beside_a_dart_leaves_that_dart_on_the_board(tmp_path, monkeypatch, by):
+    keys, history = ({10: "x", 11: "2"}, None) if by == "x" else ({}, history_at(10, delete("S1")))
+    rounds, texts = run_loop(tmp_path, monkeypatch, lambda i: [S20, GHOST], keys,
+                             extra_args=("--game", "501"), on_frame=history, end=150)
+    assert [live(r) for r in rounds] == [[(1, "S20")]]
+    assert remaining(texts) == "481"
+
+
+def test_the_dart_beside_a_removed_box_pulled_last(tmp_path, monkeypatch):
+    def frames(i):
+        if i < 30:
+            return [S20, GHOST, S5, S4]
+        return [S20, GHOST] if i < 140 else []
+
+    rounds, texts = run_loop(tmp_path, monkeypatch, frames, {10: "x", 11: "2"},
+                             extra_args=("--game", "501"), end=170)
+    assert [live(r) for r in rounds] == [[(1, "S20"), (2, "S5"), (3, "S4")]]
+    assert remaining(texts) == "472"
+
+
+def test_a_dart_replaced_in_history_and_pulled_last_is_not_a_new_round(tmp_path, monkeypatch):
+    def frames(i):
+        if i < 16:
+            return [S20, S13, S5]
+        return [S5] if i < 60 else []
+
+    rounds, texts = run_loop(tmp_path, monkeypatch, frames, {},
+                             on_frame=history_at(10, delete("S5"), add("t5")), end=100)
+    assert [live(r) for r in rounds] == [[(1, "S20"), (2, "S13"), (3, "T5")]]
+
+
+def test_a_round_replaced_whole_in_history_still_ends(tmp_path, monkeypatch):
+    def frames(i):
+        if i < 14:
+            return [S20, S13, S5]
+        return [] if i < 30 else [seen("S1", 150), seen("S2", 250), seen("S3", 350)]
+
+    rounds, texts = run_loop(
+        tmp_path, monkeypatch, frames, {}, end=60,
+        on_frame=history_at(10, delete("S20"), delete("S13"), delete("S5"),
+                            add("t20"), add("t1"), add("t5")))
+    assert [live(r) for r in rounds] == [[(1, "T20"), (2, "T1"), (3, "T5")],
+                                         [(1, "S1"), (2, "S2"), (3, "S3")]]
+
+
+def test_x_takes_the_number_of_a_fourth_dart(tmp_path, monkeypatch):
+    # A dart added in History and one the model confirms before the next read.
+    rounds, texts = run_loop(tmp_path, monkeypatch,
+                             lambda i: [S20, S13] + ([S5] if i >= 8 else []),
+                             {20: "x", 21: "4"}, on_frame=history_at(10, add("t1")),
+                             refresh=1e9)
+    assert "remove which dart?  1=S20  2=S13  3=T1  4=S5   ESC=cancel" in texts
+    assert [live(r) for r in rounds] == [[(1, "S20"), (2, "S13"), (3, "T1")]]
+    assert gone(rounds[0]) == ["S5"]
 
 
 def test_x_with_the_record_off(tmp_path, monkeypatch):

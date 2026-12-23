@@ -51,6 +51,8 @@ the repair has to work from both places.
   on the scorer's own list.
 - After any change: fewer than three darts and `p` not pressed means looking for
   darts again; three darts means waiting for them to be pulled.
+- A round ends after 10 frames with no box at all, or 90 frames (about 3 s) in
+  which the only boxes are on ignored places: such a box may be a dart still up.
 - A dart in the round's last place that `y`/`n` was asking about, once removed,
   is no longer asked about.
 - An ignored place swallows one box within `SCORER_MATCH_RADIUS_PX`. A real dart
