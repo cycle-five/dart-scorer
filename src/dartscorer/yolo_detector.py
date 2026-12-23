@@ -377,14 +377,13 @@ class DartTracker:
                                if self._dist(c["tip"], det["tip"]) > self.confirm_radius]
         return det
 
-    def update(self, detections):
-        """Feed one frame of detections; return darts that just became confirmed.
+    def _claim(self, darts, detections, free):
+        """Give each dart the nearest detection within match_radius.
 
-        Returned dicts are the input detections with "ordinal" added.
+        Takes the indices used out of `free`; returns how many darts got one.
         """
-        # 1. Detections that are darts we already scored, or places we ignore.
-        free = list(range(len(detections)))
-        for dart in [*self.confirmed.values(), *self.removed]:
+        claimed = 0
+        for dart in darts:
             if dart["tip"] is None:
                 continue
             best, best_d = None, self.match_radius
@@ -394,6 +393,27 @@ class DartTracker:
                     best, best_d = i, d
             if best is not None:
                 free.remove(best)
+                claimed += 1
+        return claimed
+
+    @property
+    def placed(self):
+        """Scored darts that have a tip, so can be found in a picture."""
+        return sum(d["tip"] is not None for d in self.confirmed.values())
+
+    def visible(self, detections):
+        """How many scored darts are found in these detections."""
+        free = [i for i, det in enumerate(detections) if not self.ignores(det)]
+        return self._claim(self.confirmed.values(), detections, free)
+
+    def update(self, detections):
+        """Feed one frame of detections; return darts that just became confirmed.
+
+        Returned dicts are the input detections with "ordinal" added.
+        """
+        # 1. Detections that are darts we already scored, or places we ignore.
+        free = list(range(len(detections)))
+        self._claim([*self.confirmed.values(), *self.removed], detections, free)
 
         # 2. Advance candidates that are still there; drop the ones that are not.
         kept = free

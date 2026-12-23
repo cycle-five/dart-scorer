@@ -17,7 +17,8 @@ import cv2
 
 from dartscorer import config
 from dartscorer.board import apply_homography
-from dartscorer.record import Record, RecordError, is_segment, parse_segment
+from dartscorer.record import (Record, RecordError, is_segment, parse_segment,
+                               round_picture_path)
 
 
 def board_position(tip, mapping) -> tuple[float, float] | None:
@@ -103,6 +104,28 @@ class SessionRecorder:
             return path.relative_to(self._frames_dir.parent).as_posix()
         except Exception:
             return None
+
+    def save_round_picture(self, frame) -> bool:
+        """Replace the picture of the round in progress; False without one.
+
+        A failure is raised to the caller (roundpicture.py) and leaves the
+        record working.
+        """
+        if (self._disabled or self._record is None or self.session_id is None
+                or self._round_id is None):
+            return False
+        ok, data = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        if not ok:
+            raise OSError("could not encode the picture")
+        path = round_picture_path(self._frames_dir, self.session_id, self._round_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_name(path.name + ".tmp")
+        try:
+            partial.write_bytes(data.tobytes())
+            os.replace(partial, path)     # a reader never sees half a picture
+        finally:
+            partial.unlink(missing_ok=True)
+        return True
 
     def dart_scored(self, det: dict, frame):
         def go():

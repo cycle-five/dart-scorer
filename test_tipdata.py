@@ -727,3 +727,24 @@ def test_removed_seen_dart_counts_only_darts_the_model_found():
     assert not t.removed_seen_dart
     t.removed.append({"tip": (1, 1)})
     assert t.removed_seen_dart
+
+
+def test_visible_counts_scored_darts_found_in_the_detections():
+    t = _tracker()
+    t.force({"tip": (100, 100)})
+    t.force({"tip": (105, 100)})
+    t.force({"tip": None})
+    assert t.placed == 2
+    assert t.visible([]) == 0
+    assert t.visible([_det(102, 100)]) == 1          # one box serves one dart
+    assert t.visible([_det(100, 100), _det(106, 100), _det(400, 400)]) == 2
+
+
+def test_visible_does_not_count_the_box_of_a_removed_dart():
+    t = _tracker()
+    t.force({"tip": (100, 100)})
+    t.force({"tip": (111, 100)})
+    t.remove(2)
+    assert t.placed == 1
+    assert t.visible([_det(111, 100)]) == 0
+    assert t.visible([_det(100, 100), _det(111, 100)]) == 1

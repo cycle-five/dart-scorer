@@ -355,6 +355,15 @@ OVERLAY_BOARD_EDGE_MM = 219.0
 OVERLAY_EDGE_FEATHER_MM = 2.0  # width of the soft edge of the picture's mask
 
 # ---------------------------------------------------------------------------
+# The picture kept of each round (roundpicture.py)
+# ---------------------------------------------------------------------------
+
+ROUND_PICTURE_STILL_SECONDS = 1.0  # unchanged this long before it may be kept
+ROUND_PICTURE_WIDTH = 150  # pictures are compared in grey, this wide
+ROUND_PICTURE_LEVEL = 20  # a point has changed when it differs by more than this
+ROUND_PICTURE_POINTS = 20  # this many changed points make a different picture
+
+# ---------------------------------------------------------------------------
 # Video trigger
 # ---------------------------------------------------------------------------
 

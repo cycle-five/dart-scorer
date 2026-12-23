@@ -6,6 +6,7 @@ import webbrowser
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
@@ -114,12 +115,13 @@ def three_then_a_fourth(i):
 
 
 def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
-             end=END, refresh=0):
+             end=END, refresh=0, pixels=None):
     """Drive the real scorer.main() with nothing real behind it.
 
     frames(i) lists the detections in frame i, keys maps a frame number to the
     key pressed on it (a character or a code), on_frame(i, edit) runs before
-    frame i is read; edit(fn) calls fn(record, round_id) on a second
+    frame i is read; pixels(i) is the camera picture (black without it) and a
+    round picture is kept without waiting; edit(fn) calls fn(record, round_id) on a second
     connection, as History does. Returns (the record's rounds, oldest first,
     and the texts drawn on the window).
     """
@@ -139,6 +141,8 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
                 return False, None
             if on_frame is not None:
                 on_frame(now[0], edit)
+            if pixels is not None:
+                return True, pixels(now[0])
             return True, np.zeros((480, 640, 3), np.uint8)
 
         def release(self):
@@ -162,7 +166,8 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
     for name, value in (("RECORD_DB_PATH", tmp_path / "r.db"),
                         ("RECORD_FRAMES_DIR", tmp_path / "frames"),
                         ("LOG_FILE", tmp_path / "log.csv"),
-                        ("FX_REFRESH_SECONDS", refresh)):
+                        ("FX_REFRESH_SECONDS", refresh),
+                        ("ROUND_PICTURE_STILL_SECONDS", 0.0)):
         monkeypatch.setattr(config, name, value)
     monkeypatch.setattr(board, "load_board_mapping", lambda *a: None)
     monkeypatch.setattr(calibrate, "open_camera", Camera)
@@ -448,3 +453,56 @@ def test_a_missed_dart_prompt_stays_open_across_a_history_edit(tmp_path, monkeyp
     assert "removed S13" in texts
     assert "missed dart: s4_   ENTER=record ESC=cancel" in texts
     assert live(rounds[0]) == [(1, "S20"), (2, "S4")]
+
+
+# -- the round's picture ----------------------------------------------------
+
+BARS = [(60, 100), (200, 300), (360, 100), (500, 350)]      # away from the tips
+
+
+def camera_picture(*bars):
+    frame = np.full((480, 640, 3), 128, np.uint8)
+    for n in bars:
+        x, y = BARS[n]
+        frame[y:y + 10, x:x + 40] = 20
+    return frame
+
+
+def bars_in(round_, tmp_path):
+    (path,) = (tmp_path / "frames").glob(f"*/round_{round_['id']}.jpg")
+    image = cv2.imread(str(path))
+    for x, y in ((100, 200), (200, 200), (300, 200)):    # where markers are drawn
+        assert abs(image[y - 10:y + 11, x - 10:x + 11].astype(int) - 128).max() < 8
+    return [n for n, (x, y) in enumerate(BARS) if image[y + 5, x + 20].mean() < 60]
+
+
+def test_the_round_picture_shows_a_dart_the_model_missed(tmp_path, monkeypatch):
+    def frames(i):
+        return [S20] if i < 30 else []
+
+    def pixels(i):
+        if i >= 30:
+            return camera_picture()
+        return camera_picture(0, 1) if i >= 15 else camera_picture(0)
+
+    end = 40 + config.EMPTY_FRAME_REMOVAL_THRESHOLD
+    rounds, _ = run_loop(tmp_path, monkeypatch, frames, {}, end=end, pixels=pixels)
+    assert [live(r) for r in rounds] == [[(1, "S20")]]
+    assert bars_in(rounds[0], tmp_path) == [0, 1]
+
+
+def test_darts_pulled_one_by_one_keep_the_full_picture(tmp_path, monkeypatch):
+    def left(i):
+        return 3 if i < 15 else 2 if i < 20 else 1 if i < 25 else 0
+
+    end = 40 + config.EMPTY_FRAME_REMOVAL_THRESHOLD
+    rounds, _ = run_loop(tmp_path, monkeypatch, lambda i: [S20, S13, S5][:left(i)], {},
+                         end=end, pixels=lambda i: camera_picture(*range(left(i))))
+    assert [live(r) for r in rounds] == [[(1, "S20"), (2, "S13"), (3, "S5")]]
+    assert bars_in(rounds[0], tmp_path) == [0, 1, 2]
+
+
+def test_reset_leaves_the_round_picture_alone(tmp_path, monkeypatch):
+    rounds, _ = run_loop(tmp_path, monkeypatch, lambda i: [S20] if i < 12 else [], {12: "r"},
+                         pixels=lambda i: camera_picture(0) if i < 12 else camera_picture(1))
+    assert bars_in(rounds[0], tmp_path) == [0]

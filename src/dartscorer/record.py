@@ -109,6 +109,11 @@ def three_dart_average(points: int, darts: int) -> float | None:
     return round(points / darts * 3, 1) if darts else None
 
 
+def round_picture_path(frames_dir, session_id: int, round_id: int) -> Path:
+    """Where the one picture kept of a round lives (roundpicture.py)."""
+    return Path(frames_dir) / str(session_id) / f"round_{round_id}.jpg"
+
+
 _EXACT_SEGMENTS = (
     {f"{ring}{n}" for ring in "SDT" for n in range(1, 21)} | {"S_BULL", "D_BULL", "MISS"}
 )

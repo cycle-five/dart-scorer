@@ -6,6 +6,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from dartscorer import config  # noqa: E402
@@ -375,3 +376,42 @@ def test_delete_dart_none_is_false_and_silent(tmp_path):
     assert rec.delete_dart(1) is False      # not started: no record
     rec.start("w.pt", "tip")
     assert rec.delete_dart(None) is False and out == []
+
+
+# -- the round's picture ----------------------------------------------------
+
+def round_file(tmp_path, rec):
+    return tmp_path / "frames" / str(rec.session_id) / f"round_{rec._round_id}.jpg"
+
+
+def test_round_picture_is_saved_and_replaced(tmp_path):
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    rec.dart_scored(det(), FRAME)
+    assert rec.save_round_picture(FRAME) is True
+    path = round_file(tmp_path, rec)
+    assert cv2.imread(str(path)).shape == FRAME.shape
+    assert rec.save_round_picture(np.full((30, 50, 3), 200, np.uint8)) is True
+    assert cv2.imread(str(path)).shape == (30, 50, 3)
+    assert [p.name for p in path.parent.iterdir() if not p.name.startswith("r1_")] == [path.name]
+    assert out == []
+
+
+def test_round_picture_needs_an_open_round(tmp_path):
+    rec, _ = make(tmp_path)
+    assert rec.save_round_picture(FRAME) is False
+    rec.start("w.pt", "tip")
+    assert rec.save_round_picture(FRAME) is False
+    rec.dart_scored(det(), FRAME)
+    rec.round_over()
+    assert rec.save_round_picture(FRAME) is False
+
+
+def test_round_picture_failure_is_raised_and_the_record_goes_on(tmp_path):
+    (tmp_path / "frames").write_text("in the way")
+    rec, out = make(tmp_path)
+    rec.start("w.pt", "tip")
+    rec.dart_scored(det(), FRAME)
+    with pytest.raises(OSError):
+        rec.save_round_picture(FRAME)
+    assert rec.dart_scored(det("S5"), FRAME) is not None and out == []
