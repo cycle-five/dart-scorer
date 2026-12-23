@@ -185,6 +185,27 @@ function enterAction(picture, draft, isLast, confirmedEmpty) {
   return "next";
 }
 
+// The main button's words for an `action` of enterAction. `checking`: the save only marks a
+// deleted dart's picture checked. `lastLabel` (the host's words) names it on the last picture.
+function enterWord(action, checking, isLast, hasNextRound, lastLabel) {
+  if (action === "confirm-empty") return "Mark empty (2 presses)";
+  if (isLast && lastLabel) return lastLabel;
+  if (action === "save") return checking ? "Mark checked" : !isLast ? "Save and next" : hasNextRound ? "Save, next round" : "Save";
+  if (action === "incomplete") return "Save";
+  return isLast && !hasNextRound ? "Done" : "Next";
+}
+
+// The draft after the round was read again: `newDraft` is the new view's, and a dart still in it
+// keeps what was not saved (points, "gone", "moved"). A dart no longer in it loses its entry.
+function carryDraft(oldDraft, newDraft) {
+  return newDraft.map(function (n) {
+    const o = oldDraft.filter(function (e) { return e.dart_id === n.dart_id; })[0];
+    if (!o || !(o.dirty || o.moved)) return n;
+    return Object.assign({}, n, {state: o.state, tip: o.tip, tail: o.tail, from: o.from,
+                                 inherited: o.inherited, dirty: o.dirty, moved: o.moved});
+  });
+}
+
 // One key map. No letters or digits: the owner's browser takes those before the page sees them.
 const KEY_ACTIONS = {
   "Enter": "act", "Backspace": "undo", "Delete": "exclude", " ": "notail",
@@ -290,11 +311,17 @@ const LK_NAV = [
 ];
 
 // LabelKit.mount(container, {roundId, startDartId, editable, onSaved(roundView), onClose(),
-//   onNextRound(), onPrevRound(), canNextRound(), canPrevRound(), onReady()}) -> {destroy(), hasUnsaved(), close(), placeAt(x, y, seen), lensAt(x, y)}
+//   onNextRound(), onPrevRound(), canNextRound(), canPrevRound(), onReady(), lastLabel, onDone()})
+//   -> {destroy(), hasUnsaved(), close(), leave(go), roundChanged(), placeAt(x, y, seen), lensAt(x, y)}
 // The container needs a size of its own (the kit fills it) and is emptied. A callback that is
 // absent hides its button and key. `close()` asks about unsaved points, then calls onClose.
 // `leave(go)` runs `go` now, or after the same question when points are unsaved (a host that
 // changes the round itself uses it).
+// `lastLabel` names the main button on the last picture. `onDone()` is called after the last picture is
+// saved with that button or Enter, and when they are used there with nothing to save. A host gives
+// `onDone` or `onNextRound`, not both.
+// `roundChanged()` tells the kit that the host changed the round (a dart removed, added or corrected):
+// it reads the round again, stays on the same picture and keeps the unsaved points of the darts still in it.
 // Only one kit can be live in a page: mount destroys the previous one first (two would both take the keys).
 // `placeAt` is a click without a pointer and `lensAt` a pointer without a mouse, both for the bare test page.
 let lkLive = null;               // the one live kit: mounting another destroys it
@@ -307,8 +334,10 @@ const LabelKit = {mount: function (container, opts) {
     img: "loading", nat: {w: 640, h: 541}, scale: 1, pointer: null,
     loading: true, saving: false, error: null, notice: null, confirmEmpty: false,
     confirm: null, missing: null, offline: null, destroyed: false, readyDone: false,
+    stale: false, reading: false,     // roundChanged(): a read is owed, or in flight
   };
   let seq = 0;
+  let writes = 0;                  // loads and posts begun: a refresh that overlaps one is thrown away
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -399,6 +428,7 @@ const LabelKit = {mount: function (container, opts) {
   // ---- loading and moving ----
   async function load(startDartId, keepIndex) {
     const mine = ++seq;
+    writes++;
     S.loading = true; S.offline = null; renderAll();
     let v;
     try { v = await api("GET", "/api/rounds/" + opts.roundId + "/labels"); }
@@ -408,12 +438,50 @@ const LabelKit = {mount: function (container, opts) {
       if (e.offline) S.offline = () => load(startDartId, keepIndex);
       else S.missing = e.status === 404 ? "There is no such round." : "Could not load the round: " + e.message;
       renderAll();
+      settled();
       return;
     }
     if (mine !== seq || S.destroyed) return;
     S.view = v; S.loading = false; S.missing = null;
-    if (!v.pictures.length) { S.pi = 0; S.draft = []; renderAll(); fireReady(); return; }
+    if (!v.pictures.length) { S.pi = 0; S.draft = []; renderAll(); fireReady(); settled(); return; }
     openPicture(keepIndex ? Math.min(S.pi, v.pictures.length - 1) : startPicture(v, startDartId));
+    settled();
+  }
+
+  // The read that roundChanged() owes. It waits for a load or a save to end, asks nothing, posts
+  // nothing, and a failed one keeps what is shown.
+  async function settled() {
+    if (!S.stale || S.destroyed || S.saving || S.loading || S.reading) return;
+    S.stale = false; S.reading = true;
+    const mine = writes;
+    let v = null;
+    try { v = await api("GET", "/api/rounds/" + opts.roundId + "/labels"); }
+    catch (e) { v = null; }
+    S.reading = false;
+    if (S.destroyed) return;
+    if (writes !== mine) S.stale = true;     // a save or a load began meanwhile: this view may be older
+    else if (v) takeView(v);
+    settled();
+  }
+
+  function takeView(v) {
+    const old = picture();
+    const picked = S.pick !== null && S.draft[S.pick] ? S.draft[S.pick].dart_id : null;
+    S.view = v; S.missing = null;
+    const i = old ? v.pictures.map(p => p.picture).indexOf(old.picture) : -1;
+    if (i < 0) {                             // the picture is gone (or none was open): start afresh
+      S.confirm = null; S.offline = null;
+      if (v.pictures.length) { openPicture(startPicture(v, opts.startDartId)); return; }
+      S.pi = 0; S.draft = []; S.history = []; S.pick = null; renderAll(); fireReady(); return;
+    }
+    S.pi = i;
+    S.draft = carryDraft(S.draft, draftFor(v.pictures[i]));
+    S.history = [];
+    const j = S.draft.map(e => e.dart_id).indexOf(picked);
+    S.pick = j < 0 ? null : j;
+    if (S.confirmEmpty) { S.confirmEmpty = false; S.notice = null; }
+    if (S.confirm && S.confirm.unsaved && !unsaved()) S.confirm = null;   // nothing left to ask about
+    renderAll();
   }
 
   function openPicture(i) {
@@ -449,7 +517,7 @@ const LabelKit = {mount: function (container, opts) {
   // Ask before leaving a picture with unsaved points. `go` runs when it is fine to leave.
   function leave(go) {
     if (!unsaved()) { go(); return; }
-    S.confirm = {text: "This picture has unsaved points.", options: [
+    S.confirm = {text: "This picture has unsaved points.", unsaved: true, options: [
       {label: "Save, then go", run: async () => { S.confirm = null; if (await save(false)) go(); }},
       {label: "Discard and go", run: () => { S.confirm = null; if (picture()) { S.draft = draftFor(picture()); S.history = []; } go(); }},
       {label: "Stay", run: () => { S.confirm = null; renderAll(); }},
@@ -472,13 +540,25 @@ const LabelKit = {mount: function (container, opts) {
     if (opts.canPrevRound && !opts.canPrevRound()) { opts.onPrevRound(); return; }
     leave(() => opts.onPrevRound());
   }
-  function forward() { if (!isLast()) openPicture(S.pi + 1); else if (opts.onNextRound) opts.onNextRound(); else renderAll(); }
+  function forward() {
+    if (!isLast()) openPicture(S.pi + 1);
+    else if (opts.onNextRound) opts.onNextRound();
+    else if (opts.onDone) opts.onDone();
+    else renderAll();
+  }
+  // Save with the main button or Enter. The host is told when that was the last picture (a dart that
+  // landed meanwhile adds one, and the kit goes on to it instead).
+  async function saveAndGo() {
+    const at = S.pi;
+    if (await save(true) && S.pi === at && isLast() && opts.onDone) opts.onDone();
+  }
 
   // ---- saving ----
   // POST one save to `pid` (default: the current picture). Returns the round view, or null when the
   // kit was destroyed while the request ran (then only `onSaved` is told, so the host's counts stay true).
   async function post(bodyObj, pid) {
     const target = pid !== undefined ? pid : picture().picture;
+    writes++;
     const r = await api("POST", "/api/pictures/" + target + "/labels", bodyObj);
     if (S.destroyed) { if (opts.onSaved) opts.onSaved(r.round); return null; }
     S.view = r.round;
@@ -516,10 +596,12 @@ const LabelKit = {mount: function (container, opts) {
       // The retry belongs to this picture only; on any other picture it does nothing.
       if (e.offline) S.offline = () => { const c = picture(); if (c && c.picture === pid) save(advance, extra, hint); };
       renderAll();
+      settled();
       return false;
     }
     S.saving = false;
     if (S.destroyed || r === null) return false;
+    settled();
     if (advance && idx < pictures().length - 1) openPicture(idx + 1);
     else if (advance && opts.onNextRound) { openPicture(idx); opts.onNextRound(); }
     else openPicture(idx);
@@ -536,10 +618,10 @@ const LabelKit = {mount: function (container, opts) {
       S.saving = false;
       const fail = saveFailure(e);
       if (fail.reload) { load(undefined, true).then(() => { if (!S.destroyed) { S.error = fail.message; renderAll(); } }); return; }
-      S.error = fail.message + " Press Bring back to try again."; renderAll(); return;
+      S.error = fail.message + " Press Bring back to try again."; renderAll(); settled(); return;
     }
     S.saving = false;
-    if (!S.destroyed) openPicture(S.pi);
+    if (!S.destroyed) { openPicture(S.pi); settled(); }
   }
 
   // ---- actions: keys and buttons both come through here ----
@@ -548,7 +630,7 @@ const LabelKit = {mount: function (container, opts) {
     if (!p) return;
     if (S.img === "missing") { forward(); return; }
     switch (enterAction(p, S.draft, isLast(), S.confirmEmpty)) {
-      case "save": save(true); break;
+      case "save": saveAndGo(); break;
       case "next": forward(); break;
       case "confirm-empty":
         S.confirmEmpty = true;
@@ -600,7 +682,7 @@ const LabelKit = {mount: function (container, opts) {
         if (!p || S.img !== "ok") return;
         const go = () => save(true, excludeBody(p, S.nat.w, S.nat.h), "Press Skip picture to try again.");
         if (!unsaved()) { go(); return; }
-        S.confirm = {text: "This picture has unsaved points. Skipping throws them away.", options: [
+        S.confirm = {text: "This picture has unsaved points. Skipping throws them away.", unsaved: true, options: [
           {label: "Skip anyway", run: () => { S.confirm = null; go(); }},
           {label: "Keep editing", run: () => { S.confirm = null; renderAll(); }},
         ]};
@@ -610,7 +692,7 @@ const LabelKit = {mount: function (container, opts) {
         const p = picture();
         if (!p || S.img !== "ok") return;
         S.confirm = {text: (unsaved() ? "Unsaved points here will be lost too. " : "") + "Forget everything saved on this picture?", options: [
-          {label: "Clear it", run: () => { S.confirm = null; save(false, clearBody(p, S.nat.w, S.nat.h, goneList(p).filter(d => d.since === p.picture).map(d => d.dart_id)), "Press Clear picture to try again."); }},
+          {label: "Clear it", run: () => { S.confirm = null; const c = picture(); save(false, clearBody(c, S.nat.w, S.nat.h, goneList(c).filter(d => d.since === c.picture).map(d => d.dart_id)), "Press Clear picture to try again."); }},
           {label: "Keep it", run: () => { S.confirm = null; renderAll(); }},
         ]};
         renderAll(); return;
@@ -818,12 +900,8 @@ const LabelKit = {mount: function (container, opts) {
   function enterLabel() {
     const p = picture();
     if (!p || !editable) return "Next";
-    switch (enterAction(p, S.draft, isLast(), S.confirmEmpty)) {
-      case "save": return isPhantom(p, S.draft) && !unsaved() ? "Mark checked" : isLast() && opts.onNextRound ? "Save, next round" : isLast() ? "Save" : "Save and next";
-      case "confirm-empty": return "Mark empty (2 presses)";
-      case "incomplete": return "Save";
-      default: return isLast() && !opts.onNextRound ? "Done" : "Next";
-    }
+    return enterWord(enterAction(p, S.draft, isLast(), S.confirmEmpty), isPhantom(p, S.draft) && !unsaved(),
+                     isLast(), !!opts.onNextRound, opts.lastLabel);
   }
 
   function renderHead() {
@@ -1003,6 +1081,7 @@ const LabelKit = {mount: function (container, opts) {
     hasUnsaved: function () { return unsaved(); },
     close: function () { run("close"); },
     leave: function (go) { if (!S.destroyed) leave(go); },
+    roundChanged: function () { if (!S.destroyed) { S.stale = true; settled(); } },
     placeAt: function (x, y, seen) { if (usable()) place([x, y], seen === false); },
     lensAt: function (x, y) { S.pointer = [x, y]; drawLens(); },
   };

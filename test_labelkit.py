@@ -422,3 +422,71 @@ def test_the_kit_uses_these_helpers():
     assert "noTailNotice(S.draft, i)" in KIT_UI_JS
     assert "canGone(S.view, p, e.dart_id)" in KIT_UI_JS
     assert "saveFailure(e)" in KIT_UI_JS
+
+
+# -- an end for the host, and a refresh that keeps unsaved points ----------------------
+
+def _carry(old_js, new_picture):
+    return _call(f"carryDraft(old, draftFor({json.dumps(new_picture)}))", old_js)
+
+
+@needs_node
+def test_carry_keeps_unsaved_points_and_takes_saved_values_from_the_new_view():
+    pic = _picture(3, [_pdart(1), _pdart(2), _pdart(3)])
+    old = f"let old = placePoint(draftFor({json.dumps(pic)}), 0, 5, 6, true);"
+    # dart 2 was removed, dart 3 was renamed, dart 4 landed, dart 1 has saved values elsewhere now
+    new = _picture(3, [_pdart(1, name="Triple 20"), _pdart(3, 3, _pt(8, 8), _pt(9, 9), name="Bull"), _pdart(4)])
+    d = _carry(old, new)
+    assert [e["dart_id"] for e in d] == [1, 3, 4]
+    assert d[0]["tip"] == _pt(5, 6) and d[0]["dirty"] is True and d[0]["state"] == "labelled"
+    assert d[0]["name"] == "Triple 20"                                  # what the record says is new
+    assert d[1]["tip"] == _pt(8, 8) and d[1]["dirty"] is False          # nothing unsaved: the new view's
+    assert d[2]["tip"] is None and d[2]["dirty"] is False
+
+
+@needs_node
+def test_carry_drops_the_unsaved_points_of_a_dart_no_longer_in_the_picture():
+    pic = _picture(3, [_pdart(1), _pdart(3)])
+    old = f"let old = placePoint(draftFor({json.dumps(pic)}), 0, 5, 6, true);"
+    d = _carry(old, _picture(3, [_pdart(3)]))
+    assert [e["dart_id"] for e in d] == [3]
+    assert _call("hasUnsaved(carryDraft(old, draftFor(" + json.dumps(_picture(3, [_pdart(3)])) + ")))", old) is False
+
+
+@needs_node
+def test_carry_keeps_a_moved_and_a_gone_mark():
+    pic = _picture(3, [_pdart(1, 1, _pt(1, 1), _pt(2, 2)), _pdart(2, 2, _pt(3, 3), _pt(4, 4)), _pdart(3)])
+    old = f"let old = markGone(markMoved(draftFor({json.dumps(pic)}), 0), 1);"
+    d = _carry(old, pic)
+    assert d[0]["moved"] is True and d[0]["tip"] is None and d[0]["inherited"] is False and d[0]["from"] is None
+    assert d[1]["state"] == "gone" and d[1]["dirty"] is True
+    assert d[2]["moved"] is False and d[2]["dirty"] is False
+
+
+@needs_node
+def test_the_words_of_the_main_button():
+    def word(action, checking=False, last=False, next_round=False, label=None):
+        return _call(f"enterWord({json.dumps(action)}, {json.dumps(checking)}, {json.dumps(last)}, "
+                     f"{json.dumps(next_round)}, {json.dumps(label)})")
+
+    # without a last label, as before
+    assert word("save") == "Save and next"
+    assert word("save", last=True) == "Save"
+    assert word("save", last=True, next_round=True) == "Save, next round"
+    assert word("save", checking=True, last=True) == "Mark checked"
+    assert word("next") == "Next" and word("next", last=True) == "Done"
+    assert word("next", last=True, next_round=True) == "Next"
+    assert word("incomplete") == "Save"
+    assert word("confirm-empty", last=True) == "Mark empty (2 presses)"
+    # a last label names the button on the last picture only, saving or not
+    for action in ["save", "next", "incomplete"]:
+        assert word(action, last=True, label="Back to the board") == "Back to the board"
+    assert word("save", checking=True, last=True, label="Back") == "Back"
+    assert word("save", label="Back") == "Save and next" and word("next", label="Back") == "Next"
+    assert word("confirm-empty", last=True, label="Back") == "Mark empty (2 presses)"
+
+
+def test_the_handle_can_be_told_the_round_changed():
+    assert "roundChanged: function ()" in KIT_UI_JS
+    assert "carryDraft(" in KIT_UI_JS and "enterWord(" in KIT_UI_JS
+    assert "opts.onDone" in KIT_UI_JS and "opts.lastLabel" in KIT_UI_JS
