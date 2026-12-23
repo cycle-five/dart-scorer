@@ -48,6 +48,20 @@ function leftToLabel(rounds) {
   return rounds.filter(r => r.label && r.label.round !== "labelled" && r.label.round !== "none").length;
 }
 
+// What to do when the server's session is not the one shown. `busy`: unsaved points or a form
+// with something in it.
+function sessionStep(shown, wanted, busy) {
+  if (wanted === null || wanted === shown) return "stay";
+  return shown !== null && busy ? "tell" : "move";
+}
+
+// The words of a round's label button, and whether it has something left to label.
+function labelButtonView(label) {
+  const status = label ? label.round : "none";
+  return { words: status === "labelled" ? "Label again" : "Label this round",
+           left: status !== "labelled" && status !== "none" };
+}
+
 // The line over the list; "all labelled" only when every round's status is known.
 function leftWords(rounds) {
   const left = leftToLabel(rounds);
@@ -69,6 +83,8 @@ const S = {
   newSession: false,             // the scorer started one while a form was open
   failed: false,                 // the last read failed: the next poll reads again
   forms: 0,                      // numbers the form objects, to tell one from another
+  kit: null, kitRound: null,     // the label kit in the board's place, and the round it is on
+  build: null, outdated: false,  // the scorer's build as first heard; it has changed since
   pictureTick: 0,                // counts the rounds' pictures that arrived
   drawnTick: 0,                  // the count at the last redraw
   focusKey: null,                // data-fk to focus after the next render
@@ -108,8 +124,16 @@ async function api(method, path, body) {
   return data;
 }
 
-// A form is open: the page stays on its session until it is saved or closed.
-function busy() { return S.edits.size > 0 || S.adds.size > 0; }
+function unsaved() { return !!S.kit && S.kit.hasUnsaved(); }
+// Something would be lost: the page stays on its session until it is saved or closed.
+function busy() {
+  return unsaved() || [...S.edits.values(), ...S.adds.values()].some(f => !isEmpty(f));
+}
+
+// A new build of the scorer brings a new page: once nothing is unsaved and no form is open.
+function reloadWhenSafe() {
+  if (S.outdated && !unsaved() && !S.edits.size && !S.adds.size) location.reload();
+}
 
 // One read at a time; a call during one makes it read once more.
 let refreshing = null, refreshAgain = false;
@@ -125,10 +149,10 @@ async function refreshOnce() {
   try {
     const v = await api("GET", "/api/version");      // first, so a change while reading is seen
     const newest = (await api("GET", "/api/sessions")).default;
-    const held = id => S.sessionId !== null && id !== S.sessionId && busy();
-    const id = held(newest) ? S.sessionId : newest;
+    const step = id => sessionStep(S.sessionId, id, busy());
+    const id = step(newest) === "move" ? newest : S.sessionId;
     const session = id === null ? null : await api("GET", "/api/sessions/" + id);
-    if (held(id)) { refreshAgain = true; return; }     // a form was opened during the read
+    if (step(id) === "tell") { refreshAgain = true; return; }   // busy since the read began
     if (id !== S.sessionId) { S.expanded.clear(); S.errors = {}; }
     S.session = session;
     S.sessionId = id;
@@ -161,6 +185,9 @@ async function poll() {
     readFailed(e);
     if (was !== S.offline) render();
   }
+  // the kit can lose its unsaved points (undo, discard) without telling anyone
+  if (S.newSession && !busy() && !S.failed) refresh();
+  reloadWhenSafe();
   setTimeout(poll, 1000);
 }
 
@@ -176,6 +203,8 @@ window.addEventListener("message", ev => {
     return;
   }
   S.board = st;
+  if (S.build === null) S.build = st.build;
+  else if (st.build !== S.build) S.outdated = true;
   const key = JSON.stringify([st.session_id, st.round, st.ended]);
   const changed = key !== S.boardKey;
   S.boardKey = key;
@@ -183,14 +212,29 @@ window.addEventListener("message", ev => {
   if (changed) refresh();
 });
 
+// While the tab is hidden the board page lets its connection go: what it said last grows old.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { S.board = undefined; render(); }
+});
+
 // ---- actions -----------------------------------------------------------
+
+// The round of "d<dart>" or "r<round>".
+function roundOfKey(key) {
+  const id = Number(key.slice(1));
+  if (key.charAt(0) === "r") return id;
+  const r = S.session && S.session.rounds.find(r => r.darts.some(d => d.id === id));
+  return r ? r.id : null;
+}
 
 // Whether it worked; a failure is shown under key.
 async function post(key, path, body, done) {
+  const round = roundOfKey(key);
   try {
     await api("POST", path, body);
     delete S.errors[key];
     if (done) done();
+    if (S.kit && round === S.kitRound) S.kit.roundChanged();
   } catch (e) {
     S.errors[key] = e.status >= 400 && e.status < 500 ? e.message : "request failed: " + e.message;
     render();
@@ -243,6 +287,56 @@ function toggleRound(round) {
     S.expanded.add(round.id);
   }
   render();
+}
+
+// ---- labelling: the kit in the board's place -----------------------------
+
+// Nothing is left that Enter or Space would press.
+function blur() { if (document.activeElement) document.activeElement.blur(); }
+
+function mountKit(roundId) {
+  blur();
+  board.inert = true;
+  const box = $("kitbox");
+  box.hidden = false;               // the kit needs a size as it mounts
+  S.kitRound = roundId;
+  S.kit = LabelKit.mount(box, {
+    roundId, editable: true,
+    lastLabel: "Save, back to the live board",
+    onDone: closeKit, onClose: closeKit,
+    onSaved: () => { refresh(); },
+  });
+  render();
+}
+function closeKit() {
+  if (!S.kit) return;
+  S.kit.destroy();
+  S.kit = null; S.kitRound = null;
+  $("kitbox").hidden = true;
+  board.inert = false;
+  blur();
+  render();
+  reloadWhenSafe();
+}
+// Opening another round asks about unsaved points first.
+function openKit(roundId) {
+  if (!S.kit) mountKit(roundId);
+  else if (roundId !== S.kitRound) S.kit.leave(() => { closeKit(); mountKit(roundId); });
+}
+window.addEventListener("beforeunload", ev => {
+  if (!unsaved()) return;
+  ev.preventDefault();
+  ev.returnValue = "";
+});
+
+// To the scorer's new session, dropping the open forms; the kit asks about its points.
+function goToNewSession() {
+  const go = () => {
+    S.edits.clear(); S.adds.clear();
+    closeKit();
+    refresh();
+  };
+  if (S.kit) S.kit.leave(go); else go();
 }
 
 $("dismiss").addEventListener("click", () => {
@@ -344,13 +438,15 @@ function addPart(round, pulled) {
   });
 }
 
-function labelButton(round) {
-  const label = round && round.label;
-  const left = !!label && label.round !== "labelled" && label.round !== "none";
-  const b = button(left ? "primary" : null,
-                   label && label.round === "labelled" ? "Label again" : "Label this round", () => {});
-  b.disabled = true;      // labelling on this page is not here yet
-  return b;
+// A part of its own: it is rebuilt only when what it says changes, not as each dart lands.
+function labelPart(round) {
+  const view = labelButtonView(round && round.label);
+  const none = !round || !!(round.label && round.label.round === "none");
+  return part("label", [round && round.id, view, none], () => {
+    const b = button(view.left ? "primary" : null, view.words, () => openKit(round.id));
+    b.disabled = none;
+    return b;
+  });
 }
 
 function roundParts(v) {
@@ -361,7 +457,12 @@ function roundParts(v) {
     : (!top || !top.darts.length) && S.session ? "waiting for the first dart" : "";
   const parts = [];
   if (S.newSession) {
-    parts.push(part("new", 1, () => el("div", "note", "the scorer started a new session")));
+    parts.push(part("new", 1, () => {
+      const note = el("div", "note new");
+      note.append(el("span", null, "the scorer started a new session"),
+                  button(null, "go to it", goToNewSession));
+      return note;
+    }));
   }
   parts.push(part("head", [number, status], () => {
     const head = el("div", "rhead");
@@ -388,11 +489,10 @@ function roundParts(v) {
   if (top) parts.push(...errorPart("r" + top.id));
   if (top && S.adds.has(top.id)) parts.push(addPart(top, v.pulled));
   else {
-    parts.push(part("acts", [top && top.id, live.length >= 3, top && top.label], () => {
-      const acts = el("div", "acts");
-      acts.append(missedButton(top), labelButton(top));
-      return acts;
-    }));
+    parts.push(part("acts", 0, () => el("div", "acts"), [
+      part("missed", [top && top.id, live.length >= 3], () => missedButton(top)),
+      labelPart(top),
+    ]));
   }
   return parts;
 }
@@ -406,8 +506,11 @@ function earlierPart(round) {
   const open = S.expanded.has(round.id);
   const names = live.map(d => shortSegment(d.segment)).join("  ");
   const label = round.label;
-  const parts = [part("row", [round.number, names, round.total, label, open], () => {
-    const row = el("div", "or");
+  const inKit = round.id === S.kitRound;
+  const parts = [part("row", [round.number, names, round.total, label, open, inKit], () => {
+    const row = el("div", "or" + (inKit ? " cur" : ""));
+    const main = button("ormain", null, () => openKit(round.id));
+    main.dataset.fk = "open-" + round.id;
     const lab = el("span", "lab");
     if (label) {
       lab.classList.add(label.round);
@@ -416,8 +519,9 @@ function earlierPart(round) {
     }
     const fix = button("fix", open ? "close" : "fix", () => toggleRound(round));
     fix.dataset.fk = "fix-" + round.id;
-    row.append(el("i", null, String(round.number)), el("span", "ds", names),
-               el("b", null, String(round.total)), lab, fix);
+    main.append(el("i", null, String(round.number)), el("span", "ds", names),
+                el("b", null, String(round.total)), lab);
+    row.append(main, fix);
     return row;
   })];
   if (open) {
@@ -514,6 +618,7 @@ function render() {
   S.focusKey = null;
   S.drawnTick = S.pictureTick;
   if (S.newSession && !busy() && !S.failed) refresh();    // a read in flight reads once more
+  reloadWhenSafe();
 }
 
 render();
@@ -576,6 +681,7 @@ aside {
 .rhead { display: flex; color: var(--dim); gap: 1ch; }
 .rhead b { color: var(--fg); }
 .note { color: var(--amber); }
+.note.new { display: flex; gap: 1rem; align-items: center; justify-content: space-between; }
 .slot {
   display: flex; align-items: center; gap: 1.4rem; width: 100%; border: 0; border-left: 5px solid transparent;
   border-radius: 0; background: none; text-align: left; padding: 0.05rem 0.7rem;
@@ -598,6 +704,8 @@ button.slot:hover:not(.sel), .mini:hover:not(.sel) { background: var(--panel); }
 .tot { display: flex; align-items: baseline; justify-content: space-between; padding: 0.2rem 0.8rem; color: var(--dim); }
 .tot b { font: 700 clamp(3.4rem, 10vh, 6.4rem)/1 "Fira Sans Condensed", "DejaVu Sans Condensed", sans-serif; color: var(--fg); }
 .acts { display: flex; gap: 0.6rem; padding-top: 0.4rem; }
+/* over the board's place; the board stays loaded behind it */
+#kitbox { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
 .acts button { flex: 1; padding: 0.6rem 0.2rem; white-space: nowrap; }
 .add { padding-top: 0.6rem; }
 /* the picture above the field, as the round's board is above the buttons */
@@ -611,9 +719,11 @@ button.slot:hover:not(.sel), .mini:hover:not(.sel) { background: var(--panel); }
 #old { flex: 1; min-height: 5rem; overflow-y: auto; overflow-anchor: none; padding: 0.7rem 1.1rem; }
 #old h2 { font-size: 1rem; font-weight: normal; color: var(--dim); margin: 0 0 0.4rem; display: flex; }
 #old h2 span { margin-left: auto; }
-.or {
-  display: grid; grid-template-columns: 3ch 1fr 4ch 14ch auto; gap: 0.8rem; align-items: baseline;
-  border-bottom: 1px solid var(--line); padding: 0.35rem 0.3rem;
+.or { display: flex; gap: 0.8rem; align-items: center; border-bottom: 1px solid var(--line); padding: 0 0.3rem 0 0; }
+.or:hover, .or.cur { background: var(--sel); }
+.ormain {
+  flex: 1; min-width: 0; display: grid; grid-template-columns: 3ch 1fr 4ch 14ch; gap: 0.8rem;
+  align-items: baseline; text-align: left; background: none; border: 0; border-radius: 0; padding: 0.35rem 0.3rem;
 }
 .or i { font-style: normal; color: var(--dim); }
 .or .ds { white-space: pre-wrap; }
@@ -631,9 +741,8 @@ button.slot:hover:not(.sel), .mini:hover:not(.sel) { background: var(--panel); }
 .miss { padding: 0.3rem 0.8rem 0.6rem; }
 .block .add { padding-bottom: 0.6rem; }
 @media (max-width: 1150px) {
-  .or { grid-template-columns: 3ch 1fr 4ch auto; }
+  .ormain { grid-template-columns: 3ch 1fr 4ch; }
   .or .lab { grid-column: 2 / 4; grid-row: 2; text-align: left; }
-  .or .fix { grid-column: 4; grid-row: 1; }
 }
 @media (max-width: 900px) {     /* no room beside the board: the panel goes under it */
   main { flex-direction: column; }
@@ -660,6 +769,7 @@ _PAGE = r"""<!doctype html>
 <section id="stage">
 <iframe id="board" src="/overlay" title="the live board" tabindex="-1"></iframe>
 <div id="down" hidden></div>
+<div id="kitbox" hidden></div>
 </section>
 <aside>
 <div id="round"></div>

@@ -256,6 +256,53 @@ def test_connect_ignores_a_second_error_on_a_dead_source():
     assert r["downs"] == 1 and r["timers"] == [1000]
 
 
+FRAMED = r"""
+log.quiet = [];
+location.origin = "here";
+globalThis.window = {parent: {location: {origin: "here"}}};
+document.hidden = false;
+document.addEventListener = function (name, f) { if (name === "visibilitychange") log.seen = f; };
+"""
+
+
+def _framed(setup: str, steps: str) -> dict:
+    """Like _connect, inside a frame; `setup` changes the window before connect()."""
+    script = (CONNECT_HARNESS + FRAMED + setup + COMMON_JS
+              + "\nconnect(function (s, first) { log.states.push([s.build, first]); },"
+              + " function (quiet) { log.quiet.push(!!quiet); });\n" + steps
+              + "\nconsole.log(JSON.stringify({listens: !!log.seen, states: log.states, quiet: log.quiet,"
+              + " timers: log.timers.length, sources: log.sources.map(function (s) { return s.closed; })}));")
+    return json.loads(_node(script))
+
+
+@needs_node
+def test_a_hidden_frame_of_our_page_lets_its_connections_go():
+    r = _framed("", 'log.sources[0].fire("a"); document.hidden = true; log.seen(); log.seen();'
+                    ' document.hidden = false; log.seen(); log.seen(); log.sources[1].fire("a");')
+    assert r["sources"] == [True, False] and r["timers"] == 0
+    assert r["quiet"] == [True]                    # the page around it is not told of a stop
+    assert r["states"] == [["a", True], ["a", True]]
+
+
+@needs_node
+def test_a_hidden_frame_opens_nothing_and_drops_a_waiting_retry():
+    r = _framed("document.hidden = true;\n", "")
+    assert r["listens"] and r["sources"] == []
+    r = _framed("globalThis.clearTimeout = function () { log.timers.length = 0; };\n",
+                "log.sources[0].onerror(); document.hidden = true; log.seen();")
+    assert r["sources"] == [True] and r["timers"] == 0 and r["quiet"] == [False]
+
+
+@needs_node
+def test_a_page_alone_or_in_a_foreign_frame_stays_connected():
+    for setup in ("globalThis.window.parent = globalThis.window;\n",
+                  "globalThis.window.parent.location.origin = 'null';\n",
+                  "Object.defineProperty(globalThis.window.parent, 'location',"
+                  " {get: function () { throw new Error('cross-origin'); }});\n"):
+        r = _framed(setup + "document.hidden = true;\n", "")
+        assert not r["listens"] and r["sources"] == [False]
+
+
 def test_score_page_names_its_sources():
     for text in ("/api/overlay/events", "/api/stats?scope=session:", "average", "last round", "Fira Sans"):
         assert text in SCORE_PAGE

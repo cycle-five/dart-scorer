@@ -149,6 +149,39 @@ def test_all_labelled_only_when_every_status_is_known():
     assert words() == ""
 
 
+@needs_node
+def test_session_step():
+    cases = [(None, None, False), (None, 3, False), (3, 3, True), (3, 4, False), (3, 4, True), (3, None, False)]
+    got = call(f"{json.dumps(cases)}.map(c => sessionStep(c[0], c[1], c[2]))")
+    assert got == ["stay", "move", "stay", "move", "tell", "stay"]
+
+
+@needs_node
+def test_the_label_buttons_words():
+    def button(status):
+        label = None if status is None else {"round": status, "labelled": 0, "of": 1}
+        return call(f"labelButtonView({json.dumps(label)})")
+
+    for status in ("unlabelled", "partial"):
+        assert button(status) == {"words": "Label this round", "left": True}
+    assert button("labelled") == {"words": "Label again", "left": False}
+    for status in ("none", None):
+        assert button(status) == {"words": "Label this round", "left": False}
+
+
+def test_the_page_labels_in_the_boards_place():
+    assert "LabelKit.mount(" in LIVE_PAGE
+    assert 'lastLabel: "Save, back to the live board"' in LIVE_PAGE
+    assert "onDone: closeKit" in LIVE_PAGE and "onClose: closeKit" in LIVE_PAGE
+    assert ".roundChanged()" in LIVE_PAGE and ".leave(" in LIVE_PAGE
+    assert "board.inert = true" in LIVE_PAGE and "board.inert = false" in LIVE_PAGE
+
+
+def test_the_page_guards_unsaved_work():
+    assert '"beforeunload"' in LIVE_PAGE and "location.reload()" in LIVE_PAGE
+    assert "the scorer started a new session" in LIVE_PAGE and '"go to it"' in LIVE_PAGE
+
+
 def test_the_page_is_self_contained_and_has_one_board():
     assert LIVE_PAGE.startswith("<!doctype html>")
     assert LIVE_PAGE.count("<iframe") == 1 and 'src="/overlay"' in LIVE_PAGE
