@@ -1,7 +1,7 @@
 # The live page: design
 
-Date: 2026-12-23. Size: a project. Would ship as 0.17.0. Status: waiting for the
-owner's approval of this document. The owner has tried a clickable mock-up of it
+Date: 2026-12-23. Size: a project. Ships as 0.17.0. Approved by the owner
+2026-12-23. The owner has tried a clickable mock-up of it
 on their own screen ("they work, and the sizing is great").
 
 ## Why
