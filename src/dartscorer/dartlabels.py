@@ -28,6 +28,7 @@ class LabelError(RecordError):
 
 DART_STATES = ("labelled", "gone", "cleared")
 PICTURE_STATES = ("checked", "excluded", "cleared")
+REVIEWED = ("confirmed", "corrected", "added")
 
 
 def labels_path_for(db_path) -> Path:
@@ -368,9 +369,23 @@ def adapt_old(round_: dict, old_labels: dict) -> dict:
 
 # -- training data ---------------------------------------------------------------
 
+def _tip_segment(round_: dict, mine: dict, dart: dict, entry: dict, line: dict) -> str | None:
+    """The segment stored with the click, else the record's if the dart was reviewed since.
+
+    Labels are usually clicked before the review, so the line has none. The record's segment
+    says where the dart scored, so it holds only for a click on the dart's own first picture.
+    """
+    if line.get("segment") is not None:
+        return line["segment"]
+    if dart["status"] in REVIEWED and entry["from"] == home_picture(round_, mine, dart["id"]):
+        return dart["segment"]
+    return None
+
+
 def usable_pictures(round_: dict, labels: dict) -> tuple[list[dict], Counter]:
     mine = for_round(round_, labels)
     resolved = _resolve_clean(round_, mine)
+    by_id = {d["id"]: d for d in round_["darts"]}
     skipped: Counter = Counter()
     out = []
     pics_all = pictures(round_)
@@ -409,7 +424,8 @@ def usable_pictures(round_: dict, labels: dict) -> tuple[list[dict], Counter]:
             line = mine["darts"][(e["dart_id"], e["from"])]
             sizes.add((line["width"], line["height"]))
             tips.append({"x": e["tip"]["x"], "y": e["tip"]["y"], "seen": e["tip"]["seen"],
-                         "segment": line.get("segment"), "dart_id": e["dart_id"]})
+                         "segment": _tip_segment(round_, mine, by_id[e["dart_id"]], e, line),
+                         "dart_id": e["dart_id"]})
         if len(sizes) != 1:
             skipped["sizes differ" if sizes else "not looked at"] += 1
             continue
@@ -496,8 +512,7 @@ def parse_save(round_: dict, picture_id: int, body) -> list[dict]:
                 line["tail"] = {"none": True}
             else:
                 line["tail"] = _parse_point(tail, width, height, "tail")
-            line["segment"] = (d["segment"] if d["status"] in ("confirmed", "corrected", "added")
-                               else None)
+            line["segment"] = d["segment"] if d["status"] in REVIEWED else None
             line["source"] = "click"
         elif state == "gone":
             if home_picture(round_, None, did) == picture_id:

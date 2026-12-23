@@ -848,3 +848,31 @@ def test_click_segments_needs_a_calibration_and_never_raises_for_the_mapping():
     assert _clicked(line, calibrated_at=None) == {}
     assert _clicked(line, calibrated_at=99.0) == {}          # calibrated after the session
     assert _clicked(line, mapping=object()) == {}
+
+
+# -- the segment of a training tip ------------------------------------------------
+
+def _tip_segments(darts, *lines):
+    pics, _ = dl.usable_pictures(_round(darts), _labels(*lines))
+    return {p["picture"]: {t["dart_id"]: t["segment"] for t in p["tips"]} for p in pics}
+
+
+@pytest.mark.parametrize("status", ["confirmed", "corrected", "added"])
+def test_a_tip_with_no_stored_segment_takes_the_reviewed_darts_current_one(status):
+    darts = [{**_dart(1, 1, status), "segment": "T20"}, _dart(2, 2, "unreviewed")]
+    got = _tip_segments(darts, _line(1, 1), _line(2, 2, (200, 200, True)))
+    # inherited from the dart's own picture counts too; the unreviewed one stays unknown
+    assert got == {1: {1: "T20"}, 2: {1: "T20", 2: None}}
+
+
+def test_a_stored_segment_wins_over_the_record():
+    darts = [{**_dart(1, 1), "segment": "T20"}]
+    assert _tip_segments(darts, _line(1, 1, seg="S5")) == {1: {1: "S5"}}
+
+
+def test_a_moved_darts_later_click_gets_no_segment_from_the_record():
+    darts = [{**_dart(1, 1), "segment": "T20"}, _dart(2, 2), _dart(3, 3)]
+    got = _tip_segments(darts, _line(1, 1), _line(1, 2, (150, 150, True)),
+                        _line(2, 2, (200, 200, True)), _line(3, 3, (300, 300, True)))
+    assert got[1][1] == "T20"
+    assert got[2][1] is None and got[3][1] is None

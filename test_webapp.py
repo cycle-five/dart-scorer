@@ -1182,6 +1182,14 @@ def test_a_click_in_the_recorded_segment_confirms_the_dart(calibrated):
     assert get(calibrated.base + "/api/version")[1]["version"] != version
     assert "click" not in _session_dart(calibrated)
     assert _dart_row(calibrated, 2)["status"] == "unreviewed"      # not in this save
+    # the line was written before the confirm; training still gets the segment
+    rec = Record(calibrated.db)
+    try:
+        round_ = rec.label_round(1)
+    finally:
+        rec.close()
+    pics, _ = dartlabels.usable_pictures(round_, calibrated.httpd.label_store.labels_for(round_))
+    assert [t["segment"] for t in pics[0]["tips"]] == ["S9"]
 
 
 def test_saving_twice_and_clearing_afterwards_keep_it_confirmed(calibrated):

@@ -521,6 +521,24 @@ def test_building_never_changes_the_record(tmp_path, monkeypatch, capsys):
     assert [e["path"] for e in data["sources"]["labels"]] == [str(tmp_path / "dart_labels.jsonl")]
 
 
+def test_tips_json_has_the_segment_of_darts_reviewed_after_labelling(tmp_path, monkeypatch):
+    from dartscorer.record import Record
+
+    db, _ = _record_round(tmp_path)
+    ids = _dart_ids(db)
+    for k, i in enumerate(ids):
+        _label(db, i, (1 + k, 2))                    # labelled first: no segment in the line
+    rec = Record(db)
+    rec.confirm(ids[0])
+    rec.correct(ids[1], "t5")
+    rec._db.close()
+    tip = _run_main(monkeypatch, tmp_path, tmp_path / "play_labels.jsonl", "--db", str(db),
+                    "--dart-labels", str(tmp_path / "dart_labels.jsonl"))
+    frames = json.loads((tip / "tips.json").read_text())["frames"].values()
+    got = sorted(([d["segment"] for d in f["darts"]] for f in frames), key=len)
+    assert got == [["S20"], ["S20", "T5"], ["S20", "T5", None]]
+
+
 def test_no_play_never_opens_the_record(tmp_path, monkeypatch):
     _collector_frames(tmp_path, n=2)
     db, _ = _record_round(tmp_path)
