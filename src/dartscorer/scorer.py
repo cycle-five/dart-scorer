@@ -280,6 +280,8 @@ def main():
     if not args.no_web:
         from dartscorer.live import LiveHub
         live = LiveHub(homography)
+        if check is not None:
+            live.on_dismiss = check.dismiss
     fx_dirty = True
     fx_refreshed = float("-inf")
 
@@ -558,6 +560,8 @@ def main():
                     fx.set_round(round_darts)
                 if live is not None:
                     live.set_round(round_darts)
+                    if check is not None:
+                        live.set_warnings(check.problems())
             if detector.round_dart_count == 0:
                 removing = False
 

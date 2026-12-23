@@ -1,6 +1,7 @@
 """The board page: its text, its script, and the pure diff of states (run in node)."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -342,3 +343,50 @@ def test_board_page_flattens_the_board_unless_asked_not_to():
         assert inside in plane
     assert 'id="totals"' not in plane and "decor.appendChild(ring)" in BOARD_SCRIPT
     assert "setInterval" not in BOARD_SCRIPT
+
+
+_WARNING = [{"text": "The camera has moved.", "fix": "Calibrate again."}]
+
+
+@needs_node
+def test_warnings_make_no_action_and_change_no_scoreboard_text():
+    pulled = _ended("pulled", 65, 2)
+    for state in (_s([T20]), _s([T20, S20, S5]), _s([]), _s([], pulled)):
+        state["warnings"] = []
+        warned = dict(state, seq=2, warnings=_WARNING)
+        assert _diff(state, warned) == []
+        assert _view(warned, 40) == _view(state, 40)
+    assert "warnings" not in SCORE_SCRIPT and "warnings" not in COMMON_JS
+
+
+def _tell(window: str, state) -> list:
+    fn = re.search(r"^function tellParent\(.*?^}$", BOARD_SCRIPT, re.M | re.S).group(0)
+    script = ('globalThis.location = {origin: "http://127.0.0.1:1"}; const sent = [];\n'
+              + window + "\n" + fn + "\ntellParent(" + json.dumps(state) + ");"
+              + "\nconsole.log(JSON.stringify(sent));")
+    return json.loads(_node(script))
+
+
+_PARENT = 'globalThis.window = {parent: {postMessage: function (m, o) { sent.push([m, o]); }}};'
+
+
+@needs_node
+def test_board_page_tells_a_framing_page_of_its_own_origin():
+    for state in ({"seq": 3}, None):
+        assert _tell(_PARENT, state) == [
+            [{"source": "dartscorer-board", "state": state}, "http://127.0.0.1:1"]]
+
+
+@needs_node
+def test_board_page_tells_nobody_when_not_framed_and_swallows_an_error():
+    alone = ('globalThis.window = {postMessage: function (m) { sent.push(m); }};'
+             ' window.parent = window;')
+    assert _tell(alone, {"seq": 1}) == []
+    broken = 'globalThis.window = {parent: {postMessage: function () { throw new Error("no"); }}};'
+    assert _tell(broken, {"seq": 1}) == []
+
+
+def test_board_page_sends_on_every_state_and_when_the_connection_goes_down():
+    assert "location.origin" in BOARD_SCRIPT
+    assert "tellParent(state);" in BOARD_SCRIPT and "tellParent(null);" in BOARD_SCRIPT
+    assert "postMessage" not in SCORE_SCRIPT

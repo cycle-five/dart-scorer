@@ -479,7 +479,16 @@ function failed(where, e) {
   try { clearAll(); } catch (e2) { /* nothing more to do */ }
 }
 
+function tellParent(state) {
+  // for a page of ours that frames this one; null: the connection is down. A parent
+  // of another origin (the OBS shell files) is never sent anything.
+  if (window.parent === window) return;
+  try { window.parent.postMessage({source: "dartscorer-board", state: state}, location.origin); }
+  catch (e) { /* the board goes on without a listener */ }
+}
+
 connect(function (state, first) {
+  tellParent(state);
   if (first) {
     session += 1;
     const mine = session;
@@ -498,6 +507,7 @@ connect(function (state, first) {
     if (first) afterFirst();
   }).catch(function (e) { failed("state", e); });
 }, function () {
+  tellParent(null);
   session += 1;
   clearAll();
   geo = null;

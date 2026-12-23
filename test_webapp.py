@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -1446,3 +1447,43 @@ def test_a_dart_with_a_note_needs_review():
     assert json.loads(out.stdout) == [3, [True, True], [False, True]]
     assert '"needs review: " + (s ? reviewCount(s.rounds) : 0)' in PAGE
     assert "r.darts.filter(d => toReview(d) ||" in PAGE
+
+
+# -- dismissing a picture warning -------------------------------------------
+
+_DISMISS = "/api/live/dismiss-warning"
+
+
+def _warned(hub):
+    calls = []
+    hub.on_dismiss = lambda: calls.append(1)
+    hub.set_warnings([SimpleNamespace(text="moved", fix="recalibrate")])
+    return calls
+
+
+@pytest.mark.parametrize("body", [{}, None])
+def test_dismiss_warning_calls_the_check_once(live_server, body):
+    calls = _warned(live_server.hub)
+    assert post(live_server.base + _DISMISS, body) == (200, {"dismissed": True})
+    assert calls == [1]
+    assert json.loads(live_server.hub.wait_state(0, 0)[1])["warnings"] == []
+
+
+def test_dismiss_warning_without_a_hub_is_503(server):
+    assert post(server.base + _DISMISS, {}) == (503, {"error": "overlay not running"})
+
+
+def test_dismiss_warning_without_a_check_or_with_a_closed_hub_is_503(live_server):
+    assert post(live_server.base + _DISMISS, {})[0] == 503
+    calls = _warned(live_server.hub)
+    live_server.hub.close()
+    assert post(live_server.base + _DISMISS, {})[0] == 503 and calls == []
+
+
+def test_dismiss_warning_keeps_the_host_and_type_rules(live_server):
+    calls = _warned(live_server.hub)
+    status, _ = _raw(live_server, "POST", _DISMISS, {
+        "Host": "evil.example", "Content-Type": "application/json", "Content-Length": "2"}, b"{}")
+    assert status == 403
+    assert post(live_server.base + _DISMISS, {}, ctype="text/plain")[0] == 415
+    assert calls == []

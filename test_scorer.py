@@ -1,8 +1,10 @@
 """Tests for the scorer: the pure helpers, and the camera loop with nothing real behind it."""
 
+import json
 import os
 import sys
 import webbrowser
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -10,7 +12,8 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
-from dartscorer import board, calibrate, config, recorder, scorer, webapp, yolo_detector  # noqa: E402
+from dartscorer import board, calibrate, conditions, config, picturecheck, recorder  # noqa: E402
+from dartscorer import scorer, webapp, yolo_detector  # noqa: E402
 from dartscorer.record import Record  # noqa: E402
 
 
@@ -115,14 +118,16 @@ def three_then_a_fourth(i):
 
 
 def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
-             end=END, refresh=0, pixels=None):
+             end=END, refresh=0, pixels=None, check=None, hubs=None):
     """Drive the real scorer.main() with nothing real behind it.
 
     frames(i) lists the detections in frame i, keys maps a frame number to the
     key pressed on it (a character or a code), on_frame(i, edit) runs before
     frame i is read; pixels(i) is the camera picture (black without it) and a
     round picture is kept without waiting; edit(fn) calls fn(record, round_id) on a second
-    connection, as History does. Returns (the record's rounds, oldest first,
+    connection, as History does. With `hubs` (a list) the scorer makes its real
+    LiveHub, which is appended to it (no server is started), and `check` stands
+    in for the picture check (None: --no-picture-check). Returns (the record's rounds, oldest first,
     and the texts drawn on the window).
     """
     keys = {i: ord(k) if isinstance(k, str) else k for i, k in keys.items()}
@@ -184,8 +189,20 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
     monkeypatch.setattr(scorer.cv2, "destroyAllWindows", lambda: None)
     monkeypatch.setattr(scorer.cv2, "putText", lambda img, text, *a: texts.append(text))
     monkeypatch.setattr(scorer.cv2, "waitKey", lambda *a: keys.get(now[0], -1))
-    monkeypatch.setattr(sys, "argv", ["scorer", "--no-web", "--no-fx", "--no-picture-check",
-                                      "--no-undistort", *extra_args])
+    web = ["--no-web"]
+    if hubs is not None:
+        def served(port, live=None, **kwargs):
+            hubs.append(live)
+            return SimpleNamespace(server_address=("127.0.0.1", port))
+
+        web = ["--no-browser"]
+        monkeypatch.setattr(webapp, "start_in_thread", served)
+    if check is None:
+        web.append("--no-picture-check")
+    else:
+        monkeypatch.setattr(conditions, "load_baseline", lambda *a: None)
+        monkeypatch.setattr(picturecheck, "PictureCheck", lambda *a, **k: check)
+    monkeypatch.setattr(sys, "argv", ["scorer", *web, "--no-fx", "--no-undistort", *extra_args])
     for path in (config.RECORD_DB_PATH, config.RECORD_FRAMES_DIR, config.LOG_FILE):
         assert path.is_relative_to(tmp_path)
 
@@ -533,3 +550,59 @@ def test_a_darts_frame_and_the_round_picture_of_it_are_the_same_bytes(tmp_path, 
     (dart,) = rounds[0]["darts"]
     (picture,) = (tmp_path / "frames").glob(f"*/round_{rounds[0]['id']}.jpg")
     assert (tmp_path / dart["frame_path"]).read_bytes() == picture.read_bytes()
+
+
+# -- picture warnings on the live state ----------------------------------
+
+class FakeCheck:
+    def __init__(self):
+        self.showing = [SimpleNamespace(text="moved", fix="recalibrate")]
+        self.dismissed = 0
+
+    def frame(self, image):
+        pass
+
+    def problems(self):
+        return list(self.showing)
+
+    def dismiss(self):
+        self.dismissed += 1
+        self.showing = []
+
+    def draw(self, display):
+        pass
+
+    def close(self):
+        pass
+
+
+def test_a_warning_reaches_the_hub_and_a_dismissal_the_check(tmp_path, monkeypatch):
+    check, hubs, seen = FakeCheck(), [], {}
+
+    def on_frame(i, edit):
+        def warnings():
+            return json.loads(hubs[0].wait_state(0, 0)[1])["warnings"]
+
+        if i == 5:
+            seen["before"] = warnings()
+            seen["ok"] = hubs[0].dismiss_warnings()
+            seen["at once"] = warnings()
+        elif i == 10:
+            seen["later"] = warnings()
+
+    run_loop(tmp_path, monkeypatch, lambda i: [], {}, on_frame=on_frame, check=check, hubs=hubs)
+    assert seen == {"before": [{"text": "moved", "fix": "recalibrate"}], "ok": True,
+                    "at once": [], "later": []}
+    assert check.dismissed == 1
+
+
+def test_without_a_picture_check_there_is_nothing_to_dismiss(tmp_path, monkeypatch):
+    hubs, seen = [], {}
+
+    def on_frame(i, edit):
+        if i == 5:
+            seen["ok"] = hubs[0].dismiss_warnings()
+            seen["warnings"] = json.loads(hubs[0].wait_state(0, 0)[1])["warnings"]
+
+    run_loop(tmp_path, monkeypatch, lambda i: [], {}, on_frame=on_frame, hubs=hubs)
+    assert seen == {"ok": False, "warnings": []}

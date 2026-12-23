@@ -1,10 +1,11 @@
 """The live hub: what the scorer's camera loop publishes for the stream overlay.
 
-The scorer side (``frame``, ``set_session``, ``set_round``, ``round_ended``,
-``close``) never raises and never blocks on a reader: on the first internal
+The scorer side (``frame``, ``set_session``, ``set_round``, ``set_warnings``,
+``round_ended``, ``close``) never raises and never blocks on a reader: on the first internal
 failure one ``overlay: disabled (...)`` line is printed and every later
 scorer-side call is a no-op. The reader side (the web server's threads) waits
-on the same condition for the next JPEG or the next state line.
+on the same condition for the next JPEG or the next state line. The one thing
+it can tell the scorer is to drop the picture warnings (``dismiss_warnings``).
 
 Geometry goes only through ``BoardMapping.to_image_many``; the calibration is
 in cropped-frame pixels, so no crop offset is ever added.
@@ -196,6 +197,8 @@ class LiveHub:
         self._round = round_state([])
         self._ended = None
         self._last_total = None
+        self._warnings = []
+        self.on_dismiss = None      # the scorer sets the picture check's dismiss
         self._state_seq = 0
         self._state = b""
         self._fields = None
@@ -222,7 +225,8 @@ class LiveHub:
     def _publish(self):
         """Bump the state sequence if anything changed. Caller holds the lock."""
         fields = {"build": self._build, "session_id": self._session_id, "round": self._round,
-                  "ended": self._ended, "last_total": self._last_total}
+                  "ended": self._ended, "last_total": self._last_total,
+                  "warnings": self._warnings}
         if fields == self._fields:
             return
         self._fields = fields
@@ -284,6 +288,18 @@ class LiveHub:
         except Exception as e:  # noqa: BLE001
             self._fail(e)
 
+    def set_warnings(self, problems) -> None:
+        """``problems`` is what ``PictureCheck.problems()`` returns."""
+        if not self.enabled:
+            return
+        try:
+            warnings = [{"text": str(p.text), "fix": str(p.fix)} for p in problems]
+            with self._cond:
+                self._warnings = warnings
+                self._publish()
+        except Exception as e:  # noqa: BLE001
+            self._fail(e)
+
     def round_ended(self, flash: bool = True) -> None:
         if not self.enabled:
             return
@@ -310,6 +326,20 @@ class LiveHub:
             self._fail(e)
 
     # -- reader side --------------------------------------------------------
+
+    def dismiss_warnings(self) -> bool:
+        """Dismiss the picture warnings; False when nobody can be told. Never raises."""
+        try:
+            tell = self.on_dismiss
+            if self.closed or tell is None:
+                return False
+            tell()              # outside our lock: the check takes its own
+            with self._cond:
+                self._warnings = []
+                self._publish()
+            return True
+        except Exception:  # noqa: BLE001 - a web request must not disable the overlay
+            return False
 
     @contextmanager
     def viewer(self):

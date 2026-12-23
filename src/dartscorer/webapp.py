@@ -578,6 +578,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _post(self) -> None:
         path = self.path.split("?", 1)[0]
+        if path == "/api/live/dismiss-warning":
+            self._dismiss_warning()
+            return
         m = _DART_ACTION.fullmatch(path)
         if m:
             dart_id, action = int(m[1]), m[2]
@@ -612,6 +615,17 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, {"dart": dart})
             return
         self._error(404, "not found")
+
+    def _dismiss_warning(self) -> None:
+        """The one thing a page can tell the running scorer: drop the picture warning."""
+        self._read_object(allow_empty=True)
+        live = self.server.live
+        if live is None:
+            self._error(503, "overlay not running")
+        elif not live.dismiss_warnings():
+            self._error(503, "no picture check running")
+        else:
+            self._json(200, {"dismissed": True})
 
     @staticmethod
     def _segment(body: dict) -> str:
