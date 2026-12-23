@@ -21,10 +21,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import config, dartlabels, playlabels, stats
+from .board import load_board_mapping
 from .labelkit import KIT_PAGE
 from .labelpage import LABEL_PAGE
 from .overlaypage import BOARD_PAGE, SCORE_PAGE
-from .record import NotFound, Record, RecordError, round_picture_path
+from .record import NotFound, Record, RecordError, round_picture_path, segment_name
 from .webpage import PAGE
 
 _SESSION = re.compile(r"/api/sessions/(\d+)")
@@ -67,18 +68,39 @@ class _Server(ThreadingHTTPServer):
 
     def __init__(self, addr, handler, db_path, frames_dir, live=None,
                  mapping=None, calibrated_at=None, labels_path=None,
-                 dart_labels_path=None):
+                 dart_labels_path=None, calibration_path=None):
         self.live = live
         self.db_path = Path(config.RECORD_DB_PATH if db_path is None else db_path)
         self.frames_dir = Path(config.RECORD_FRAMES_DIR if frames_dir is None else frames_dir)
         self.mapping = mapping
         self.calibrated_at = calibrated_at
+        self.calibration_path = None if calibration_path is None else Path(calibration_path)
+        self._calibration_lock = threading.Lock()
         self.labels_path = Path(playlabels.labels_path_for(self.db_path)
                                 if labels_path is None else labels_path)
         self.dart_labels_path = Path(dartlabels.labels_path_for(self.db_path)
                                      if dart_labels_path is None else dart_labels_path)
         self.label_store = dartlabels.LabelStore(self.dart_labels_path, self.labels_path)
         super().__init__(addr, handler)
+
+    def calibration(self) -> tuple:
+        """(mapping, calibrated_at) to read clicks through.
+
+        With a ``calibration_path`` the pair follows that file, so a server left open across
+        a calibration does not read new darts through the old one. A file that is missing or
+        cannot be read keeps the old pair. Without one the pair never changes.
+        """
+        with self._calibration_lock:
+            if self.calibration_path is not None:
+                try:
+                    mtime = self.calibration_path.stat().st_mtime    # before the read
+                    if mtime != self.calibrated_at:
+                        mapping = load_board_mapping(self.calibration_path)
+                        if mapping is not None:
+                            self.mapping, self.calibrated_at = mapping, mtime
+                except Exception:
+                    pass
+            return self.mapping, self.calibrated_at
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -349,11 +371,11 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._json(200, self._round_view(round_))
 
-    def _round_view(self, round_: dict) -> dict:
+    def _round_view(self, round_: dict, calibration: tuple | None = None) -> dict:
         store = self.server.label_store
+        mapping, calibrated_at = calibration or self.server.calibration()
         return dartlabels.round_view(
-            round_, store.labels_for(round_), self.server.mapping,
-            self.server.calibrated_at, store.old_labels())
+            round_, store.labels_for(round_), mapping, calibrated_at, store.old_labels())
 
     def _picture_save(self, dart_id: int) -> None:
         body = self._read_object(allow_empty=False)
@@ -367,7 +389,39 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(404, "unknown round")
             return
         dartlabels.save(self.server.dart_labels_path, round_, dart_id, body, time.time)
-        self._json(200, {"round": self._round_view(round_)})
+        calibration = self.server.calibration()
+        round_ = self._confirm_clicked(round_, dart_id, body, calibration)
+        self._json(200, {"round": self._round_view(round_, calibration)})
+
+    def _confirm_clicked(self, round_: dict, picture_id: int, body: dict,
+                         calibration: tuple) -> dict:
+        """Confirm the darts this save clicked in their recorded segment; the round after it.
+
+        Only a dart labelled by this save, on its own first picture. The label is already
+        saved, so a failure here never fails the request.
+        """
+        try:
+            labels = self.server.label_store.labels_for(round_)
+            clicks = dartlabels.click_segments(round_, labels, *calibration)
+            mine = [e["dart_id"] for e in body["darts"] if e["state"] == "labelled"
+                    and dartlabels.home_picture(round_, labels, e["dart_id"]) == picture_id]
+            if not any(i in clicks for i in mine):
+                return round_
+            with self._record() as rec:
+                for i in mine:
+                    try:
+                        dart = rec.get_dart(i)    # again: it may have changed meanwhile
+                        if (dart is not None and dart["status"] == "unreviewed"
+                                and clicks.get(i) == dart["segment"]):
+                            rec.confirm(i)
+                    except RecordError:           # deleted or corrected just now
+                        pass
+                    except Exception:             # the other darts are still confirmed
+                        traceback.print_exc(file=sys.stderr)
+                return rec.label_round(round_["id"]) or round_
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+            return round_
 
     def _version_text(self, version: int, newest: dict | None) -> str:
         """The record's version, both label files' size and time (so a save moves it) and the
@@ -381,24 +435,32 @@ class _Handler(BaseHTTPRequestHandler):
         return "-".join(parts)
 
     def _add_label_status(self, session: dict) -> None:
-        """Label status on each round and dart of a session payload; never fails the page."""
+        """Label status on each round and dart of a session payload, and on a dart clicked
+        outside its recorded segment the segment clicked; never fails the page."""
         try:
             with self._record() as rec:
                 rounds = {r["id"]: r for r in rec.label_rounds(session["id"])}
             store = self.server.label_store
+            calibration = self.server.calibration()
             for r in session["rounds"]:
                 full = rounds.get(r["id"])
                 if full is None:
                     continue
-                st = store.status_for(full)
+                labels = store.labels_for(full)
+                st = dartlabels.status(full, labels)
+                clicks = dartlabels.click_segments(full, labels, *calibration)
                 r["label"] = {"round": st["round"], "labelled": st["labelled"], "of": st["of"]}
                 for d in r["darts"]:
                     d["label"] = st["darts"].get(d["id"])
+                    seg = clicks.get(d["id"])
+                    if seg is not None and seg != d["segment"]:
+                        d["click"] = {"segment": seg, "name": segment_name(seg)}
         except Exception:
             for r in session.get("rounds", []):
                 r.pop("label", None)
                 for d in r.get("darts", []):
                     d.pop("label", None)
+                    d.pop("click", None)
 
     # -- the round's picture (roundpicture.py writes it) ----------------
 
@@ -588,15 +650,17 @@ class _OpenRecord:
 
 def make_server(port: int = config.WEB_PORT, db_path=None, frames_dir=None,
                 live=None, mapping=None, calibrated_at=None,
-                labels_path=None, dart_labels_path=None) -> ThreadingHTTPServer:
+                labels_path=None, dart_labels_path=None,
+                calibration_path=None) -> ThreadingHTTPServer:
     """Bind 127.0.0.1:port (0 = ephemeral). Raises OSError if the port is taken.
 
     ``live`` is the scorer's LiveHub (None: the overlay routes answer 503).
     ``mapping`` and ``calibrated_at`` (the calibration file's mtime) let the
     label page check clicks against the board; ``labels_path`` defaults to the
-    label file beside the database."""
+    label file beside the database. With ``calibration_path`` the calibration is read
+    again when that file changes; the scorer passes none and keeps its session's."""
     return _Server(("127.0.0.1", port), _Handler, db_path, frames_dir, live,
-                   mapping, calibrated_at, labels_path, dart_labels_path)
+                   mapping, calibrated_at, labels_path, dart_labels_path, calibration_path)
 
 
 def start_in_thread(port: int = config.WEB_PORT, db_path=None, frames_dir=None, live=None,
@@ -634,7 +698,8 @@ def main() -> None:
     mapping, calibrated_at = playlabels.load_calibration()
     try:
         httpd = make_server(port, db_path, frames_dir, mapping=mapping,
-                            calibrated_at=calibrated_at)
+                            calibrated_at=calibrated_at,
+                            calibration_path=config.BOARD_HOMOGRAPHY_PATH)
     except OSError as e:
         sys.exit(f"cannot listen on port {port}: {e}")
     url = page_url(httpd.server_address[1])

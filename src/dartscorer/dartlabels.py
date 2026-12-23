@@ -28,6 +28,7 @@ class LabelError(RecordError):
 
 DART_STATES = ("labelled", "gone", "cleared")
 PICTURE_STATES = ("checked", "excluded", "cleared")
+REVIEWED = ("confirmed", "corrected", "added")
 
 
 def labels_path_for(db_path) -> Path:
@@ -295,6 +296,38 @@ def status(round_: dict, labels: dict) -> dict:
     return {"round": rnd, "darts": darts, "labelled": done, "of": of}
 
 
+# -- what the click says -------------------------------------------------------
+
+def click_segments(round_: dict, labels: dict, mapping, calibrated_at) -> dict[int, str]:
+    """The segment each unreviewed dart was clicked in, for the darts where a click says so.
+
+    Only a tip clicked on the real point, on the dart's own first picture: a guess proves
+    nothing, and on a later picture the dart may have been knocked from where it scored.
+    Empty without a calibration that was there before the session. `labels` is what
+    `LabelStore.labels_for` gives.
+    """
+    if not playlabels._is_calibrated(round_, mapping, calibrated_at):
+        return {}
+    waiting = [d["id"] for d in round_["darts"] if d["status"] == "unreviewed"]
+    if not waiting:
+        return {}
+    mine = for_round(round_, labels)
+    resolved = _resolve_clean(round_, mine)
+    out: dict[int, str] = {}
+    for did in waiting:
+        home = home_picture(round_, mine, did)
+        if home is None or mine["pictures"].get(home, {}).get("state") == "excluded":
+            continue
+        e = next((x for x in resolved[home] if x["dart_id"] == did), None)
+        if e is None or e["from"] != home or not e["tip"]["seen"]:
+            continue
+        try:
+            out[did] = playlabels._segment_at((e["tip"]["x"], e["tip"]["y"]), mapping)[1]
+        except Exception:  # a point the board mapping cannot place says nothing
+            continue
+    return out
+
+
 # -- old labels ----------------------------------------------------------------
 
 def adapt_old(round_: dict, old_labels: dict) -> dict:
@@ -336,9 +369,23 @@ def adapt_old(round_: dict, old_labels: dict) -> dict:
 
 # -- training data ---------------------------------------------------------------
 
+def _tip_segment(round_: dict, mine: dict, dart: dict, entry: dict, line: dict) -> str | None:
+    """The segment a tip is known to be in, or None.
+
+    A dart's segment says where it scored. That holds for a click on its own first picture,
+    where a reviewed dart's record wins over what the line stored (it may be corrected since).
+    On a later picture the dart may have been knocked elsewhere, so what a save stored there
+    is not used; an old label's segment was judged on its own picture and stays.
+    """
+    if entry["from"] == home_picture(round_, mine, dart["id"]):
+        return dart["segment"] if dart["status"] in REVIEWED else line.get("segment")
+    return line.get("segment") if entry["legacy"] else None
+
+
 def usable_pictures(round_: dict, labels: dict) -> tuple[list[dict], Counter]:
     mine = for_round(round_, labels)
     resolved = _resolve_clean(round_, mine)
+    by_id = {d["id"]: d for d in round_["darts"]}
     skipped: Counter = Counter()
     out = []
     pics_all = pictures(round_)
@@ -377,7 +424,8 @@ def usable_pictures(round_: dict, labels: dict) -> tuple[list[dict], Counter]:
             line = mine["darts"][(e["dart_id"], e["from"])]
             sizes.add((line["width"], line["height"]))
             tips.append({"x": e["tip"]["x"], "y": e["tip"]["y"], "seen": e["tip"]["seen"],
-                         "segment": line.get("segment"), "dart_id": e["dart_id"]})
+                         "segment": _tip_segment(round_, mine, by_id[e["dart_id"]], e, line),
+                         "dart_id": e["dart_id"]})
         if len(sizes) != 1:
             skipped["sizes differ" if sizes else "not looked at"] += 1
             continue
@@ -464,8 +512,7 @@ def parse_save(round_: dict, picture_id: int, body) -> list[dict]:
                 line["tail"] = {"none": True}
             else:
                 line["tail"] = _parse_point(tail, width, height, "tail")
-            line["segment"] = (d["segment"] if d["status"] in ("confirmed", "corrected", "added")
-                               else None)
+            line["segment"] = d["segment"] if d["status"] in REVIEWED else None
             line["source"] = "click"
         elif state == "gone":
             if home_picture(round_, None, did) == picture_id:

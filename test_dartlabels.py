@@ -795,3 +795,79 @@ def test_the_model_tip_is_sent_only_in_a_picture_where_the_dart_is_labelled():
     by_pic = {p["picture"]: {d["dart_id"]: d["model"] for d in p["darts"]}
               for p in dl.round_view(r, labels)["pictures"]}
     assert by_pic[1][1] == [100, 100] and by_pic[2][1] == [100, 100]
+
+
+# -- click_segments -------------------------------------------------------------
+
+S1 = (185, 122)          # with an identity mapping these pictures are the board itself
+S20 = (170, 120)
+
+
+def _clicked(*lines, darts=None, mapping=None, calibrated_at=0.1):
+    from dartscorer.board import BoardMapping
+    import numpy as np
+
+    r = _round(darts or [_dart(1, 1, "unreviewed")])
+    return dl.click_segments(r, _labels(*lines), mapping or BoardMapping(np.eye(3)),
+                             calibrated_at)
+
+
+def test_click_segments_gives_the_segment_under_the_click():
+    assert _clicked(_line(1, 1, (*S1, True))) == {1: "S1"}
+    # a click in another number is given too; the caller compares
+    assert _clicked(_line(1, 1, (*S20, True))) == {1: "S20"}
+    cx, cy = config.CANONICAL_CENTER
+    for point, seg in (((cx, cy), "D_BULL"), ((cx, cy - 10), "S_BULL"), ((cx, cy - 200), "MISS")):
+        assert _clicked(_line(1, 1, (*point, True))) == {1: seg}
+
+
+def test_click_segments_leaves_out_a_guess_and_a_click_on_a_later_picture():
+    assert _clicked(_line(1, 1, (*S1, False))) == {}
+    darts = [_dart(1, 1, "unreviewed"), _dart(2, 2, "unreviewed")]
+    # dart 1 was only clicked on dart 2's picture, where it may have been knocked to
+    assert _clicked(_line(1, 2, (*S1, True)), darts=darts) == {}
+    # its own picture counts, whatever was clicked later
+    assert _clicked(_line(1, 1, (*S1, True)), _line(1, 2, (*S20, True)), darts=darts) == {1: "S1"}
+
+
+def test_click_segments_leaves_out_cleared_and_excluded():
+    assert _clicked() == {}
+    assert _clicked(_line(1, 1, (*S1, True)), _pic(1, "excluded")) == {}
+    assert _clicked(_line(1, 1, (*S1, True)), _pic(1, "checked")) == {1: "S1"}
+
+
+@pytest.mark.parametrize("status", ["confirmed", "corrected", "added", "deleted"])
+def test_click_segments_only_for_unreviewed_darts(status):
+    assert _clicked(_line(1, 1, (*S1, True)), darts=[_dart(1, 1, status)]) == {}
+
+
+def test_click_segments_needs_a_calibration_and_never_raises_for_the_mapping():
+    line = _line(1, 1, (*S1, True))
+    r = _round([_dart(1, 1, "unreviewed")])
+    assert dl.click_segments(r, _labels(line), None, None) == {}
+    assert _clicked(line, calibrated_at=None) == {}
+    assert _clicked(line, calibrated_at=99.0) == {}          # calibrated after the session
+    assert _clicked(line, mapping=object()) == {}
+
+
+# -- the segment of a training tip ------------------------------------------------
+
+def _tip_segments(darts, *lines):
+    pics, _ = dl.usable_pictures(_round(darts), _labels(*lines))
+    return {p["picture"]: {t["dart_id"]: t["segment"] for t in p["tips"]} for p in pics}
+
+
+@pytest.mark.parametrize("status", ["confirmed", "corrected", "added"])
+def test_a_tip_with_no_stored_segment_takes_the_reviewed_darts_current_one(status):
+    darts = [{**_dart(1, 1, status), "segment": "T20"}, _dart(2, 2, "unreviewed")]
+    got = _tip_segments(darts, _line(1, 1), _line(2, 2, (200, 200, True)))
+    # inherited from the dart's own picture counts too; the unreviewed one stays unknown
+    assert got == {1: {1: "T20"}, 2: {1: "T20", 2: None}}
+
+
+def test_a_moved_darts_later_click_gets_no_segment_from_the_record():
+    darts = [{**_dart(1, 1), "segment": "T20"}, _dart(2, 2), _dart(3, 3)]
+    got = _tip_segments(darts, _line(1, 1), _line(1, 2, (150, 150, True)),
+                        _line(2, 2, (200, 200, True)), _line(3, 3, (300, 300, True)))
+    assert got[1][1] == "T20"
+    assert got[2][1] is None and got[3][1] is None
