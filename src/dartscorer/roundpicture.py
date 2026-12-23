@@ -49,7 +49,7 @@ class RoundPicture:
     def round_ended(self):
         """Forget everything about the round."""
         self._started = False
-        self._previous = None     # the last frame seen, to tell whether it is still
+        self._still = None        # the frame the board has not changed from
         self._still_since = 0.0
         self._kept = None         # the picture in the file
         self._kept_seen = 0       # scored darts found in it
@@ -71,9 +71,10 @@ class RoundPicture:
         try:
             picture = (frame.shape, _small(frame))
             now = self._clock()
-            if self._previous is None or _differs(self._previous, picture):
-                self._still_since = now
-            self._previous = picture
+            # Against where the stillness began, not the frame before: slow
+            # movement would pass that one frame at a time.
+            if self._still is None or _differs(self._still, picture):
+                self._still, self._still_since = picture, now
             if (now - self._still_since >= config.ROUND_PICTURE_STILL_SECONDS
                     and seen >= 1 and seen >= min(self._kept_seen, placed)
                     and (self._kept is None or _differs(self._kept, picture))):

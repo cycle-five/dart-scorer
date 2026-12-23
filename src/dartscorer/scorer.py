@@ -437,7 +437,10 @@ def main():
         else:
             det["dart_id"] = recorder.dart_scored(det, frame)
         if det["dart_id"] is not None:
-            picture.dart_recorded(frame, detector.tracker.visible(detections))
+            # A typed dart's picture was taken at SPACE, with every dart up;
+            # this turn's detections may already show them being pulled.
+            seen = detector.tracker.placed if typed else detector.tracker.visible(detections)
+            picture.dart_recorded(frame, seen)
         fx_dirty = True
         log_detection(det, game_mode,
                      game.remaining if game else None)

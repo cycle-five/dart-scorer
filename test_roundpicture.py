@@ -143,3 +143,21 @@ def test_the_frame_is_not_kept(darts):
     buffer[:] = board(darts)          # the caller reuses its buffer
     rig.hold(buffer, 1, 1)
     assert len(rig.saved) == darts
+
+
+def test_slow_movement_is_not_still():
+    rig = Rig()
+    rig.picture.dart_recorded(board(1), 1)
+
+    def moving(step):
+        frame = board(1)
+        x = 100 + 4 * step            # about one compared point a frame
+        frame[300:310, x:x + 40] = 20
+        return frame
+
+    for step in range(30):
+        rig.picture.frame(moving(step), 1, 1)
+        rig.now += 0.1
+    assert len(rig.saved) == 1
+    rig.hold(moving(29), 1, 1)
+    assert len(rig.saved) == 2 and np.array_equal(rig.saved[1], moving(29))

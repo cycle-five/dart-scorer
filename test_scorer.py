@@ -506,3 +506,21 @@ def test_reset_leaves_the_round_picture_alone(tmp_path, monkeypatch):
     rounds, _ = run_loop(tmp_path, monkeypatch, lambda i: [S20] if i < 12 else [], {12: "r"},
                          pixels=lambda i: camera_picture(0) if i < 12 else camera_picture(1))
     assert bars_in(rounds[0], tmp_path) == [0]
+
+
+def test_a_typed_dart_keeps_the_picture_taken_at_space(tmp_path, monkeypatch):
+    # The darts are being pulled as ENTER is pressed; the third bar is the missed one.
+    def frames(i):
+        if i < 16:
+            return [S20, S13]
+        return [S20] if i < 20 else []
+
+    def pixels(i):
+        if i < 16:
+            return camera_picture(0, 1, 2)
+        return camera_picture(0, 2) if i < 20 else camera_picture()
+
+    rounds, _ = run_loop(tmp_path, monkeypatch, frames,
+                         {10: " ", 13: "s", 14: "4", 16: ENTER}, pixels=pixels)
+    assert live(rounds[0]) == [(1, "S20"), (2, "S13"), (3, "S4")]
+    assert bars_in(rounds[0], tmp_path) == [0, 1, 2]
