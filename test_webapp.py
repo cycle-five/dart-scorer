@@ -4,7 +4,9 @@ import http.client
 import json
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import threading
 import time
 import urllib.error
@@ -16,7 +18,7 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
-from dartscorer import config  # noqa: E402
+from dartscorer import config, dartlabels  # noqa: E402
 from dartscorer.labelkit import KIT_CSS, KIT_SCRIPT  # noqa: E402
 from dartscorer.live import LiveHub  # noqa: E402
 from dartscorer.record import Record, round_picture_path  # noqa: E402
@@ -998,6 +1000,132 @@ def test_version_moves_with_the_newest_rounds_picture(server):
 def test_history_page_offers_the_round_picture(server):
     _status, _headers, body = _do(urllib.request.Request(server.base + "/"))
     page = body.decode("utf-8")
-    assert "save this picture with the dart" in page and NOT_LAST in page
+    assert "this picture shows the dart" in page and "save this picture" not in page
+    assert "thrown before a dart that was scored? choose its place instead" in page
+    assert "it will be labelled on the picture of the dart after it" in page
+    assert NOT_LAST not in page                       # only the server says it now
     assert "http://" not in page.replace("http://www.w3.org/2000/svg", "")
     assert "https://" not in page
+
+
+# -- a picture asks for every dart it shows ---------------------------------
+
+def _round_with(server, *levels):
+    """A new round of scored darts, each with its own picture of the given grey level."""
+    rec = Record(server.db)
+    rid = rec.start_round(1)
+    ids = []
+    for n, level in enumerate(levels):
+        _write_picture(server.frames / "1" / f"own{n}.jpg", level)
+        ids.append(rec.add_scored_dart(
+            rid, segment="S20", tip=(1, 1), yolo_confidence=0.9, geo_confidence=1.0,
+            geo_agrees=True, frame_path=f"frames/1/own{n}.jpg")["id"])
+    rec.close()
+    return rid, ids
+
+
+def _asked(server, round_id, picture_id):
+    _, view = get(f"{server.base}/api/rounds/{round_id}/labels")
+    picture = next(p for p in view["pictures"] if p["picture"] == picture_id)
+    return [d["dart_id"] for d in picture["darts"]]
+
+
+def test_two_missed_darts_share_one_picture(server):
+    rid, (first,) = _round_with(server, 10)
+    _write_picture(_round_file(server, rid), 200)        # all three darts are up
+    seen = _stamp(server, rid)
+    second = _add(server, {"segment": "s5", "picture": seen}, rid)[1]["dart"]
+    _, files = _state(server)
+    status, body = _add(server, {"segment": "s1", "picture": seen}, rid)
+    assert status == 200
+    third = body["dart"]
+    assert third["frame_path"] is None and _state(server)[1] == files
+    assert (third["position"], _add_positions(server, rid)[second["id"]]) == (2, 3)
+    assert _asked(server, rid, second["id"]) == [first, third["id"], second["id"]]
+    assert _asked(server, rid, first) == [first]
+    status, _ = post(f"{server.base}/api/pictures/{second['id']}/labels", {
+        "width": 8, "height": 8, "picture": None,
+        "darts": [{"dart_id": d, "state": "labelled", "tip": [n + 1, 2, True], "tail": "none"}
+                  for n, d in enumerate((first, third["id"], second["id"]))]})
+    assert status == 200
+    rec = Record(server.db)
+    round_ = rec.label_round(rid)
+    rec.close()
+    usable, _ = dartlabels.usable_pictures(round_, server.httpd.label_store.labels_for(round_))
+    three = next(p for p in usable if p["picture"] == second["id"])
+    assert len(three["tips"]) == 3
+    assert [p["picture"] for p in usable if p["picture"] != first] == [second["id"]]
+
+
+def _add_positions(server, round_id):
+    rec = Record(server.db)
+    try:
+        return {d["id"]: d["position"] for d in rec.round_darts(round_id)}
+    finally:
+        rec.close()
+
+
+@pytest.mark.parametrize("position", [{}, {"position": 3}])
+def test_a_dart_already_up_when_a_later_one_was_scored_goes_before_it(server, position):
+    rid, (second, third) = _round_with(server, 10, 200)
+    shutil.copyfile(server.frames / "1" / "own1.jpg", _round_file(server, rid))
+    _, files = _state(server)
+    status, body = _add(server, {"segment": "s5", "picture": _stamp(server, rid), **position}, rid)
+    assert status == 200
+    added = body["dart"]
+    assert added["frame_path"] is None and added["position"] == 2
+    assert _state(server)[1] == files
+    assert _add_positions(server, rid) == {second: 1, added["id"]: 2, third: 3}
+    assert _asked(server, rid, third) == [second, added["id"], third]
+
+
+def test_the_first_of_several_darts_with_that_picture_counts(server):
+    rid, (first, second) = _round_with(server, 200, 200)
+    shutil.copyfile(server.frames / "1" / "own0.jpg", _round_file(server, rid))
+    added = _add(server, {"segment": "s5", "picture": _stamp(server, rid)}, rid)[1]["dart"]
+    assert _add_positions(server, rid) == {added["id"]: 1, first: 2, second: 3}
+
+
+def test_a_dart_picture_that_cannot_be_read_does_not_match(server):
+    rid, (first,) = _round_with(server, 200)
+    (server.frames / "1" / "own0.jpg").unlink()
+    _write_picture(_round_file(server, rid), 200)
+    status, body = _add(server, {"segment": "s5", "picture": _stamp(server, rid)}, rid)
+    assert status == 200
+    assert body["dart"]["position"] == 2 and body["dart"]["frame_path"]
+
+
+# -- the add form's decisions (run in node) ---------------------------------
+
+LAST_HINT = "thrown before a dart that was scored? choose its place instead"
+PLACE_HINT = "it will be labelled on the picture of the dart after it"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_add_plan():
+    from dartscorer.webpage import ADD_JS, PAGE
+
+    assert PAGE.count(ADD_JS) == 1
+    base = {"picture": True, "last": True, "live": 1, "shown": "1.2", "failed": False,
+            "tick": True, "sending": False}
+    cases = [{}, {"live": 0}, {"tick": False}, {"last": False}, {"picture": False, "shown": None},
+             {"shown": None}, {"shown": None, "tick": False}, {"shown": None, "failed": True},
+             {"sending": True}]
+    out = subprocess.run(
+        [shutil.which("node"), "-e", ADD_JS + "\nconsole.log(JSON.stringify("
+         + json.dumps([base | c for c in cases]) + ".map(addPlan)));"],
+        capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    got = [(p["send"], p["allowed"], p["status"], p["hint"]) for p in json.loads(out.stdout)]
+    loading = "loading the picture\u2026"
+    assert got == [
+        ("1.2", True, None, LAST_HINT),
+        ("1.2", True, None, None),
+        (None, True, None, LAST_HINT),
+        (None, True, None, PLACE_HINT),
+        (None, True, None, None),
+        (None, False, loading, LAST_HINT),
+        (None, True, loading, LAST_HINT),
+        (None, True, "the picture could not be loaded: the dart is added without it", LAST_HINT),
+        ("1.2", False, None, LAST_HINT),
+    ]

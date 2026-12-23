@@ -546,4 +546,5 @@ STORE_EXCLUDE = (
     "data/v3/dataset.yaml",
     "data/demo",
     "data/dartscorer.db*",
+    "data/frames/*.tmp",     # a round picture being written
 )

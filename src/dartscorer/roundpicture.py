@@ -75,6 +75,9 @@ class RoundPicture:
             # movement would pass that one frame at a time.
             if self._still is None or _differs(self._still, picture):
                 self._still, self._still_since = picture, now
+            # A dart undetected in the frame that was kept must not lower the bar for good.
+            if self._kept is not None and not _differs(self._kept, picture):
+                self._kept_seen = max(self._kept_seen, seen)
             if (now - self._still_since >= config.ROUND_PICTURE_STILL_SECONDS
                     and seen >= 1 and seen >= min(self._kept_seen, placed)
                     and (self._kept is None or _differs(self._kept, picture))):

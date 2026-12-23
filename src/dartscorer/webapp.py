@@ -430,7 +430,13 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _add_with_picture(self, rec: Record, round_id: int, segment: str,
                           position: int | None, seen: str) -> dict:
-        """Add a missed dart with a copy of the round's picture, the one stamped ``seen``."""
+        """Add a missed dart shown by the round's picture, the one stamped ``seen``.
+
+        A picture holds the darts at or before its own dart's place, so it must ask
+        for every dart it shows. When a dart's own picture is this one, the missed
+        dart was already up as that dart was scored: it goes before it and needs no
+        picture of its own. Otherwise it goes last, with a copy.
+        """
         place = rec.round_place(round_id)
         if place is None:
             raise NotFound(f"No round {round_id}")
@@ -444,6 +450,9 @@ class _Handler(BaseHTTPRequestHandler):
             if _stamp(os.fstat(source.fileno())) != seen:
                 raise _BadRequest(_PICTURE_CHANGED)
             data = source.read()
+        for dart in rec.round_darts(round_id):        # in place order: the first one counts
+            if self._same_picture(dart["frame_path"], data):
+                return rec.add_missed_dart(round_id, segment, dart["position"])
         copy = self._write_copy(place, data)
         try:
             # no position: last, whatever was added since the check above
@@ -453,6 +462,14 @@ class _Handler(BaseHTTPRequestHandler):
         except BaseException:
             copy.unlink(missing_ok=True)
             raise
+
+    def _same_picture(self, frame_path: str | None, data: bytes) -> bool:
+        if not frame_path:
+            return False
+        try:
+            return (self.server.frames_dir.parent / frame_path).read_bytes() == data
+        except OSError:  # missing or unreadable: no match
+            return False
 
     def _write_copy(self, place: dict, data: bytes) -> Path:
         """The dart's own file, named like the scorer's frames; never over an existing one."""

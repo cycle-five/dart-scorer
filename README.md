@@ -224,7 +224,7 @@ If the scorer records a dart that is not there, press `x` and then its number (`
 
 Every scored dart is saved to a local record. `uv run scorer` serves a history page (default port 8766, `--no-web` to disable) where you can review, correct, delete and add darts; `uv run dartboard` serves the same page without the scorer. A Stats view (press `s`; `h` returns to History) shows averages, where darts land and scorer accuracy for this session, today or all time.
 
-The scorer keeps one picture of each round, so "+ add a missed dart" on the history page shows it, while the darts are up or after you have pulled them, and saves it with the dart; that dart can then be labelled like any other. Untick "save this picture with the dart" when the dart is not in it; a picture is saved only with a dart added last.
+The scorer keeps one picture of each round, so "+ add a missed dart" on the history page shows it, while the darts are up or after you have pulled them, and saves it with the dart; that dart can then be labelled like any other. Untick "this picture shows the dart" when the dart is not in it. A dart thrown before one the scorer did find should be added at its place, not `last`, so that it is asked for when you label the later dart's picture; the page does this by itself when the round's picture is the one that later dart was scored from. It cannot when the first dart was missed, the second found and the third missed: choose place 1 for the first.
 
 The live window lights up the board cell each dart landed in and flashes the round's total when the third dart lands or the darts are pulled; `--no-fx` turns this off. `uv run python scripts/preview_fx.py --frame IMG --calibration NPZ --out DIR` renders it on a saved frame.
 

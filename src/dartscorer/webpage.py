@@ -7,6 +7,28 @@ is part of the document: a round's label chip opens it in a layer over the page.
 
 from .labelkit import KIT_CSS, KIT_SCRIPT
 
+# The add form's decisions, from what the page knows; no DOM, so node can test it.
+ADD_JS = r"""
+// f: picture (the round has one), last (the chosen place), live (darts in the round), shown (the
+// stamp of the picture on screen or null), failed (it cannot be loaded), tick, sending.
+function addPlan(f) {
+  const loading = f.picture && f.last && !f.shown && !f.failed;
+  let status = null, hint = null;
+  if (f.picture) {
+    if (loading) status = "loading the picture\u2026";
+    else if (f.last && !f.shown) status = "the picture could not be loaded: the dart is added without it";
+    if (!f.last) hint = "it will be labelled on the picture of the dart after it";
+    else if (f.live >= 1) hint = "thrown before a dart that was scored? choose its place instead";
+  }
+  return {
+    send: f.picture && f.last && f.tick ? f.shown : null,    // the stamp to save with the dart
+    // not twice, and not while loading: the picture would be saved unseen or silently left out
+    allowed: !f.sending && !(loading && f.tick),
+    status, hint,
+  };
+}
+"""
+
 _PAGE = r"""<!doctype html>
 <html lang="en">
 <head>
@@ -137,7 +159,7 @@ select:disabled { opacity: 0.4; }
 </script>
 <script>
 "use strict";
-
+@@ADDJS@@
 const state = {
   sessions: [], defaultId: null,
   sessionId: null, manual: false,
@@ -310,13 +332,16 @@ function restoreDart(id) { return act("d" + id, "/api/darts/" + id + "/restore",
 function correctDart(id, text) {
   return act("d" + id, "/api/darts/" + id + "/correct", { segment: text }, () => closeEditor(id));
 }
+let addSending = false;     // one add at a time: a second Enter or click does nothing
 function addDart(roundId, text, pos, picture) {
+  addSending = true;
   const body = { segment: text };
   if (pos !== "last") body.position = parseInt(pos, 10);
   if (picture) body.picture = picture;    // the stamp of the picture on screen
   return act("r" + roundId, "/api/rounds/" + roundId + "/darts", body, () => { state.adding = null; })
     // refused: the picture may have moved on, and only a refresh shows the new one
-    .then(() => { if (picture && state.errors["r" + roundId]) return refresh(); });
+    .then(() => { if (picture && state.errors["r" + roundId]) return refresh(); })
+    .finally(() => { addSending = false; });
 }
 function closeEditor(id) { if (state.editing && state.editing.id === id) state.editing = null; }
 
@@ -606,34 +631,32 @@ function buildAddBox(round) {
       if (v === state.adding.pos) o.selected = true;
       pos.appendChild(o);
     }
-    pos.addEventListener("change", () => { state.adding.pos = pos.value; render(); });
+    // blur: a focused selector holds back the redraws that bring a new picture
+    pos.addEventListener("change", () => { state.adding.pos = pos.value; pos.blur(); render(); });
     const go = el("button", null, "add");
-    // seen: the stamp of the picture this form shows; loading: it should show one and does not yet
-    let seen = null, loading = false, pic = null;
+    const last = pos.value === "last" || parseInt(pos.value, 10) === live + 1;
+    const shown = round.picture && last ? ensurePicture(round) : null;
+    // what this form shows is fixed as it is built; the tick and a send in flight are read late
+    const facts = { picture: !!round.picture, last, live, shown: shown ? shown.stamp : null,
+                    failed: roundPic.failed };
+    const plan = () => addPlan({ ...facts, tick: !!(state.adding && state.adding.tick), sending: addSending });
+    let pic = null;
     if (round.picture) {
+      const { status, hint } = plan();
       pic = el("div", "addpic");
-      const last = pos.value === "last" || parseInt(pos.value, 10) === live + 1;
-      const shown = last ? ensurePicture(round) : null;
-      if (!last) {
-        pic.appendChild(el("span", null, "a picture is saved only with a dart added last"));
-      } else if (shown) {
-        seen = shown.stamp;
+      if (shown) {
         const tick = el("input");
         tick.type = "checkbox"; tick.checked = state.adding.tick; tick.dataset.fk = "addtick-" + round.id;
         tick.addEventListener("change", () => { state.adding.tick = tick.checked; });
         const label = el("label");
-        label.append(tick, " save this picture with the dart");
+        label.append(tick, " this picture shows the dart");
         pic.append(shown.img, label);
-      } else {
-        loading = !roundPic.failed;
-        pic.appendChild(el("span", null, loading ? "loading the picture\u2026"
-          : "the picture could not be loaded: the dart is added without it"));
       }
+      for (const line of [status, hint]) if (line) pic.appendChild(el("div", null, line));
     }
     const submit = () => {
-      const t = input.value.trim();
-      // while the picture loads, adding would save it unseen or leave it out without saying so
-      if (t && !(loading && state.adding.tick)) addDart(round.id, t, pos.value, state.adding.tick ? seen : null);
+      const t = input.value.trim(), now = plan();
+      if (t && now.allowed) addDart(round.id, t, pos.value, now.send);
     };
     go.addEventListener("click", submit);
     input.addEventListener("keydown", ev => {
@@ -1174,4 +1197,5 @@ setInterval(poll, 1000);
 </html>
 """
 
-PAGE = _PAGE.replace("@@KITCSS@@", KIT_CSS).replace("@@KITSCRIPT@@", KIT_SCRIPT)
+PAGE = (_PAGE.replace("@@KITCSS@@", KIT_CSS).replace("@@KITSCRIPT@@", KIT_SCRIPT)
+        .replace("@@ADDJS@@", ADD_JS))

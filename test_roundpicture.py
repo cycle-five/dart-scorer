@@ -161,3 +161,11 @@ def test_slow_movement_is_not_still():
     assert len(rig.saved) == 1
     rig.hold(moving(29), 1, 1)
     assert len(rig.saved) == 2 and np.array_equal(rig.saved[1], moving(29))
+
+
+def test_a_dart_missed_by_one_frame_does_not_lower_the_guard():
+    rig = Rig()
+    rig.picture.dart_recorded(board(3), 1)      # two are scored; one is undetected here
+    rig.hold(board(3), 2, 2)
+    rig.hold(board(2), 1, 2)                    # one pulled, the board still
+    assert len(rig.saved) == 1

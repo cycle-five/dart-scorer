@@ -524,3 +524,12 @@ def test_a_typed_dart_keeps_the_picture_taken_at_space(tmp_path, monkeypatch):
                          {10: " ", 13: "s", 14: "4", 16: ENTER}, pixels=pixels)
     assert live(rounds[0]) == [(1, "S20"), (2, "S13"), (3, "S4")]
     assert bars_in(rounds[0], tmp_path) == [0, 1, 2]
+
+
+def test_a_darts_frame_and_the_round_picture_of_it_are_the_same_bytes(tmp_path, monkeypatch):
+    # History tells by this that a missed dart was already up when a dart was scored
+    rounds, _ = run_loop(tmp_path, monkeypatch, lambda i: [S20], {},
+                         pixels=lambda i: camera_picture(0, 1))
+    (dart,) = rounds[0]["darts"]
+    (picture,) = (tmp_path / "frames").glob(f"*/round_{rounds[0]['id']}.jpg")
+    assert (tmp_path / dart["frame_path"]).read_bytes() == picture.read_bytes()

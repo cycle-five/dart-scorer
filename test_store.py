@@ -975,3 +975,9 @@ def test_pull_latest_names_the_snapshot_and_the_manifests_it_skipped(tmp_path):
     pulled = store.pull(a, "latest", tmp_path / "out")
     assert pulled.snapshot == result.name
     assert pulled.skipped_snapshots == ["20990101-000000"]
+
+
+def test_a_half_written_round_picture_is_not_stored(tmp_path):
+    touch(tmp_path, "data/frames/1/round_3.jpg")
+    touch(tmp_path, "data/frames/1/round_3.jpg.tmp")
+    assert select(tmp_path, ["data/frames"], config.STORE_EXCLUDE) == ["data/frames/1/round_3.jpg"]

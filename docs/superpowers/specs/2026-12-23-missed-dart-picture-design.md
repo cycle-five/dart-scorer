@@ -52,6 +52,8 @@ darts are up.
   dart is found in it, and at least as many as in the one it replaces. A hand in
   front, or darts already pulled, fail that test. Darts removed since do not
   count against the new picture.
+  The count for the one kept is the most found in it: a later frame that looks
+  the same may find a dart its own frame missed.
 - Still, and different, are measured the same way: both pictures in grey at 150
   pixels wide, and the number of points that changed by more than 20 levels; 20
   points or more is a change. The limits are constants in `config.py`.
@@ -61,18 +63,29 @@ darts are up.
 time. No schema change. About 100 kB a round. Snapshots already cover the folder.
 
 **In History.** The add form of a round that has such a picture shows it, with
-"save this picture with the dart" ticked. Untick it when the dart is not in it.
-On save the picture is copied to a name of its own, so a later change to the
-round's picture never moves under a label. If the round's picture changed after
-the form showed it, the save is refused, the new one is shown, and the owner
-presses add again.
+"this picture shows the dart" ticked. Untick it when the dart is not in it. If
+the round's picture changed after the form showed it, the save is refused, the
+new one is shown, and the owner presses add again.
 
-**Only for the last place.** A dart's picture is taken to show that dart and the
-ones before it in the round. A dart added at an earlier place would come with a
-picture showing darts the labels do not know about, so the picture is attached
-only when the dart is added last, which is what the form offers by itself. For a
-dart missed in the middle, adding it last keeps the picture; the order within the
-round is then not the order thrown.
+**A picture must ask for every dart it shows.** The labeller's picture of a dart
+holds the darts at or before its place in the round. So on save:
+
+- If the round's picture is byte for byte the own picture of a live dart of the
+  round (the first such, by place), the missed dart was already up when that dart
+  was scored. It is added at that dart's place, which moves that dart one later,
+  with no picture of its own: that dart's picture asks for it. This also covers a
+  second missed dart: its picture is the copy the first one got.
+- Otherwise it is added last and the round's picture is copied to a name of its
+  own, so a later change to the round's picture never moves under a label.
+
+**Another place.** The picture is offered only for `last`. A dart added at an
+earlier place is labelled on the pictures of the darts after it. With `last` the
+form says to choose the place of a dart thrown before one that was scored.
+
+One case the code cannot see: the first dart missed, the second found, the third
+missed, and both added at `last`. The round's picture is then newer than the
+second dart's own, so nothing matches, and the second dart's picture shows the
+first dart without asking for it. Adding the first at its place avoids it.
 
 **When there is no picture** (rounds from before this version, a full disk) the
 form works as today.
@@ -96,10 +109,11 @@ form works as today.
 - If the missed dart is pulled first and the board is then still for a second
   before the next is pulled, the picture lacks it.
 
-## Already true today, not changed here
+## Pictures that show a dart they do not ask for
 
-A dart missed in the middle of a round is also visible in the pictures of the
-darts recorded after it, but the labeller does not ask for it there, so such a
-picture would teach the model that nothing is there. "Skip picture" in the
-labeller keeps it out of the training data. The live page's design should deal
-with this properly.
+The labeller asks on a dart's picture for every dart at or before its place, so a
+missed dart added at its true place is asked for on the later darts' pictures and
+can be labelled there. A missed dart added after a dart that was scored later is
+not asked for on that dart's picture; if it is visible there, that picture teaches
+the model that nothing is there. "Skip picture" in the labeller keeps it out of
+the training data.

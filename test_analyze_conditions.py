@@ -79,3 +79,11 @@ def test_main_writes_nothing(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "Brightness" in out
     assert "1 unreadable" in out
+
+
+def test_the_picture_kept_of_each_round_is_not_counted_twice(tmp_path):
+    folder = tmp_path / "frames" / "1"
+    _grey_pictures(folder, [50])
+    for name in ("round_3.jpg", "round_12.jpg", "r3_1700000000000.jpg"):
+        cv2.imwrite(str(folder / name), np.full((32, 32, 3), 80, np.uint8))
+    assert len(measure_folder(tmp_path / "frames")) == 2
