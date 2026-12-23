@@ -262,6 +262,9 @@ TIP_NMS_IOU = 0.5
 
 # Number of consecutive empty frames before darts are considered removed
 EMPTY_FRAME_REMOVAL_THRESHOLD = 10
+# The same when the only boxes left are on places of removed darts. Much longer
+# (about 3 s at 30 fps): such a box may be a dart that is still in the board.
+IGNORED_BOX_REMOVAL_FRAMES = 90
 
 # A detection is only scored once it has stayed put for this many consecutive
 # frames. A dart in flight, or its flights fluttering after impact, shows up

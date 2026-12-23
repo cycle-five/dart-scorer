@@ -170,6 +170,20 @@ class SessionRecorder:
             return True
         return self._guard(go, False)
 
+    # -- x ---------------------------------------------------------------
+
+    def delete_dart(self, dart_id: int | None) -> bool:
+        """Delete a dart of the round (it was not a dart)."""
+        if dart_id is None or self._record is None:
+            return False
+        def go():
+            self._record.delete(dart_id)
+            return True
+        deleted = self._guard(go, False)
+        if dart_id == self.last_dart_id:
+            self.last_dart_id = None   # y/n must not edit a dart that is gone
+        return deleted
+
     # -- reads -----------------------------------------------------------
 
     def current_round_darts(self) -> list[dict] | None:

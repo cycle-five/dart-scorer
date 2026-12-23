@@ -119,6 +119,19 @@ def score_tip(tip, homography, crop_offset=(0, 0)):
             "confidence": geo["confidence"], "classification": geo}
 
 
+def segment_fields(segment):
+    """The segment, score and label of a segment name ("T20", "MISS", ...)."""
+    info = parse_class_name(segment)
+    return {"segment": info["segment"], "score": info["score"], "label": info["label"]}
+
+
+def hand_dart(segment):
+    """A dart entered by hand: no tip, no model behind it."""
+    return {"tip": None, "yolo_confidence": 0.0, "confidence": 0.0,
+            "geo_agrees": True, "classification": None, "yolo_class": "typed",
+            **segment_fields(segment)}
+
+
 def _estimate_tip(bbox, board_center):
     """Estimate dart tip position from bounding box.
 
@@ -211,6 +224,9 @@ class DartTracker:
     detection that flickers (a dart in flight, a flight end, a hand) never
     is. Darts already scored are matched by position so they are not
     reported again, even when another dart lands a few pixels away.
+
+    A scored dart can be removed (it was not a dart); its place is then
+    ignored until the round ends.
     """
 
     def __init__(self, confirm_frames=None, confirm_radius=None, match_radius=None,
@@ -225,6 +241,7 @@ class DartTracker:
         self.score_fn = score_fn
         self.confirmed = {}    # ordinal (1..) -> detection dict
         self.candidates = []   # [{"tip": (x, y), "hits": int, "det": dict}]
+        self.removed = []      # detection dicts taken out of this round
 
     @property
     def count(self):
@@ -233,6 +250,7 @@ class DartTracker:
     def reset(self):
         self.confirmed = {}
         self.candidates = []
+        self.removed = []
 
     @staticmethod
     def _dist(a, b):
@@ -252,6 +270,91 @@ class DartTracker:
             if d <= best_d:
                 best, best_d = dart, d
         return best
+
+    def ignores(self, det):
+        """True if this detection sits where a removed dart was.
+
+        A box at least as near to a scored dart is that dart's.
+        """
+        def nearest(darts):
+            return min((self._dist(d["tip"], det["tip"]) for d in darts
+                        if d["tip"] is not None), default=math.inf)
+
+        removed = nearest(self.removed)
+        return removed <= self.match_radius and removed < nearest(self.confirmed.values())
+
+    @property
+    def removed_seen_dart(self):
+        """True if a removed dart was one the model itself had confirmed."""
+        return any(not d.get("forced") for d in self.removed)
+
+    def _number(self, darts):
+        """Make `darts` the round, numbered 1.. in the order given."""
+        self.confirmed = {}
+        for ordinal, dart in enumerate(darts, 1):
+            dart["ordinal"] = ordinal
+            self.confirmed[ordinal] = dart
+
+    def remove(self, ordinal):
+        """Take a scored dart out of the round and ignore its place.
+
+        Returns the dart, or None when there is no such ordinal.
+        """
+        dart = self.confirmed.pop(ordinal, None)
+        if dart is None:
+            return None
+        self.removed.append(dart)
+        self._number(list(self.confirmed.values()))
+        # What is seen next must settle afresh.
+        self.candidates = []
+        return dart
+
+    def follow(self, rows):
+        """Make the round match the record's live darts.
+
+        Args:
+            rows: dicts with "id" and "segment", in position order
+                (Record.round_darts). Darts with no "dart_id" are kept.
+
+        Returns:
+            list of (kind, dart) in the order made; kind is "removed",
+            "restored", "added" or "changed".
+        """
+        by_row = {row["id"]: row for row in rows}
+        darts = list(self.confirmed.values())
+        changes = []
+        for dart in list(darts):
+            if dart.get("dart_id") is not None and dart["dart_id"] not in by_row:
+                darts.remove(dart)
+                self.removed.append(dart)
+                changes.append(("removed", dart))
+        for dart in list(self.removed):
+            if dart.get("dart_id") in by_row:
+                self.removed.remove(dart)
+                darts.append(dart)
+                changes.append(("restored", dart))
+
+        known = {d.get("dart_id") for d in darts}
+        for row in rows:
+            if row["id"] in known:
+                continue
+            dart = {**hand_dart(row["segment"]), "forced": True, "dart_id": row["id"]}
+            darts.append(dart)
+            changes.append(("added", dart))
+
+        for dart in darts:
+            row = by_row.get(dart.get("dart_id"))
+            if row is not None and dart["segment"] != row["segment"]:
+                dart.update(segment_fields(row["segment"]))
+                changes.append(("changed", dart))
+
+        if any(kind != "changed" for kind, _ in changes):
+            self.candidates = []
+        order = {row_id: i for i, row_id in enumerate(by_row)}
+        # Stable sort: darts the record does not know stay last, in their order.
+        darts.sort(key=lambda d: order.get(d.get("dart_id"), len(order)))
+        self._number(darts)
+        return changes
 
     @property
     def has_seen_dart(self):
@@ -279,9 +382,9 @@ class DartTracker:
 
         Returned dicts are the input detections with "ordinal" added.
         """
-        # 1. Detections that are darts we already scored.
+        # 1. Detections that are darts we already scored, or places we ignore.
         free = list(range(len(detections)))
-        for dart in self.confirmed.values():
+        for dart in [*self.confirmed.values(), *self.removed]:
             if dart["tip"] is None:
                 continue
             best, best_d = None, self.match_radius
@@ -405,7 +508,8 @@ class YOLODartDetector:
 
     def force_dart(self, frame):
         """Record the dart the scorer missed: look again at a very low
-        confidence, take the strongest box that is not a scored dart.
+        confidence, take the strongest box that is not a scored or removed
+        dart.
 
         Tip model only. Never raises; returns the confirmed dart or None.
         """
@@ -416,7 +520,8 @@ class YOLODartDetector:
             # One tip box wide: a ghost box on a scored dart's barrel must not
             # be scored again, and a typed prompt is the cheap outcome.
             radius = max(self.tracker.match_radius, config.TIP_BOX_FRAC * frame.shape[1])
-            det = pick_forced(dets, self.tracker.confirmed.values(), radius)
+            taken = [*self.tracker.confirmed.values(), *self.tracker.removed]
+            det = pick_forced(dets, taken, radius)
             if det is None:
                 return None
             return self.tracker.force(det)
@@ -558,7 +663,8 @@ class YOLODartDetector:
         Scored darts are drawn from what was locked in when they were scored
         (position, segment, confidence), so nothing moves or changes between
         frames. Detections that are not scored darts are shown in grey, and
-        only while the round still has room for another dart.
+        only while the round still has room for another dart; those on a
+        removed dart's place are not shown.
         """
         half = max(6, int(round(config.TIP_BOX_FRAC * out.shape[1] / 2)))
         for ordinal, dart in self.tracker.confirmed.items():
@@ -576,7 +682,7 @@ class YOLODartDetector:
 
         if self.tracker.count < self.tracker.max_darts:
             for det in detections:
-                if self.tracker.confirmed_for(det) is not None:
+                if self.tracker.confirmed_for(det) is not None or self.tracker.ignores(det):
                     continue
                 tx, ty = det["tip"]
                 cv2.rectangle(out, (tx - half, ty - half), (tx + half, ty + half), (160, 160, 160), 1)
