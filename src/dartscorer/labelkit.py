@@ -263,10 +263,12 @@ function canGone(view, picture, dartId) {
 
 // What a failed save means. A 400 is the server refusing the body (the round changed under the kit:
 // a dart was deleted elsewhere), so retrying the same body cannot work; anything else keeps its retry.
-function saveFailure(e) {
+// `kept`: the reloaded round still takes some of the unsaved points, so they stay.
+function saveFailure(e, kept) {
   if (e && e.status === 400 && !e.offline) {
     return {reload: true, message: "Not saved: " + e.message + ". The round changed, so it was reloaded "
-      + "and the unsaved points on this picture were dropped. Click the darts again."};
+      + (kept ? "and the unsaved points of the darts still in this picture were kept. Press Enter to save them."
+              : "and the unsaved points on this picture were dropped. Click the darts again.")};
   }
   return {reload: false, message: "Not saved: " + (e && e.message) + "."};
 }
@@ -335,6 +337,8 @@ const LabelKit = {mount: function (container, opts) {
     loading: true, saving: false, error: null, notice: null, confirmEmpty: false,
     confirm: null, missing: null, offline: null, destroyed: false, readyDone: false,
     stale: false, reading: false,     // roundChanged(): a read is owed, or in flight
+    waiting: null,                    // a press that sends darts, held until that read is in
+    done: false,                      // onDone was called and nothing has changed since
   };
   let seq = 0;
   let writes = 0;                  // loads and posts begun: a refresh that overlaps one is thrown away
@@ -426,7 +430,9 @@ const LabelKit = {mount: function (container, opts) {
   function touch() { S.notice = null; S.error = null; S.confirmEmpty = false; }
 
   // ---- loading and moving ----
-  async function load(startDartId, keepIndex) {
+  // `refused` ({pid, draft, body, failure}): a save the server refused. What the new round still takes of
+  // that draft is kept; when that is the very body it refused, the points are dropped.
+  async function load(startDartId, keepIndex, refused) {
     const mine = ++seq;
     writes++;
     S.loading = true; S.offline = null; renderAll();
@@ -435,7 +441,7 @@ const LabelKit = {mount: function (container, opts) {
     catch (e) {
       if (mine !== seq || S.destroyed) return;
       S.loading = false;
-      if (e.offline) S.offline = () => load(startDartId, keepIndex);
+      if (e.offline) S.offline = () => load(startDartId, keepIndex, refused);
       else S.missing = e.status === 404 ? "There is no such round." : "Could not load the round: " + e.message;
       renderAll();
       settled();
@@ -443,9 +449,36 @@ const LabelKit = {mount: function (container, opts) {
     }
     if (mine !== seq || S.destroyed) return;
     S.view = v; S.loading = false; S.missing = null;
-    if (!v.pictures.length) { S.pi = 0; S.draft = []; renderAll(); fireReady(); settled(); return; }
-    openPicture(keepIndex ? Math.min(S.pi, v.pictures.length - 1) : startPicture(v, startDartId));
+    if (!v.pictures.length) { S.pi = 0; S.draft = []; if (refused) carryRefused(refused, false); renderAll(); fireReady(); settled(); return; }
+    const at = refused ? v.pictures.map(p => p.picture).indexOf(refused.pid) : -1;
+    openPicture(at >= 0 ? at : keepIndex ? Math.min(S.pi, v.pictures.length - 1) : startPicture(v, startDartId));
+    if (refused) carryRefused(refused, at >= 0);
     settled();
+  }
+
+  function carryRefused(refused, samePicture) {
+    let kept = false;
+    if (samePicture) {
+      const draft = carryDraft(refused.draft, S.draft);
+      if (hasUnsaved(draft) && JSON.stringify(saveBody(picture(), draft, S.nat.w, S.nat.h, null)) !== refused.body) {
+        S.draft = draft; kept = true;
+      }
+    }
+    S.error = saveFailure(refused.failure, kept).message;
+    renderAll();
+  }
+
+  // Run `go` (something that sends the darts) now, or once the owed read is in, so that it does not
+  // send a dart the host removed. One press is held: another one replaces it.
+  function afterRead(go) {
+    if (!S.stale && !S.reading) { go(); return; }
+    const p = picture();
+    S.waiting = {pid: p && p.picture, go: go};
+  }
+  function runWaiting() {
+    const w = S.waiting, p = picture();
+    S.waiting = null;
+    if (w && p && p.picture === w.pid && !S.confirm && !busy()) w.go();
   }
 
   // The read that roundChanged() owes. It waits for a load or a save to end, asks nothing, posts
@@ -461,10 +494,11 @@ const LabelKit = {mount: function (container, opts) {
     if (S.destroyed) return;
     if (writes !== mine) S.stale = true;     // a save or a load began meanwhile: this view may be older
     else if (v) takeView(v);
-    settled();
+    if (S.stale) settled(); else runWaiting();
   }
 
   function takeView(v) {
+    S.done = false;
     const old = picture();
     const picked = S.pick !== null && S.draft[S.pick] ? S.draft[S.pick].dart_id : null;
     S.view = v; S.missing = null;
@@ -487,7 +521,7 @@ const LabelKit = {mount: function (container, opts) {
   function openPicture(i) {
     const ps = pictures();
     S.pi = Math.max(0, Math.min(ps.length - 1, i));
-    S.offline = null;
+    S.offline = null; S.done = false;
     const p = picture();
     S.draft = draftFor(p); S.history = []; S.pick = null; S.guessNext = false;
     S.confirmEmpty = false; S.error = null; S.notice = null; S.confirm = null;
@@ -518,7 +552,7 @@ const LabelKit = {mount: function (container, opts) {
   function leave(go) {
     if (!unsaved()) { go(); return; }
     S.confirm = {text: "This picture has unsaved points.", unsaved: true, options: [
-      {label: "Save, then go", run: async () => { S.confirm = null; if (await save(false)) go(); }},
+      {label: "Save, then go", run: () => { S.confirm = null; renderAll(); afterRead(async () => { if (await save(false)) go(); }); }},
       {label: "Discard and go", run: () => { S.confirm = null; if (picture()) { S.draft = draftFor(picture()); S.history = []; } go(); }},
       {label: "Stay", run: () => { S.confirm = null; renderAll(); }},
     ]};
@@ -526,7 +560,11 @@ const LabelKit = {mount: function (container, opts) {
   }
   function gotoPicture(i) {
     if (i < 0 || i >= pictures().length || i === S.pi) return;
-    leave(() => openPicture(i));
+    const id = pictures()[i].picture;       // its place may change while the question is up
+    leave(() => {
+      const j = pictures().map(p => p.picture).indexOf(id);
+      if (j >= 0) openPicture(j); else renderAll();
+    });
   }
   // `canNextRound` / `canPrevRound` (optional, return false at the end of a list): the host is told at once,
   // with no question about unsaved points, since nothing will be left.
@@ -543,14 +581,20 @@ const LabelKit = {mount: function (container, opts) {
   function forward() {
     if (!isLast()) openPicture(S.pi + 1);
     else if (opts.onNextRound) opts.onNextRound();
-    else if (opts.onDone) opts.onDone();
+    else if (opts.onDone) finish();
     else renderAll();
+  }
+  // onDone once, until a picture is opened, a point is changed or the round is.
+  function finish() {
+    if (S.done || !opts.onDone) return;
+    S.done = true;
+    opts.onDone();
   }
   // Save with the main button or Enter. The host is told when that was the last picture (a dart that
   // landed meanwhile adds one, and the kit goes on to it instead).
   async function saveAndGo() {
     const at = S.pi;
-    if (await save(true) && S.pi === at && isLast() && opts.onDone) opts.onDone();
+    if (await save(true) && S.pi === at && isLast()) finish();
   }
 
   // ---- saving ----
@@ -558,7 +602,7 @@ const LabelKit = {mount: function (container, opts) {
   // kit was destroyed while the request ran (then only `onSaved` is told, so the host's counts stay true).
   async function post(bodyObj, pid) {
     const target = pid !== undefined ? pid : picture().picture;
-    writes++;
+    writes++; S.waiting = null;
     const r = await api("POST", "/api/pictures/" + target + "/labels", bodyObj);
     if (S.destroyed) { if (opts.onSaved) opts.onSaved(r.round); return null; }
     S.view = r.round;
@@ -581,6 +625,7 @@ const LabelKit = {mount: function (container, opts) {
     }
     S.saving = true; S.error = null; S.notice = null; S.confirmEmpty = false; renderAll();
     const b = extra ? extra : saveBody(p, S.draft, S.nat.w, S.nat.h, null);
+    const sent = S.draft;
     let r;
     try { r = await post(b, pid); }
     catch (e) {
@@ -588,13 +633,14 @@ const LabelKit = {mount: function (container, opts) {
       S.saving = false;
       const fail = saveFailure(e);
       if (fail.reload) {
-        // the server refused the body: reload the round and say so; Enter has nothing to retry
-        load(undefined, true).then(() => { if (!S.destroyed) { S.error = fail.message; renderAll(); } });
+        // the server refused the body: reload the round and say so; the same body is never sent again
+        if (extra) load(undefined, true).then(() => { if (!S.destroyed) { S.error = fail.message; renderAll(); } });
+        else load(undefined, true, {pid: pid, draft: sent, body: JSON.stringify(b), failure: e});
         return false;
       }
       S.error = fail.message + " " + (hint || "Your points are still here; press Enter to try again.");
       // The retry belongs to this picture only; on any other picture it does nothing.
-      if (e.offline) S.offline = () => { const c = picture(); if (c && c.picture === pid) save(advance, extra, hint); };
+      if (e.offline) S.offline = () => { const c = picture(); if (c && c.picture === pid) afterRead(() => save(advance, extra, hint)); };
       renderAll();
       settled();
       return false;
@@ -647,7 +693,7 @@ const LabelKit = {mount: function (container, opts) {
   function edit(newDraft) {
     if (newDraft === S.draft) return false;
     S.history = pushHistory(S.history, S.draft);
-    S.draft = newDraft;
+    S.draft = newDraft; S.done = false;
     touch();
     renderAll();
     return true;
@@ -663,10 +709,10 @@ const LabelKit = {mount: function (container, opts) {
     switch (action) {
       case "act":
         if (!editable) { forward(); return; }
-        act(); return;
+        afterRead(act); return;
       case "undo": {
         const u = undo(S.history);
-        if (u) { S.draft = u.draft; S.history = u.history; S.pick = null; touch(); renderAll(); }
+        if (u) { S.draft = u.draft; S.history = u.history; S.pick = null; S.done = false; touch(); renderAll(); }
         return;
       }
       case "notail": {

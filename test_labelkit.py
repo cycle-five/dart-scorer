@@ -490,3 +490,9 @@ def test_the_handle_can_be_told_the_round_changed():
     assert "roundChanged: function ()" in KIT_UI_JS
     assert "carryDraft(" in KIT_UI_JS and "enterWord(" in KIT_UI_JS
     assert "opts.onDone" in KIT_UI_JS and "opts.lastLabel" in KIT_UI_JS
+
+
+@needs_node
+def test_a_refused_save_that_kept_points_says_so():
+    msg = _call("saveFailure({status: 400, message: 'dart 2 is not in this picture'}, true)")["message"]
+    assert "round changed" in msg and "kept" in msg and "dropped" not in msg
