@@ -2,6 +2,7 @@ import json
 import re
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -94,7 +95,7 @@ def test_initial_state():
     hub = LiveHub(build="b1")
     assert _state(hub) == {"build": "b1", "seq": 1, "session_id": None,
                            "round": {"darts": [], "total": 0, "tier": "low"},
-                           "ended": None, "last_total": None}
+                           "ended": None, "last_total": None, "warnings": []}
     assert b"\n" not in hub.wait_state(0, 0)[1]
 
 
@@ -297,3 +298,59 @@ def test_geometry_keeps_the_cells_when_flat_fails(monkeypatch):
     monkeypatch.setattr(live, "_flat", lambda *a: 1 / 0)
     g = build_geometry(np.eye(3), 340, 340)
     assert g["flat"] is None and g["cells"] and g["edge"]
+
+
+# -- picture warnings ----------------------------------------------------
+
+def _problem(text="moved", fix="recalibrate"):
+    return SimpleNamespace(kind="moved", text=text, fix=fix)
+
+
+def test_warnings_are_published_once_per_change():
+    hub = LiveHub()
+    hub.set_warnings([])                       # nothing to say: nothing published
+    assert _state(hub)["seq"] == 1
+    hub.set_warnings([_problem()])
+    assert _state(hub)["warnings"] == [{"text": "moved", "fix": "recalibrate"}]
+    assert _state(hub)["seq"] == 2
+    hub.set_warnings([_problem()])             # the same again, a new object
+    assert _state(hub)["seq"] == 2
+    hub.set_warnings([_problem("dim", "light")])
+    assert _state(hub)["seq"] == 3
+    hub.set_warnings([])
+    assert _state(hub)["warnings"] == [] and _state(hub)["seq"] == 4
+
+
+def test_set_warnings_never_raises():
+    lines = []
+    hub = LiveHub(out=lines.append)
+    hub.set_warnings([object()])
+    hub.set_warnings(None)
+    assert hub.enabled is False
+    assert len(lines) == 1 and lines[0].startswith("overlay: disabled (")
+
+
+def test_dismiss_calls_the_check_and_clears_at_once():
+    hub = LiveHub()
+    calls = []
+    hub.set_warnings([_problem()])
+    assert hub.on_dismiss is None and hub.dismiss_warnings() is False
+    assert _state(hub)["warnings"]             # nobody to tell: the warning stays
+    hub.on_dismiss = lambda: calls.append(1)
+    assert hub.dismiss_warnings() is True
+    assert calls == [1] and _state(hub)["warnings"] == []
+
+
+def test_dismiss_on_a_closed_hub_or_a_failing_callback_is_false():
+    hub = LiveHub()
+    hub.set_warnings([_problem()])
+
+    def boom():
+        raise RuntimeError("no")
+
+    hub.on_dismiss = boom
+    assert hub.dismiss_warnings() is False and hub.enabled and _state(hub)["warnings"]
+    calls = []
+    hub.on_dismiss = lambda: calls.append(1)
+    hub.close()
+    assert hub.dismiss_warnings() is False and calls == []

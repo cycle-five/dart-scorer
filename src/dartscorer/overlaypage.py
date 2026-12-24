@@ -14,10 +14,17 @@ COMMON_JS = r"""
 const PARAMS = new URLSearchParams(location.search);
 const STILL = PARAMS.has("still") ? Number(PARAMS.get("still")) : null;
 
+// Inside a frame of one of our own pages (not the OBS shell, which is a file).
+function framedByUs() {
+  try { return typeof window !== "undefined" && window.parent !== window &&
+               window.parent.location.origin === location.origin; }
+  catch (e) { return false; }
+}
+
 function connect(onState, onDown) {
-  let firstBuild = null;
+  let firstBuild = null, current = null, retry = null;
   function open() {
-    const es = new EventSource("/api/overlay/events");
+    const es = current = new EventSource("/api/overlay/events");
     let first = true;
     let failed = false;
     es.addEventListener("state", function (ev) {
@@ -33,9 +40,23 @@ function connect(onState, onDown) {
       if (failed) return;
       failed = true;
       es.close();
+      current = null;
       onDown();
-      setTimeout(open, 1000);
+      retry = setTimeout(open, 1000);
     };
+  }
+  // A browser gives one server six connections and this page holds two, so framed by one of
+  // ours it lets them go while its tab is hidden. onDown(true): nothing has stopped.
+  if (framedByUs()) {
+    let paused = !!document.hidden;
+    document.addEventListener("visibilitychange", function () {
+      if (!!document.hidden === paused) return;
+      paused = !!document.hidden;
+      if (!paused) { open(); return; }
+      if (retry !== null) { clearTimeout(retry); retry = null; }
+      if (current) { current.close(); current = null; onDown(true); }
+    });
+    if (paused) return;
   }
   open();
 }
@@ -479,7 +500,16 @@ function failed(where, e) {
   try { clearAll(); } catch (e2) { /* nothing more to do */ }
 }
 
+function tellParent(state) {
+  // for a page of ours that frames this one; null: the connection is down. A parent
+  // of another origin (the OBS shell files) is never sent anything.
+  if (window.parent === window) return;
+  try { window.parent.postMessage({source: "dartscorer-board", state: state}, location.origin); }
+  catch (e) { /* the board goes on without a listener */ }
+}
+
 connect(function (state, first) {
+  tellParent(state);
   if (first) {
     session += 1;
     const mine = session;
@@ -497,7 +527,8 @@ connect(function (state, first) {
     apply(state, asFirst);
     if (first) afterFirst();
   }).catch(function (e) { failed("state", e); });
-}, function () {
+}, function (quiet) {
+  if (!quiet) tellParent(null);
   session += 1;
   clearAll();
   geo = null;

@@ -3,40 +3,11 @@
 One document, inline CSS and JavaScript, no external requests. All dynamic
 text goes into the DOM through ``textContent``. The label kit (``labelkit.py``)
 is part of the document: a round's label chip opens it in a layer over the page.
+The controls for a dart and the add form are ``roundforms.py``'s.
 """
 
 from .labelkit import KIT_CSS, KIT_SCRIPT
-
-# Which darts want the owner's eye: flagged ones, and ones clicked outside their recorded
-# segment. No DOM, so node can test it.
-REVIEW_JS = r"""
-function toReview(d) { return Boolean(d.needs_review || d.click); }
-function reviewCount(rounds) {
-  return rounds.reduce((n, r) => n + r.darts.filter(toReview).length, 0);
-}
-"""
-
-# The add form's decisions, from what the page knows; no DOM, so node can test it.
-ADD_JS = r"""
-// f: picture (the round has one), last (the chosen place), live (darts in the round), shown (the
-// stamp of the picture on screen or null), failed (it cannot be loaded), tick, sending.
-function addPlan(f) {
-  const loading = f.picture && f.last && !f.shown && !f.failed;
-  let status = null, hint = null;
-  if (f.picture) {
-    if (loading) status = "loading the picture\u2026";
-    else if (f.last && !f.shown) status = "the picture could not be loaded: the dart is added without it";
-    if (!f.last) hint = "it will be labelled on the picture of the dart after it";
-    else if (f.live >= 1) hint = "thrown before a dart that was scored? choose its place instead";
-  }
-  return {
-    send: f.picture && f.last && f.tick ? f.shown : null,    // the stamp to save with the dart
-    // not twice, and not while loading: the picture would be saved unseen or silently left out
-    allowed: !f.sending && !(loading && f.tick),
-    status, hint,
-  };
-}
-"""
+from .roundforms import FORMS_CSS, FORMS_JS, ROUND_JS
 
 _PAGE = r"""<!doctype html>
 <html lang="en">
@@ -99,17 +70,12 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--blue)
   margin: 0.2rem 0 0.5rem 0.5rem; padding: 0.6rem; background: var(--panel);
   border: 1px solid var(--line); border-radius: 4px;
 }
-.editor .controls { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
-.editor input { width: 14ch; }
 .editor canvas { display: block; margin-top: 0.6rem; max-width: 100%; height: auto; border-radius: 3px; }
 .editor .noframe { display: block; margin-top: 0.6rem; color: var(--dim); }
+@@FORMSCSS@@
 .addbox { text-align: right; padding: 0.3rem 0.5rem; }
-.addbox .form { display: inline-flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
-.addbox input { width: 14ch; }
-.addbox input[type="checkbox"] { width: auto; }
-.addpic { max-width: 30rem; margin: 0.5rem 0 0 auto; color: var(--dim); }
-.addpic img { display: block; width: 100%; height: auto; border-radius: 3px; }
-.addpic label { display: inline-block; padding-top: 0.3rem; color: var(--fg); cursor: pointer; }
+.addbox .rf-add { display: inline-flex; justify-content: flex-end; }
+.addbox .addpic { margin-left: auto; }
 .hint { color: var(--dim); font-size: 0.75em; margin-top: 2rem; }
 header .tabs, header .scopes { display: inline-flex; gap: 0.4rem; }
 select:disabled { opacity: 0.4; }
@@ -171,8 +137,8 @@ select:disabled { opacity: 0.4; }
 </script>
 <script>
 "use strict";
-@@REVIEWJS@@
-@@ADDJS@@
+@@ROUNDJS@@
+@@FORMSJS@@
 const state = {
   sessions: [], defaultId: null,
   sessionId: null, manual: false,
@@ -325,6 +291,7 @@ async function poll() {
 
 // ---- actions -----------------------------------------------------------
 
+// Whether it worked; a failure is shown under key.
 async function act(key, path, body, onOk) {
   try {
     await api("POST", path, body);
@@ -334,28 +301,19 @@ async function act(key, path, body, onOk) {
     if (e.status >= 400 && e.status < 500) state.errors[key] = e.message;
     else state.errors[key] = "request failed: " + e.message;
     render();
-    return;
+    return false;
   }
   await refresh();
+  return true;
 }
 
-function confirmDart(id) { return act("d" + id, "/api/darts/" + id + "/confirm", {}, () => closeEditor(id)); }
-function deleteDart(id) { return act("d" + id, "/api/darts/" + id + "/delete", {}, () => closeEditor(id)); }
-function restoreDart(id) { return act("d" + id, "/api/darts/" + id + "/restore", {}); }
-function correctDart(id, text) {
-  return act("d" + id, "/api/darts/" + id + "/correct", { segment: text }, () => closeEditor(id));
-}
-let addSending = false;     // one add at a time: a second Enter or click does nothing
-function addDart(roundId, text, pos, picture) {
-  addSending = true;
-  const body = { segment: text };
-  if (pos !== "last") body.position = parseInt(pos, 10);
-  if (picture) body.picture = picture;    // the stamp of the picture on screen
-  return act("r" + roundId, "/api/rounds/" + roundId + "/darts", body, () => { state.adding = null; })
-    // refused: the picture may have moved on, and only a refresh shows the new one
-    .then(() => { if (picture && state.errors["r" + roundId]) return refresh(); })
-    .finally(() => { addSending = false; });
-}
+// The dart controls and the add form (roundforms.py), shared with the live page.
+const forms = RoundForms({
+  el, post: act, render, refresh, renderSoon: renderUnlessPicking,
+  closeFix: d => closeEditor(d.id),
+  closeAdd: r => { if (state.adding && state.adding.roundId === r.id) state.adding = null; },
+  focus: key => { state.focusKey = key; },
+});
 function closeEditor(id) { if (state.editing && state.editing.id === id) state.editing = null; }
 
 // ---- derived views -----------------------------------------------------
@@ -420,6 +378,9 @@ window.addEventListener("hashchange", () => setView(location.hash === "#stats" ?
 function buildHeader() {
   const h = el("header");
   const tabs = el("span", "tabs");
+  const live = el("button", null, "Live");
+  live.addEventListener("click", () => { location.href = "/live"; });
+  tabs.appendChild(live);
   for (const [v, label] of [["history", "History"], ["stats", "Stats"]]) {
     const b = el("button", state.view === v ? "on" : "", label);
     b.addEventListener("click", () => setView(v));
@@ -477,8 +438,8 @@ function buildState(d) {
   else if (d.status === "added") st.textContent = "+ added";
   else if (d.status === "deleted") {
     st.textContent = "deleted";
-    const b = el("button", null, "restore");
-    b.addEventListener("click", ev => { ev.stopPropagation(); state.selected = d.id; restoreDart(d.id); });
+    const b = forms.restore(d);
+    b.addEventListener("click", () => { state.selected = d.id; });
     st.appendChild(b);
   } else if (d.status === "corrected") st.textContent = "corrected (was " + d.model_name + ")";
   else if (d.click) {     // the label's click lies outside the recorded segment
@@ -486,7 +447,7 @@ function buildState(d) {
     st.textContent = "label says " + d.click.name;
     const b = el("button", null, "use it");
     b.addEventListener("click", ev => {
-      ev.stopPropagation(); state.selected = d.id; correctDart(d.id, d.click.segment);
+      ev.stopPropagation(); state.selected = d.id; forms.correct(d, d.click.segment);
     });
     st.appendChild(b);
   }
@@ -531,7 +492,7 @@ function buildDartRow(d) {
 function openEditor(id) {
   if (state.editing && state.editing.id === id) return;
   state.editing = { id, text: "" };
-  state.focusKey = "edit";
+  state.focusKey = forms.fixKey({ id });
 }
 
 function ensureFrame(d) {
@@ -571,34 +532,7 @@ function buildFrame(d) {
 
 function buildEditor(d) {
   const box = el("div", "editor");
-  const ctl = el("div", "controls");
-  const input = el("input");
-  input.type = "text";
-  input.placeholder = "t20 d16 s5 sb db m";
-  input.value = state.editing.text;
-  input.dataset.fk = "edit";
-  input.autocomplete = "off";
-  input.spellcheck = false;
-  input.addEventListener("input", () => { state.editing.text = input.value; });
-  input.addEventListener("keydown", ev => {
-    if (ev.key === "Enter") {
-      ev.preventDefault();
-      const t = input.value.trim();
-      if (t) correctDart(d.id, t);
-    } else if (ev.key === "Escape") {
-      ev.preventDefault();
-      state.editing = null; state.focusKey = null;
-      render();
-      if (document.activeElement) document.activeElement.blur();
-    }
-  });
-  ctl.appendChild(input);
-  const right = el("button", null, "right");
-  right.addEventListener("click", () => confirmDart(d.id));
-  const no = el("button", null, "not a dart");
-  no.addEventListener("click", () => deleteDart(d.id));
-  ctl.appendChild(right);
-  ctl.appendChild(no);
+  const ctl = forms.fix(d, state.editing, { use: false });   // the row has its own "use it"
   const close = el("button", null, "close");
   close.addEventListener("click", () => { state.editing = null; render(); });
   ctl.appendChild(close);
@@ -607,102 +541,18 @@ function buildEditor(d) {
   return box;
 }
 
-// The add form's picture of the round. One entry: the image on screen stays until the next one
-// has loaded, so a redraw neither flashes it nor fetches it again.
-const roundPic = { key: null, shown: null, failed: false };   // shown: {roundId, stamp, img}
-
-function ensurePicture(round) {
-  const stamp = round.picture, key = round.id + "/" + stamp;
-  if (roundPic.key !== key) {
-    roundPic.key = key;
-    roundPic.failed = false;
-    const img = new Image();
-    img.alt = "the round's picture";
-    img.onload = () => {
-      if (roundPic.key !== key) return;
-      roundPic.shown = { roundId: round.id, stamp, img };
-      renderUnlessPicking();
-    };
-    img.onerror = () => {
-      if (roundPic.key !== key) return;
-      roundPic.shown = null; roundPic.failed = true;
-      renderUnlessPicking();
-    };
-    img.src = "/api/rounds/" + round.id + "/picture?v=" + stamp;
-  }
-  return roundPic.shown && roundPic.shown.roundId === round.id ? roundPic.shown : null;
-}
-
 function buildAddBox(round) {
   const live = round.darts.filter(d => d.status !== "deleted").length;
   if (live >= 3) return null;
   const wrap = el("div", "addbox");
   if (state.adding && state.adding.roundId === round.id) {
-    const form = el("span", "form");
-    const input = el("input");
-    input.type = "text"; input.placeholder = "t20 d16 s5 sb db m";
-    input.value = state.adding.text; input.dataset.fk = "add-" + round.id;
-    input.autocomplete = "off"; input.spellcheck = false;
-    input.addEventListener("input", () => { state.adding.text = input.value; });
-    const pos = el("select");
-    pos.dataset.fk = "addpos-" + round.id;
-    const opts = ["last"];
-    for (let i = 1; i <= live + 1; i++) opts.push(String(i));
-    for (const v of opts) {
-      const o = el("option", null, v); o.value = v;
-      if (v === state.adding.pos) o.selected = true;
-      pos.appendChild(o);
-    }
-    // off the selector (it holds back the redraws that bring a new picture) and back to the
-    // segment, or the next keys would reach the page's own: s opens Stats, x deletes a dart
-    pos.addEventListener("change", () => {
-      state.adding.pos = pos.value; pos.blur(); state.focusKey = "add-" + round.id; render();
-    });
-    const go = el("button", null, "add");
-    const last = pos.value === "last" || parseInt(pos.value, 10) === live + 1;
-    const shown = round.picture && last ? ensurePicture(round) : null;
-    // what this form shows is fixed as it is built; the tick and a send in flight are read late
-    const facts = { picture: !!round.picture, last, live, shown: shown ? shown.stamp : null,
-                    failed: roundPic.failed };
-    const plan = () => addPlan({ ...facts, tick: !!(state.adding && state.adding.tick), sending: addSending });
-    let pic = null;
-    if (round.picture) {
-      const { status, hint } = plan();
-      pic = el("div", "addpic");
-      if (shown) {
-        const tick = el("input");
-        tick.type = "checkbox"; tick.checked = state.adding.tick; tick.dataset.fk = "addtick-" + round.id;
-        tick.addEventListener("change", () => { state.adding.tick = tick.checked; });
-        const label = el("label");
-        label.append(tick, " this picture shows the dart");
-        pic.append(shown.img, label);
-      }
-      for (const line of [status, hint]) if (line) pic.appendChild(el("div", null, line));
-    }
-    const submit = () => {
-      const t = input.value.trim(), now = plan();
-      if (t && now.allowed) addDart(round.id, t, pos.value, now.send);
-    };
-    go.addEventListener("click", submit);
-    input.addEventListener("keydown", ev => {
-      if (ev.key === "Enter") { ev.preventDefault(); submit(); }
-      else if (ev.key === "Escape") {
-        ev.preventDefault(); state.adding = null; state.focusKey = null;
-        render(); if (document.activeElement) document.activeElement.blur();
-      }
-    });
-    const cancel = el("button", null, "cancel");
-    cancel.addEventListener("click", () => { state.adding = null; render(); });
-    for (const n of [input, pos, go, cancel]) form.appendChild(n);
-    wrap.appendChild(form);
-    if (pic) wrap.appendChild(pic);
+    wrap.appendChild(forms.add(round, state.adding));
   } else {
     const b = el("button", null, "+ add a missed dart");
     b.dataset.fk = "addopen-" + round.id;
     b.addEventListener("click", () => {
-      state.adding = { roundId: round.id, text: "", pos: "last", tick: true };
-      if (roundPic.failed) roundPic.key = null;     // try it again
-      state.focusKey = "add-" + round.id;
+      state.adding = { roundId: round.id, ...forms.openAdd(round) };
+      state.focusKey = forms.addKey(round);
       render();
     });
     wrap.appendChild(b);
@@ -1190,9 +1040,9 @@ document.addEventListener("keydown", ev => {
     case "Enter":
       if (cur && cur.status !== "deleted") { ev.preventDefault(); openEditor(cur.id); render(); }
       return;
-    case "y": if (cur) { ev.preventDefault(); confirmDart(cur.id); } return;
-    case "x": if (cur) { ev.preventDefault(); deleteDart(cur.id); } return;
-    case "u": if (cur) { ev.preventDefault(); restoreDart(cur.id); } return;
+    case "y": if (cur) { ev.preventDefault(); forms.right(cur); } return;
+    case "x": if (cur) { ev.preventDefault(); forms.notADart(cur); } return;
+    case "u": if (cur) { ev.preventDefault(); forms.undelete(cur); } return;
   }
 });
 
@@ -1223,4 +1073,5 @@ setInterval(poll, 1000);
 """
 
 PAGE = (_PAGE.replace("@@KITCSS@@", KIT_CSS).replace("@@KITSCRIPT@@", KIT_SCRIPT)
-        .replace("@@ADDJS@@", ADD_JS).replace("@@REVIEWJS@@", REVIEW_JS))
+        .replace("@@ROUNDJS@@", ROUND_JS).replace("@@FORMSJS@@", FORMS_JS)
+        .replace("@@FORMSCSS@@", FORMS_CSS))

@@ -156,10 +156,12 @@ uv run python train.py --restore "before-doubles-push"
 
 Normal play saves a picture for every scored dart, but those pictures are not training data yet: only tips you clicked yourself are. You can click the true tip, and the back of the flight (the tail), of each dart on those pictures, so they can be used to train the tip model. A label belongs to a dart, not to a picture: you click it once, on the picture where it landed, and the later pictures of the round carry it forward.
 
-You can label from two places, and both use the same labelling part:
+You can label from three places, and all use the same labelling part:
+
+- **Live page.** "Label this round", or click a round under "Earlier rounds". The last picture's "Save, back to the live board" returns to the board.
 
 - **History.** Each round has a chip beside its name ("not labelled", "partly labelled 1/3", "labelled 3/3") and each dart a small mark. Click the chip to open that round's pictures over the page; Escape or Close returns. `/?label=<round id>` opens it directly.
-- **Label page.** `uv run scorer` serves it on the same port as the history page, and so does `uv run dartboard`. It is the third tab, "Label"; from the history page, press `l`. A column of rounds sits beside the pictures. The chips at the top choose what to go through (newest first):
+- **Label page.** `uv run scorer` serves it on the same port as the history page, and so does `uv run dartboard`. It is the tab "Label"; from the history page, press `l`. A column of rounds sits beside the pictures. The chips at the top choose what to go through (newest first):
 
   | Chip | Shows rounds with at least one dart that is |
   |------|---------------------------------------------|
@@ -222,7 +224,9 @@ If the scorer misses a dart, press `SPACE` in the scorer window. It looks again 
 
 If the scorer records a dart that is not there, press `x` and then its number (`1`, `2` or `3`) while the darts are still in the board; ESC cancels. The dart is deleted from the record, its place is ignored until the round ends, and the scorer looks for the real one, which `SPACE` can also record. Deleting, restoring, adding or correcting a dart of the current round on the history page does the same to the running scorer.
 
-Every scored dart is saved to a local record. `uv run scorer` serves a history page (default port 8766, `--no-web` to disable) where you can review, correct, delete and add darts; `uv run dartboard` serves the same page without the scorer. A Stats view (press `s`; `h` returns to History) shows averages, where darts land and scorer accuracy for this session, today or all time.
+`uv run scorer` opens the live page (`/live`, default port 8766, `--no-web` to disable, `--no-browser` to not open it): one page for a whole session of play. It shows the board with its lights, the round being thrown in large type, and the session's earlier rounds. Click a dart to correct it, confirm it or mark it "not a dart"; "Missed a dart" adds one; "Label this round" puts the labelling tool in the board's place. The picture warning appears on it, with "dismiss". A new round never closes what you are typing: it moves down the list with its round. It has no keys beyond Enter and Escape in its fields.
+
+Every scored dart is saved to a local record. The history page (the "History" tab) is where you review, correct, delete and add darts of any session; `uv run dartboard` opens it without the scorer, and serves the live page too (no live picture). A Stats view (press `s`; `h` returns to History) shows averages, where darts land and scorer accuracy for this session, today or all time.
 
 Saving a label whose tip you clicked on the real point, in the segment the scorer recorded, confirms that dart if nobody has reviewed it yet (only on the dart's own first picture, and only for sessions started after the board calibration was last written). When the click lies in another segment the dart's row says "label says Single 12", with a "use it" button that corrects it.
 
@@ -268,7 +272,7 @@ The lighting, colour and focus checks need a calibration made with this version:
 - **Board** (`/overlay`): the clean camera picture (no debug boxes, no HUD text) with lights drawn over it. A landing dart sends a ring of light out of the bed, the bed settles to a steady glow, and its points pop beside the tip. The round total is drawn as glowing wire outlines. Lights follow the dart record, so correcting a dart with `n` or on the History page fixes the stream.
 - **Scoreboard** (`/overlay/score`): a transparent page with a plate showing the three dart slots, the round total, the session's three-dart average and the last round's total.
 
-The scorer prints both URLs at start and, once it knows the picture size, `overlay: picture WxH, OBS browser source size 2Wx2H`. It publishes the picture only while a page is watching, so the overlay costs nothing when OBS is not showing it. `--no-web` turns the overlay off along with the history page.
+The scorer prints both URLs at start and, once it knows the picture size, `overlay: picture WxH, OBS browser source size 2Wx2H`. It publishes the picture only while a page is watching, so the overlay costs nothing when OBS is not showing it. `--no-web` turns the overlay off along with the live and history pages.
 
 Add each page as a Browser source with **Local file** pointing at the matching file in `obs/`:
 

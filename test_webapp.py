@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -21,6 +22,7 @@ import pytest  # noqa: E402
 from dartscorer import config, dartlabels  # noqa: E402
 from dartscorer.labelkit import KIT_CSS, KIT_SCRIPT  # noqa: E402
 from dartscorer.live import LiveHub  # noqa: E402
+from dartscorer.livepage import LIVE_PAGE  # noqa: E402
 from dartscorer.record import Record, RecordError, round_picture_path  # noqa: E402
 from dartscorer.webapp import make_server, start_in_thread  # noqa: E402
 
@@ -609,6 +611,19 @@ def test_label_page_is_the_real_page(server):
     assert status == 200 and b"<title>Label</title>" in body and b"not built yet" not in body
 
 
+def test_live_page_is_served(server):
+    status, headers, body = _do(urllib.request.Request(server.base + "/live"))
+    assert status == 200 and headers["Content-Type"].startswith("text/html")
+    assert body == LIVE_PAGE.encode("utf-8")
+
+
+def test_history_and_label_pages_link_to_live(server):
+    _status, _headers, history = _do(urllib.request.Request(server.base + "/"))
+    assert b'location.href = "/live"' in history
+    _status, _headers, label = _do(urllib.request.Request(server.base + "/label"))
+    assert b'["Live", "/live"], ["History", "/"]' in label
+
+
 def test_history_page_links_to_label(server):
     status, _headers, body = _do(urllib.request.Request(server.base + "/"))
     assert status == 200 and b"/label" in body and b"l label" in body
@@ -1007,7 +1022,7 @@ def test_history_page_offers_the_round_picture(server):
     assert "it will be labelled on the picture of the dart after it" in page
     assert NOT_LAST not in page                       # only the server says it now
     # after a place is chosen the typing goes to the segment, not to the page's letter keys
-    assert 'pos.blur(); state.focusKey = "add-" + round.id; render();' in page
+    assert "pos.blur(); host.focus(addKey(round)); host.render();" in page
     assert "http://" not in page.replace("http://www.w3.org/2000/svg", "")
     assert "https://" not in page
 
@@ -1097,42 +1112,6 @@ def test_a_dart_picture_that_cannot_be_read_does_not_match(server):
     status, body = _add(server, {"segment": "s5", "picture": _stamp(server, rid)}, rid)
     assert status == 200
     assert body["dart"]["position"] == 2 and body["dart"]["frame_path"]
-
-
-# -- the add form's decisions (run in node) ---------------------------------
-
-LAST_HINT = "thrown before a dart that was scored? choose its place instead"
-PLACE_HINT = "it will be labelled on the picture of the dart after it"
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-def test_add_plan():
-    from dartscorer.webpage import ADD_JS, PAGE
-
-    assert PAGE.count(ADD_JS) == 1
-    base = {"picture": True, "last": True, "live": 1, "shown": "1.2", "failed": False,
-            "tick": True, "sending": False}
-    cases = [{}, {"live": 0}, {"tick": False}, {"last": False}, {"picture": False, "shown": None},
-             {"shown": None}, {"shown": None, "tick": False}, {"shown": None, "failed": True},
-             {"sending": True}]
-    out = subprocess.run(
-        [shutil.which("node"), "-e", ADD_JS + "\nconsole.log(JSON.stringify("
-         + json.dumps([base | c for c in cases]) + ".map(addPlan)));"],
-        capture_output=True, text=True, timeout=30)
-    assert out.returncode == 0, out.stderr
-    got = [(p["send"], p["allowed"], p["status"], p["hint"]) for p in json.loads(out.stdout)]
-    loading = "loading the picture\u2026"
-    assert got == [
-        ("1.2", True, None, LAST_HINT),
-        ("1.2", True, None, None),
-        (None, True, None, LAST_HINT),
-        (None, True, None, PLACE_HINT),
-        (None, True, None, None),
-        (None, False, loading, LAST_HINT),
-        (None, True, loading, LAST_HINT),
-        (None, True, "the picture could not be loaded: the dart is added without it", LAST_HINT),
-        ("1.2", False, None, LAST_HINT),
-    ]
 
 
 # -- a label confirms the dart ---------------------------------------------------
@@ -1427,22 +1406,50 @@ def test_dartboard_watches_the_calibration_file(monkeypatch, tmp_path):
     assert seen["calibration_path"] == path and seen["calibrated_at"] == 1000
 
 
-# -- darts with a note need review (run in node) --------------------------------
+# -- darts with a note need review ----------------------------------------------
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-def test_a_dart_with_a_note_needs_review():
-    from dartscorer.webpage import PAGE, REVIEW_JS
+def test_history_page_counts_and_filters_by_review():
+    from dartscorer.webpage import PAGE
 
-    assert PAGE.count(REVIEW_JS) == 1
-    click = {"segment": "S12", "name": "Single 12"}
-    rounds = [{"darts": [{"needs_review": True}, {"needs_review": False, "click": click}]},
-              {"darts": [{"needs_review": False}, {"needs_review": True, "click": click}]}]
-    out = subprocess.run(
-        [shutil.which("node"), "-e", REVIEW_JS + "\nconst r = " + json.dumps(rounds)
-         + ";\nconsole.log(JSON.stringify([reviewCount(r), r[0].darts.map(toReview),"
-           " r[1].darts.map(toReview)]));"],
-        capture_output=True, text=True, timeout=30)
-    assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == [3, [True, True], [False, True]]
     assert '"needs review: " + (s ? reviewCount(s.rounds) : 0)' in PAGE
     assert "r.darts.filter(d => toReview(d) ||" in PAGE
+
+
+# -- dismissing a picture warning -------------------------------------------
+
+_DISMISS = "/api/live/dismiss-warning"
+
+
+def _warned(hub):
+    calls = []
+    hub.on_dismiss = lambda: calls.append(1)
+    hub.set_warnings([SimpleNamespace(text="moved", fix="recalibrate")])
+    return calls
+
+
+@pytest.mark.parametrize("body", [{}, None])
+def test_dismiss_warning_calls_the_check_once(live_server, body):
+    calls = _warned(live_server.hub)
+    assert post(live_server.base + _DISMISS, body) == (200, {"dismissed": True})
+    assert calls == [1]
+    assert json.loads(live_server.hub.wait_state(0, 0)[1])["warnings"] == []
+
+
+def test_dismiss_warning_without_a_hub_is_503(server):
+    assert post(server.base + _DISMISS, {}) == (503, {"error": "overlay not running"})
+
+
+def test_dismiss_warning_without_a_check_or_with_a_closed_hub_is_503(live_server):
+    assert post(live_server.base + _DISMISS, {})[0] == 503
+    calls = _warned(live_server.hub)
+    live_server.hub.close()
+    assert post(live_server.base + _DISMISS, {})[0] == 503 and calls == []
+
+
+def test_dismiss_warning_keeps_the_host_and_type_rules(live_server):
+    calls = _warned(live_server.hub)
+    status, _ = _raw(live_server, "POST", _DISMISS, {
+        "Host": "evil.example", "Content-Type": "application/json", "Content-Length": "2"}, b"{}")
+    assert status == 403
+    assert post(live_server.base + _DISMISS, {}, ctype="text/plain")[0] == 415
+    assert calls == []

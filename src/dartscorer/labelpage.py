@@ -121,7 +121,7 @@ function renderBar() {
   const bar = $("bar");
   bar.replaceChildren();
   const tabs = el("span", "tabs");
-  [["History", "/"], ["Stats", "/#stats"], ["Label", null]].forEach(([label, href]) => {
+  [["Live", "/live"], ["History", "/"], ["Stats", "/#stats"], ["Label", null]].forEach(([label, href]) => {
     if (href === null) tabs.appendChild(el("a", "tab on", label));
     else { const a = el("a", "tab", label); a.href = href; tabs.appendChild(a); }
   });

@@ -194,7 +194,7 @@ def main():
     parser.add_argument("--no-web", action="store_true",
                        help="Do not serve the history page or the stream overlay (the record is still written)")
     parser.add_argument("--no-browser", action="store_true",
-                       help="Serve the history page but do not open a browser tab")
+                       help="Serve the pages but do not open a browser tab")
     parser.add_argument("--port", type=int, default=config.WEB_PORT,
                        help=f"Port for the history page (default: {config.WEB_PORT})")
     parser.add_argument("--no-fx", action="store_true",
@@ -280,6 +280,8 @@ def main():
     if not args.no_web:
         from dartscorer.live import LiveHub
         live = LiveHub(homography)
+        if check is not None:
+            live.on_dismiss = check.dismiss
     fx_dirty = True
     fx_refreshed = float("-inf")
 
@@ -478,6 +480,7 @@ def main():
             port = args.port if server is None else server.server_address[1]
             url = webapp.page_url(port)
             if server is not None:
+                print(f"Live: {url}live")
                 print(f"History: {url}")
                 print(f"Overlay: {url}overlay   scoreboard: {url}overlay/score")
             else:
@@ -485,7 +488,7 @@ def main():
                 live.close()
                 live = None
             if not args.no_browser:
-                webbrowser.open(url)
+                webbrowser.open(url + "live")
         except Exception as e:
             print(f"History page not started: {e}")
 
@@ -558,6 +561,8 @@ def main():
                     fx.set_round(round_darts)
                 if live is not None:
                     live.set_round(round_darts)
+                    if check is not None:
+                        live.set_warnings(check.problems())
             if detector.round_dart_count == 0:
                 removing = False
 
