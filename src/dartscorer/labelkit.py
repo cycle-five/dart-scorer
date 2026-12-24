@@ -318,10 +318,11 @@ const LK_NAV = [
 // The container needs a size of its own (the kit fills it) and is emptied. A callback that is
 // absent hides its button and key. `close()` asks about unsaved points, then calls onClose.
 // `leave(go)` runs `go` now, or after the same question when points are unsaved (a host that
-// changes the round itself uses it).
+// changes the round itself uses it); while a save is in flight it waits for it first.
 // `lastLabel` names the main button on the last picture. `onDone()` is called after the last picture is
-// saved with that button or Enter, and when they are used there with nothing to save. A host gives
-// `onDone` or `onNextRound`, not both.
+// saved with that button or Enter, or skipped, and when they are used there with nothing to save (not
+// just after the picture opened: that press belongs to the one before). A host gives `onDone` or
+// `onNextRound`, not both.
 // `roundChanged()` tells the kit that the host changed the round (a dart removed, added or corrected):
 // it reads the round again, stays on the same picture and keeps the unsaved points of the darts still in it.
 // Only one kit can be live in a page: mount destroys the previous one first (two would both take the keys).
@@ -339,6 +340,8 @@ const LabelKit = {mount: function (container, opts) {
     stale: false, reading: false,     // roundChanged(): a read is owed, or in flight
     waiting: null,                    // a press that sends darts, held until that read is in
     done: false,                      // onDone was called and nothing has changed since
+    openedAt: 0,                      // when the picture was opened
+    leaving: null,                    // a leave() asked for while a save was in flight
   };
   let seq = 0;
   let writes = 0;                  // loads and posts begun: a refresh that overlaps one is thrown away
@@ -521,7 +524,7 @@ const LabelKit = {mount: function (container, opts) {
   function openPicture(i) {
     const ps = pictures();
     S.pi = Math.max(0, Math.min(ps.length - 1, i));
-    S.offline = null; S.done = false;
+    S.offline = null; S.done = false; S.openedAt = Date.now();
     const p = picture();
     S.draft = draftFor(p); S.history = []; S.pick = null; S.guessNext = false;
     S.confirmEmpty = false; S.error = null; S.notice = null; S.confirm = null;
@@ -550,6 +553,7 @@ const LabelKit = {mount: function (container, opts) {
 
   // Ask before leaving a picture with unsaved points. `go` runs when it is fine to leave.
   function leave(go) {
+    if (S.saving) { S.leaving = go; return; }     // no question about points that are being saved
     if (!unsaved()) { go(); return; }
     S.confirm = {text: "This picture has unsaved points.", unsaved: true, options: [
       {label: "Save, then go", run: () => { S.confirm = null; renderAll(); afterRead(async () => { if (await save(false)) go(); }); }},
@@ -557,6 +561,12 @@ const LabelKit = {mount: function (container, opts) {
       {label: "Stay", run: () => { S.confirm = null; renderAll(); }},
     ]};
     renderAll();
+  }
+  // After a save: the leave() that waited for it.
+  function runLeaving() {
+    const go = S.leaving;
+    S.leaving = null;
+    if (go && !S.destroyed) leave(go);
   }
   function gotoPicture(i) {
     if (i < 0 || i >= pictures().length || i === S.pi) return;
@@ -581,7 +591,7 @@ const LabelKit = {mount: function (container, opts) {
   function forward() {
     if (!isLast()) openPicture(S.pi + 1);
     else if (opts.onNextRound) opts.onNextRound();
-    else if (opts.onDone) finish();
+    else if (opts.onDone) { if (Date.now() - S.openedAt >= 400) finish(); }   // not a double tap
     else renderAll();
   }
   // onDone once, until a picture is opened, a point is changed or the round is.
@@ -634,8 +644,8 @@ const LabelKit = {mount: function (container, opts) {
       const fail = saveFailure(e);
       if (fail.reload) {
         // the server refused the body: reload the round and say so; the same body is never sent again
-        if (extra) load(undefined, true).then(() => { if (!S.destroyed) { S.error = fail.message; renderAll(); } });
-        else load(undefined, true, {pid: pid, draft: sent, body: JSON.stringify(b), failure: e});
+        if (extra) load(undefined, true).then(() => { if (!S.destroyed) { S.error = fail.message; renderAll(); runLeaving(); } });
+        else load(undefined, true, {pid: pid, draft: sent, body: JSON.stringify(b), failure: e}).then(runLeaving);
         return false;
       }
       S.error = fail.message + " " + (hint || "Your points are still here; press Enter to try again.");
@@ -643,14 +653,16 @@ const LabelKit = {mount: function (container, opts) {
       if (e.offline) S.offline = () => { const c = picture(); if (c && c.picture === pid) afterRead(() => save(advance, extra, hint)); };
       renderAll();
       settled();
+      runLeaving();
       return false;
     }
     S.saving = false;
     if (S.destroyed || r === null) return false;
     settled();
-    if (advance && idx < pictures().length - 1) openPicture(idx + 1);
-    else if (advance && opts.onNextRound) { openPicture(idx); opts.onNextRound(); }
-    else openPicture(idx);
+    const onward = advance && idx < pictures().length - 1;
+    openPicture(onward ? idx + 1 : idx);
+    if (S.leaving) { S.done = true; runLeaving(); }    // the host is going elsewhere: no onDone
+    else if (advance && !onward && opts.onNextRound) opts.onNextRound();
     return true;
   }
 
@@ -663,11 +675,11 @@ const LabelKit = {mount: function (container, opts) {
       if (S.destroyed) return;
       S.saving = false;
       const fail = saveFailure(e);
-      if (fail.reload) { load(undefined, true).then(() => { if (!S.destroyed) { S.error = fail.message; renderAll(); } }); return; }
-      S.error = fail.message + " Press Bring back to try again."; renderAll(); settled(); return;
+      if (fail.reload) { load(undefined, true).then(() => { if (!S.destroyed) { S.error = fail.message; renderAll(); runLeaving(); } }); return; }
+      S.error = fail.message + " Press Bring back to try again."; renderAll(); settled(); runLeaving(); return;
     }
     S.saving = false;
-    if (!S.destroyed) { openPicture(S.pi); settled(); }
+    if (!S.destroyed) { openPicture(S.pi); settled(); runLeaving(); }
   }
 
   // ---- actions: keys and buttons both come through here ----
@@ -726,7 +738,11 @@ const LabelKit = {mount: function (container, opts) {
       case "exclude": {
         const p = picture();
         if (!p || S.img !== "ok") return;
-        const go = () => save(true, excludeBody(p, S.nat.w, S.nat.h), "Press Skip picture to try again.");
+        const go = async () => {          // skipping the last picture ends the round like a save
+          const at = S.pi;
+          if (await save(true, excludeBody(p, S.nat.w, S.nat.h), "Press Skip picture to try again.")
+              && S.pi === at && isLast()) finish();
+        };
         if (!unsaved()) { go(); return; }
         S.confirm = {text: "This picture has unsaved points. Skipping throws them away.", unsaved: true, options: [
           {label: "Skip anyway", run: () => { S.confirm = null; go(); }},
@@ -769,7 +785,12 @@ const LabelKit = {mount: function (container, opts) {
     edit(placePoint(S.draft, i, p[0], p[1], seen));
   }
 
-  stageBox.addEventListener("mousedown", ev => { if (ev.shiftKey) ev.preventDefault(); });
+  // Shift+click must not select text, and like any click it takes the focus out of a host's field.
+  stageBox.addEventListener("mousedown", ev => {
+    if (!ev.shiftKey) return;
+    ev.preventDefault();
+    if (document.activeElement) document.activeElement.blur();
+  });
   stage.addEventListener("mousemove", ev => {
     S.pointer = pointerPic(ev);
     if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; if (!S.destroyed) drawLens(); }); }

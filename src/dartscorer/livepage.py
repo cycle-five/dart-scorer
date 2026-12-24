@@ -62,6 +62,13 @@ function labelButtonView(label) {
            left: status !== "labelled" && status !== "none" };
 }
 
+// Whether an Enter `since` ms after one in a field at the side is dropped: it is the second of a
+// double tap and was meant for the field, which may be gone by now, not for the label kit.
+function swallowsEnter(since, inField) { return !inField && since < 500; }
+
+// Changes when a round's darts do: one added, removed, restored or moved.
+function dartsMark(round) { return round.darts.map(d => d.id + ":" + d.status).join(" "); }
+
 // The line over the list; "all labelled" only when every round's status is known.
 function leftWords(rounds) {
   const left = leftToLabel(rounds);
@@ -80,6 +87,8 @@ const S = {
   adds: new Map(),               // round id -> the add form, {text, pos, tick}
   expanded: new Set(),           // ids of earlier rounds shown dart by dart
   errors: {},                    // "d<dart>" / "r<round>" -> message
+  refused: {},                   // "d<dart>" of a refused restore -> its round's darts then
+  warnings: [],                  // what the warning bar shows
   newSession: false,             // the scorer started one while a form was open
   failed: false,                 // the last read failed: the next poll reads again
   forms: 0,                      // numbers the form objects, to tell one from another
@@ -238,6 +247,11 @@ async function post(key, path, body, done) {
   } catch (e) {
     S.errors[key] = e.status >= 400 && e.status < 500 ? e.message : "request failed: " + e.message;
     render();
+    if (path.endsWith("/restore")) {   // its line goes when the round's darts change
+      await refresh();
+      const r = S.session && S.session.rounds.find(r => r.id === round);
+      if (r) S.refused[key] = dartsMark(r);
+    }
     return false;
   }
   await refresh();
@@ -291,8 +305,11 @@ function toggleRound(round) {
 
 // ---- labelling: the kit in the board's place -----------------------------
 
-// Nothing is left that Enter or Space would press.
-function blur() { if (document.activeElement) document.activeElement.blur(); }
+// Nothing is left that Enter or Space would press; a field at the side keeps the focus.
+function blur() {
+  const a = document.activeElement;
+  if (a && !(a.matches("input, select") && document.querySelector("aside").contains(a))) a.blur();
+}
 
 function mountKit(roundId) {
   blur();
@@ -342,9 +359,22 @@ function goToNewSession() {
 $("dismiss").addEventListener("click", () => {
   api("POST", "/api/live/dismiss-warning").then(() => {
     if (S.board) S.board.warnings = [];
+    S.warnings = [];                 // the owner's own dismiss acts at once
     render();
   }).catch(() => { /* still shown: it can be pressed again */ });
 });
+
+// window, capturing: before the kit's own listener on the document.
+let fieldEnter = -Infinity;
+window.addEventListener("keydown", ev => {
+  if (ev.key !== "Enter") return;
+  const inField = ev.target.tagName === "INPUT";
+  if (inField) fieldEnter = performance.now();
+  else if (S.kit && swallowsEnter(performance.now() - fieldEnter, inField)) {
+    ev.preventDefault();
+    ev.stopPropagation();
+  }
+}, true);
 
 // A mouse click leaves no button focused, so Enter or Space cannot press it again by accident.
 document.addEventListener("click", ev => {
@@ -511,6 +541,7 @@ function earlierPart(round) {
     const row = el("div", "or" + (inKit ? " cur" : ""));
     const main = button("ormain", null, () => openKit(round.id));
     main.dataset.fk = "open-" + round.id;
+    main.disabled = !!label && label.round === "none";     // no pictures: nothing to open
     const lab = el("span", "lab");
     if (label) {
       lab.classList.add(label.round);
@@ -553,6 +584,16 @@ function syncList(parts, words) {
   if (anchor && anchor.isConnected) scroller.scrollTop += anchor.getBoundingClientRect().top - before;
 }
 
+function dropOldRefusals() {
+  for (const key of Object.keys(S.refused)) {
+    const id = Number(key.slice(1));
+    const r = S.session && S.session.rounds.find(r => r.darts.some(d => d.id === id));
+    if (S.errors[key] && r && dartsMark(r) === S.refused[key]) continue;
+    delete S.errors[key];
+    delete S.refused[key];
+  }
+}
+
 // Forms of darts and rounds that are gone (removed in History) go with them.
 function dropStaleForms() {
   if (!S.session) return;
@@ -573,7 +614,9 @@ function renderBars() {
     if (s.three_dart_average !== null) sum += " \u00b7 average " + s.three_dart_average.toFixed(1);
   }
   $("sum").textContent = sum;
-  const warnings = S.board && S.board.warnings || [];
+  // while the kit is open the bar stays as it was: coming or going, it would move the picture
+  if (!S.kit) S.warnings = S.board && S.board.warnings || [];
+  const warnings = S.warnings;
   const text = JSON.stringify(warnings);
   if ($("warn").dataset.shown !== text) {
     $("warn").dataset.shown = text;
@@ -593,6 +636,7 @@ function render() {
   const wasAbove = !!key && $("round").contains(active);
 
   dropStaleForms();
+  dropOldRefusals();
   renderBars();
   const open = [...S.expanded, ...S.adds.keys()];
   for (const r of S.session ? S.session.rounds : []) {
@@ -725,6 +769,7 @@ button.slot:hover:not(.sel), .mini:hover:not(.sel) { background: var(--panel); }
   flex: 1; min-width: 0; display: grid; grid-template-columns: 3ch 1fr 4ch 14ch; gap: 0.8rem;
   align-items: baseline; text-align: left; background: none; border: 0; border-radius: 0; padding: 0.35rem 0.3rem;
 }
+.ormain:disabled { opacity: 1; }
 .or i { font-style: normal; color: var(--dim); }
 .or .ds { white-space: pre-wrap; }
 .or b { text-align: right; }

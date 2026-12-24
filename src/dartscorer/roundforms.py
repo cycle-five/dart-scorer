@@ -56,7 +56,9 @@ function RoundForms(host) {
   function send(key, run) {
     if (sending.has(key)) return Promise.resolve(false);
     sending.add(key);
-    return run().finally(() => sending.delete(key));
+    let sent;
+    try { sent = run(); } catch (e) { sending.delete(key); throw e; }
+    return sent.finally(() => sending.delete(key));
   }
   function dartAction(dart, action, body, done) {
     const key = "d" + dart.id;

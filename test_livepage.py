@@ -169,6 +169,23 @@ def test_the_label_buttons_words():
         assert button(status) == {"words": "Label this round", "left": False}
 
 
+@needs_node
+def test_an_enter_soon_after_one_in_a_side_field_is_swallowed():
+    cases = [(100, False), (499, False), (500, False), (100, True), (None, False)]
+    got = call(f"{json.dumps(cases)}.map(c => swallowsEnter(c[0] === null ? Infinity : c[0], c[1]))")
+    assert got == [True, True, False, False, False]
+
+
+@needs_node
+def test_a_rounds_dart_mark_changes_with_its_darts():
+    def mark(*darts):
+        return call(f"dartsMark({json.dumps(round_(1, 1, *darts))})")
+
+    assert mark(dart(1), dart(2)) == mark(dart(1, "T5"), dart(2))
+    assert mark(dart(1), dart(2)) != mark(dart(1), dart(2, status="deleted"))
+    assert mark(dart(1)) != mark(dart(1), dart(2))
+
+
 def test_the_page_labels_in_the_boards_place():
     assert "LabelKit.mount(" in LIVE_PAGE
     assert 'lastLabel: "Save, back to the live board"' in LIVE_PAGE

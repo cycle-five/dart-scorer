@@ -252,3 +252,15 @@ def test_add_form_place_tick_refusal_and_a_failed_picture():
     assert got["refreshedWithout"] is False and got["refreshed"] is True
     assert got["form"]["pos"] == "last"
     assert got["urls"] == ["/api/rounds/4/picture?v=s1"] + ["/api/rounds/4/picture?v=s2"] * 2
+
+
+@needs_node
+def test_a_post_that_throws_leaves_no_lock_behind():
+    script = ROUND_JS + FORMS_JS + """
+let calls = 0;
+const forms = RoundForms({el: () => null, closeFix: () => {},
+  post: () => { calls += 1; if (calls === 1) throw new Error("at once"); return Promise.resolve(true); }});
+try { forms.right({id: 1}); } catch (e) { /* the host's mistake */ }
+forms.right({id: 1}).then(worked => console.log(JSON.stringify([calls, worked])));
+"""
+    assert run_node(script) == [2, True]

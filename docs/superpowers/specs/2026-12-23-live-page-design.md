@@ -112,7 +112,7 @@ and the keyboard focus kept.
 round: its pictures, lens, dart list and buttons, unchanged. The side panel stays
 in place and in use.
 
-- After the round's last picture is saved the live board comes back by itself.
+- After the round's last picture is saved or skipped the live board comes back by itself.
   "Close" and Escape bring it back too; with unsaved points the kit asks first.
 - A dart that lands meanwhile is scored and appears at the side. Nothing in the
   kit moves. If it belongs to the round being labelled, its picture joins the
@@ -129,19 +129,21 @@ in place and in use.
 
 **Earlier rounds** of the same session, newest first: number, darts, total, label
 status in words and colour, and above them how many are left to label. Clicking a
-row opens that round in the kit. The row of the round in the kit is marked. To
+row opens that round in the kit (a round with no pictures cannot be opened). The row of the round in the kit is marked. To
 correct a dart of an earlier round, the row has a small "fix" button that opens
 the same controls as above for that round, in the list; "Missed a dart" is there
 too. The list scrolls by itself and keeps its place when the page is redrawn.
 
 **The warning.** The text and the advice of each problem the picture check shows
-(at most three), in an amber bar over the board. "Dismiss" does what `w` does in
+(at most three), in an amber bar over the board. While the kit is open the bar
+stays as it was when the kit opened, so the picture does not move under the
+pointer; "Dismiss" still acts at once. "Dismiss" does what `w` does in
 the scorer window: gone until the scorer restarts, in both places.
 
 **Without the scorer.** If it stops, the page says so in the board's place, keeps
 the rounds it has, and picks up by itself when the scorer is back. A restarted
 scorer starts a new session, and the page moves to it, unless the kit holds
-unsaved points or a form is open: then it says "the scorer started a new session"
+unsaved points or a form with something in it is open: then it says "the scorer started a new session"
 and moves once those are saved or closed. The old rounds are in History. With `uv run dartboard`, which has no camera,
 the page shows the newest session's rounds and can fix and label them.
 
