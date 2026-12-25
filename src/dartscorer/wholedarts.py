@@ -80,6 +80,19 @@ def one_each(darts: list[WholeDart]) -> list[WholeDart]:
     return kept
 
 
+def _off_usual(tip, tail):
+    """How far from the usual length a tail is from this tip, or None when it
+    cannot be the tail of a dart with its tip there."""
+    dx, dy = tail[0] - tip[0], tail[1] - tip[1]
+    length = math.hypot(dx, dy)
+    shortest, longest = config.WHOLE_LENGTH_PX
+    lean = math.degrees(math.atan2(dy, dx)) - config.WHOLE_LEAN_DEG
+    if (not shortest <= length <= longest
+            or abs((lean + 180) % 360 - 180) > config.WHOLE_LEAN_WITHIN_DEG):
+        return None
+    return abs(length - config.WHOLE_USUAL_LENGTH_PX)
+
+
 def combine(tips, darts, lone_conf=config.WHOLE_LONE_TIP_CONF) -> list[Found]:
     """Join the tip model's tips with the whole darts.
 
@@ -87,13 +100,14 @@ def combine(tips, darts, lone_conf=config.WHOLE_LONE_TIP_CONF) -> list[Found]:
         tips: (x, y, conf, bbox), as yolo_detector.tips_from_result returns.
         darts: whole darts, already one each.
         lone_conf: how sure a tip with no whole dart must be to count, and a
-            tip that joins a hidden dart's guess from further than
-            WHOLE_PAIR_PX. A lone tip under it is marked `weak`.
+            tip that joins a hidden dart from further than WHOLE_PAIR_PX, by
+            its guess or by its tail. A lone tip under it is marked `weak`.
 
     Returns:
         The whole darts in the order given, then the lone tips in theirs,
         then the weak ones. A lone tip within WHOLE_LONE_APART_PX of a whole
-        dart or of a surer lone tip is left out.
+        dart or of a surer lone tip is left out, and so is a hidden dart whose
+        guess is within WHOLE_GHOST_PX of another dart's tip.
     """
     tip_of = {}  # dart index -> tip index
     paired = set()
@@ -118,6 +132,19 @@ def combine(tips, darts, lone_conf=config.WHOLE_LONE_TIP_CONF) -> list[Found]:
     pair(config.WHOLE_PAIR_PX, 0.0)
     # A covered dart can also show as a sure tip further from its guess.
     pair(config.WHOLE_GUESS_PX, lone_conf, second=True)
+    # The guess can be at the wrong end of the dart, or nowhere near it: then
+    # the tail says which dart the tip is.
+    by_tail = sorted(
+        (off, t, d)
+        for t, tip in enumerate(tips) if tip[2] >= lone_conf
+        for d, dart in enumerate(darts)
+        # A guess further off is more likely a covered dart of its own.
+        if math.dist(tip[:2], dart.tip) <= config.WHOLE_JOIN_PX
+        and (off := _off_usual(tip[:2], dart.tail)) is not None)
+    for _, t, d in by_tail:
+        if t not in paired and d not in tip_of and not pinned(t):
+            tip_of[d] = t
+            paired.add(t)
 
     found = []
     for d, dart in enumerate(darts):
@@ -134,4 +161,11 @@ def combine(tips, darts, lone_conf=config.WHOLE_LONE_TIP_CONF) -> list[Found]:
                     and all(math.dist((x, y), p) > config.WHOLE_LONE_APART_PX
                             for p in points)):
                 found.append(Found((x, y), None, conf, bbox, False, weak))
+        if not weak:
+            # Two darts close together can show a third across them: its
+            # guess is on another dart's barrel. No dart too many.
+            seen = [f.tip for f in found if not f.hidden]
+            found = [f for f in found if not f.hidden
+                     or all(math.dist(f.tip, p) > config.WHOLE_GHOST_PX
+                            for p in seen)]
     return found

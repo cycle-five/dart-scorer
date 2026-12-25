@@ -234,7 +234,9 @@ class DartTracker:
     dart whose tip is not seen well enough is scored as hidden once it has
     been found in config.WHOLE_HIDDEN_FRAMES pictures; with a tail it may be
     missing for up to config.WHOLE_MISSED_FRAMES pictures in a row, without
-    one for none.
+    one for none. A guess within config.WHOLE_GHOST_PX of a scored or removed
+    dart's tip is that dart, never a new one, and seen tips at such a tip are
+    not counted for another dart.
 
     A detection marked "weak" (a tip too unsure to be a new dart) never
     starts, continues or completes one. It still counts as something seen: at
@@ -291,12 +293,48 @@ class DartTracker:
             d = min(d, self._dist(tail, seen_tail))
         if d <= self.match_radius:
             return d
+        if det.get("hidden") and tip_d <= config.WHOLE_GHOST_PX:
+            return tip_d
         # A guessed tip can be far off, and here there is no tail to go by.
         if ((dart.get("hidden") or det.get("hidden"))
                 and (tail is None or seen_tail is None)
                 and tip_d <= config.WHOLE_GUESS_PX):
             return tip_d
         return None
+
+    def _beside(self, tip, reach):
+        """True within `reach` of a scored or removed dart's tip."""
+        return any(d["tip"] is not None and self._dist(d["tip"], tip) <= reach
+                   for d in (*self.confirmed.values(), *self.removed))
+
+    def _ghost(self, det):
+        """True for a guess beside a scored or removed dart's tip. It is that
+        dart, even when another detection is that dart too."""
+        return (bool(det.get("hidden"))
+                and self._beside(det["tip"], config.WHOLE_GHOST_PX))
+
+    @staticmethod
+    def _mean(points):
+        """(mean, mean rounded to a pixel) of some tips."""
+        xs, ys = zip(*points)
+        mean = (sum(xs) / len(xs), sum(ys) / len(ys))
+        return mean, (int(round(mean[0])), int(round(mean[1])))
+
+    def _own_tips(self, cand):
+        """A candidate's seen tips, or none when they are those of a dart
+        already scored or removed, picked up by this one."""
+        seen = cand["seen"]
+        if not seen:
+            return seen
+        if len(seen) < self.confirm_frames:
+            reach = self.match_radius
+        elif any(d.get("tail") is not None
+                 for d in (*self.confirmed.values(), *self.removed)):
+            # Enough to be a dart of its own a few px off, not in one place.
+            reach = self.confirm_radius
+        else:
+            return seen
+        return [] if self._beside(self._mean(seen)[1], reach) else seen
 
     def _nearest(self, darts, det):
         """(dart, distance) of the nearest of `darts` that det can be."""
@@ -506,6 +544,8 @@ class DartTracker:
             elif self._dist(old, tail) <= self.match_radius:
                 dart["tail"] = tail
 
+        free = [i for i in free if not self._ghost(detections[i])]
+
         # 2. Advance candidates that are still there. One without a tail that is
         #    not there is dropped; one with a tail may miss a few pictures.
         survivors = []
@@ -532,16 +572,23 @@ class DartTracker:
         #    tips count at once, a tip never seen enough waits much longer.
         new = []
         for cand in sorted(self.candidates, key=lambda c: -c["hits"]):
-            hidden = len(cand["seen"]) < self.confirm_frames
+            seen = self._own_tips(cand)
+            hidden = len(seen) < self.confirm_frames
             if hidden and cand["hits"] < config.WHOLE_HIDDEN_FRAMES:
                 continue
             if self.count >= self.max_darts:
                 break
+            points = seen or cand["guessed"]
+            if not points:
+                continue       # no tip of its own and no guess: nothing to score
+            mean_tip, tip = self._mean(points)
+            # Two guesses side by side: the first scored is the only dart. A
+            # tip of its own that was seen is a dart, however close.
+            if not seen and self._beside(tip, config.WHOLE_GHOST_PX):
+                continue
             det = cand["det"]
-            xs, ys = zip(*(cand["seen"] or cand["guessed"]))
-            mean_tip = (sum(xs) / len(xs), sum(ys) / len(ys))
             det["tip_f"] = mean_tip
-            det["tip"] = (int(round(mean_tip[0])), int(round(mean_tip[1])))
+            det["tip"] = tip
             det["tail"] = cand["tail"]
             det["hidden"] = hidden
             if self.score_fn is not None:
@@ -713,10 +760,23 @@ class YOLODartDetector:
             darts = wholedarts.one_each(wholedarts.read(results[0])) if results else []
             return wholedarts.combine(tips, darts, lone_conf=lone_conf)
         except Exception as e:
-            self.whole_model = None
-            why = " ".join(str(e).split())
-            print(f"whole darts: disabled ({why}); the tip model goes on alone")
+            self._drop_whole(e)
             return None
+
+    def _drop_whole(self, error):
+        """Do without the whole-dart model from here on, and say why once."""
+        self.whole_model = None
+        why = " ".join(str(error).split())
+        print(f"whole darts: disabled ({why}); the tip model goes on alone")
+
+    def tracker_failed(self, error, scored):
+        """The tracker raised with the whole-dart model in use: drop that model
+        and what is settling. The first `scored` darts stay; one confirmed in
+        the failed call was never handed on, so it is taken back."""
+        self._drop_whole(error)
+        self.tracker.candidates = []
+        for ordinal in [o for o in self.tracker.confirmed if o > scored]:
+            del self.tracker.confirmed[ordinal]
 
     def force_dart(self, frame):
         """Record the dart the scorer missed: look again at a very low

@@ -2,7 +2,7 @@
 
 import pytest
 
-from dartscorer import board, config
+from dartscorer import board, config, yolo_detector
 from dartscorer.record import Record
 from dartscorer.yolo_detector import score_tip
 from test_scorer import StandIns, gone, live, run_loop
@@ -122,6 +122,46 @@ def test_the_second_model_failing_half_way_prints_one_line(tmp_path, monkeypatch
     out = capsys.readouterr().out
     assert [l for l in out.splitlines() if l.startswith("whole darts:")] == [
         "whole darts: disabled (out of memory); the tip model goes on alone"]
+
+
+def break_tracker(monkeypatch, when):
+    """Make the tracker raise once, on the first call `when(tracker, new)` says."""
+    update = yolo_detector.DartTracker.update
+    broken = []
+
+    def raising(self, detections):
+        new = update(self, detections)
+        if not broken and when(self, new):
+            broken.append(True)
+            raise ValueError("boom")
+        return new
+
+    monkeypatch.setattr(yolo_detector.DartTracker, "update", raising)
+
+
+@pytest.mark.parametrize("when", [
+    lambda t, new: bool(t.candidates) and t.count == 1,    # C still waiting
+    lambda t, new: bool(new) and t.count == 2,             # B just confirmed
+])
+def test_a_tracker_that_raises_drops_the_second_model_only(tmp_path, monkeypatch,
+                                                           capsys, when):
+    break_tracker(monkeypatch, when)
+    rounds, _ = run(tmp_path, monkeypatch,
+                    lambda i: tips(A) + (tips(B) if i >= 15 else []),
+                    lambda i: darts(A, C) + (darts(B) if i >= 15 else []), end=110)
+    # C, covered, is gone with its model; A stays; B is scored once, by the tips.
+    assert [live(r) for r in rounds] == [[(1, segment(A)), (2, segment(B))]]
+    out = capsys.readouterr().out
+    assert [l for l in out.splitlines() if l.startswith("whole darts:")] == [
+        "whole darts: disabled (boom); the tip model goes on alone"]
+    assert len([l for l in out.splitlines() if l.startswith(">>> DART")]) == 2
+
+
+def test_a_tracker_failure_without_darts_is_not_caught(tmp_path, monkeypatch):
+    break_tracker(monkeypatch, lambda t, new: bool(t.candidates))
+    with pytest.raises(ValueError, match="boom"):
+        run_loop(tmp_path, monkeypatch, None, {}, end=60,
+                 models=StandIns(lambda i: tips(A), lambda i: []))
 
 
 def test_the_round_ends_when_both_models_see_nothing(tmp_path, monkeypatch, capsys):
