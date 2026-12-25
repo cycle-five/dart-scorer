@@ -278,6 +278,32 @@ def test_open_pictures_are_tried_again_free_of_charge(run):
     assert "tip" not in run.client.calls
 
 
+def test_a_later_click_on_an_earlier_picture_has_the_later_ones_decided_again(run):
+    ids = run.round()
+    assert run() == 0
+    moved = (TIPS[0][0] + 10, TIPS[0][1])
+    run.click(ids[0], ids[0], moved)
+    run.client.calls.clear()
+    assert run() == 0, run.said
+    for picture in ids[1:]:
+        line = run.lines()[picture]
+        assert [t for t in line["tips"] if t["by"] == "click"][0]["x"] == moved[0], line
+
+
+def test_a_dart_said_to_be_gone_leaves_the_later_pictures_open_and_quiet(run):
+    ids = run.round()
+    assert run() == 0
+    round_ = record.read_label_rounds(run.db)[0]
+    dartlabels.save(run.dir / "dart_labels.jsonl", round_, ids[1],
+                    {"width": WIDTH, "height": HEIGHT, "picture": None,
+                     "darts": [{"dart_id": ids[0], "state": "gone"}]})
+    run.client.calls.clear()
+    assert run() == 0, run.said
+    line = run.lines()[ids[2]]
+    assert (line["state"], line["reasons"]) == ("open", ["unsure"])
+    assert "worth a look" not in run.said and "count" not in run.client.calls
+
+
 def test_the_address_comes_last_also_without_the_sample_sheet(run):
     run.round(tips=TIPS[:2], colours=[BLUE, RED])
     (run.dir / "auto_sample.jpg").mkdir()
@@ -389,8 +415,10 @@ def test_tips_the_record_has_no_dart_for_hold_the_label_back(run, monkeypatch):
 
 
 def _usable(run):
+    nothing = dartlabels.read(run.dir / "none"), {}
     return [line["picture"] for r in record.read_label_rounds(run.db)
-            for line in autolabels.usable(r, run.lines(), set())]
+            for line in autolabels.usable(r, run.lines(), set(),
+                                          autolabels.person_says(r, *nothing))]
 
 
 def test_a_label_the_record_later_contradicts_is_decided_again(run):

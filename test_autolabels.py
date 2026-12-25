@@ -224,17 +224,42 @@ def test_an_inherited_tip_on_a_picture_nobody_looked_at_is_not_spoken_for(tmp_pa
     assert al.spoken_for(round_, new, old) == {1}
 
 
+def _usable(round_, auto, spoken=frozenset(), new=(), old=(), tmp_path=None):
+    said = {} if tmp_path is None else al.person_says(round_, *_person(tmp_path, new, old))
+    return al.usable(round_, auto, set(spoken), said)
+
+
+def _lines(round_, *darts):
+    """A labelled line per picture of `round_`, its tips on these darts' recorded places."""
+    return {p: _auto(p, round_=round_, tips=[{**TIP, "x": 100.0 * d, "y": 100.0 * d}
+                                             for d in range(1, p + 1)])
+            for p in darts}
+
+
+@pytest.mark.parametrize("x, kept", [(110, {}), (105, {1, 2, 3})], ids=["10 px", "5 px"])
+def test_a_click_on_an_earlier_picture_decides_the_later_ones(tmp_path, x, kept):
+    click = {**_click(1, 1), "tip": {"x": x, "y": 100, "seen": True}}
+    got = _usable(_round(), _lines(_round(), 1, 2, 3), new=[click], tmp_path=tmp_path)
+    assert {line["picture"] for line in got} == set(kept)
+
+
+def test_a_dart_gone_by_a_persons_word_leaves_the_pictures_from_there_out(tmp_path):
+    got = _usable(_round(), _lines(_round(), 1, 2, 3), new=[_click(1, 2, state="gone")],
+                  tmp_path=tmp_path)
+    assert [line["picture"] for line in got] == [1]
+
+
 def test_usable_leaves_out_open_and_spoken():
     round_ = _round(_dart(1, 1), _dart(2, 2), _dart(3, 3), _dart(8, 4))
     one, two = ({**TIP, "x": 100.0, "y": 100.0}, {**TIP, "x": 200.0, "y": 200.0})
     auto = {1: _auto(1, tips=[one]), 2: _auto(2, tips=[one, two]),
             3: _auto(3, state="open", reasons=["hidden"]),
             8: _auto(8, state="no_darts", tips=(), round_=round_)}
-    assert [l["picture"] for l in al.usable(round_, auto, {2})] == [1]
+    assert [l["picture"] for l in _usable(round_, auto, {2})] == [1]
 
 
 def test_usable_drops_a_line_for_an_older_frame():
-    assert al.usable(_round(_dart(1, 1, frame="frames/again.jpg")), {1: _auto()}, set()) == []
+    assert _usable(_round(_dart(1, 1, frame="frames/again.jpg")), {1: _auto()}) == []
 
 
 def test_both_files_are_in_the_snapshot():
@@ -637,11 +662,11 @@ def test_two_close_tips_beside_a_dart_added_by_hand_are_doubted():
 
 def test_usable_leaves_out_a_line_the_record_contradicts_now():
     line = _auto(1, tips=[{**TIP, "x": 100.0, "y": 100.0}])
-    assert al.usable(_round(_dart(1, 1)), {1: line}, set()) == [line]
+    assert _usable(_round(_dart(1, 1)), {1: line}) == [line]
     added = {**_dart(2, 1, frame=None), "frame_path": None, "tip_x": None, "tip_y": None}
-    assert al.usable(_round(added, _dart(1, 2)), {1: line}, set()) == []
+    assert _usable(_round(added, _dart(1, 2)), {1: line}) == []
     moved = {**_dart(1, 1), "tip_x": 200.0}
-    assert al.usable(_round(moved), {1: line}, set()) == []
+    assert _usable(_round(moved), {1: line}) == []
 
 
 def test_record_is_the_first_reason():
@@ -889,6 +914,48 @@ def test_the_list_stops_at_30_and_says_how_many_more(played):
     assert [r["id"] for r in got["rounds"]] == made[::-1][:30]
     assert got["more"] == 3
     assert got["counts"] == {"rounds": 30, "darts": 30, "labelled": 0}
+
+
+@pytest.mark.parametrize("word", ["click", "gone"])
+def test_a_line_a_persons_word_contradicts_is_not_a_record_case(played, word):
+    rid, (a, b, c) = played.round()
+    played.line(rid, c, tips=2, reasons=["record"])      # the record holds three
+    assert played.listed() == [(rid, "record")]
+    if word == "click":                                  # 100 px from the line's tip
+        played.label(rid, a, a)
+    else:
+        dl.save(played.labels, played.rec.label_round(rid), b,
+                {"width": W, "height": H, "picture": None,
+                 "darts": [{"dart_id": a, "state": "gone"}]})
+    assert played.listed() == []
+
+
+def test_a_hidden_tip_is_not_listed_where_a_dart_is_said_to_be_gone(played):
+    rid, (a, b, c) = played.round()
+    played.line(rid, c, tips=2, reasons=["hidden"])
+    assert played.listed() == [(rid, "hidden")]
+    dl.save(played.labels, played.rec.label_round(rid), b,
+            {"width": W, "height": H, "picture": None,
+             "darts": [{"dart_id": a, "state": "gone"}]})
+    assert played.listed() == []
+
+
+def test_a_round_whose_only_words_are_an_old_label_is_read_with_them(played):
+    rid, (a, b) = played.round(2)
+    for picture in (a, b):
+        played.line(rid, picture, tips=0, reasons=["hidden"])
+    assert played.listed() == [(rid, "hidden")]
+    frames = {p["picture"]: p["frame"] for p in dl.pictures(played.rec.label_round(rid))}
+    _write(played.labels.with_name("play_labels.jsonl"),
+           *[{**_old(p, "excluded"), "round_id": rid, "frame": frames[p]} for p in (a, b)])
+    assert played.listed() == []
+
+
+def test_a_round_whose_only_word_is_a_cleared_picture_is_read_with_it(played):
+    rid, (a,) = played.round(1)
+    played.line(rid, a, tips=0, reasons=["hidden"])
+    played.label(rid, a, state="cleared")
+    assert played.listed() == []
 
 
 def test_the_queue_of_the_labels_does_not_serve_the_list(played):

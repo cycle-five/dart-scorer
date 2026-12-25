@@ -159,10 +159,29 @@ def spoken_for(round_: dict, new: dict, old: dict) -> set[int]:
     return spoken | (cleared & frames.keys()) | {p["picture"] for p in trained_on}
 
 
-def stands(round_: dict, line: dict) -> bool:
-    """Whether a current line still decides its picture: not open, and the record,
-    which may have been edited since, holds nothing against its tips."""
-    return (line["state"] != "open"
+def person_says(round_: dict, new: dict, old: dict) -> dict[int, list[tuple] | None]:
+    """Per picture, the tips a person's labels put there (`known_tips`), or None
+    where a person says a dart is gone: such a picture gets no automatic label."""
+    gone = dartlabels.gone_pictures(round_, dartlabels.labels_for_round(round_, new, old))
+    return {**known_tips(round_, new, old), **dict.fromkeys(gone)}
+
+
+def agrees(line: dict, said: dict) -> bool:
+    """Whether a line holds every tip a person's word puts on its picture, one for
+    one within `AUTO_SAME_DART_PX`. `said` is `person_says` of the line's round: a
+    click on an earlier picture counts, and so does one made after the run."""
+    tips = said.get(line["picture"], [])
+    if tips is None:
+        return False
+    found = _pairs(tips, [(t["x"], t["y"]) for t in line["tips"]], config.AUTO_SAME_DART_PX)
+    return len(found) == len(tips)
+
+
+def stands(round_: dict, line: dict, said: dict) -> bool:
+    """Whether a current line still decides its picture: not open, not against a
+    person's word, and the record, which may have been edited since, holds nothing
+    against its tips."""
+    return (line["state"] != "open" and agrees(line, said)
             and not record_doubts(round_, line["picture"], line["tips"]))
 
 
@@ -211,6 +230,12 @@ def needs_you(rounds: list[dict], label_store, auto: dict[int, dict]) -> dict:
                 continue
             for picture in spoken_for(round_, new, old):
                 reasons.pop(picture, None)
+            # a line against a person's word is decided again, not a record mistake,
+            # and a picture with a dart said to be gone is not the owner's to look at
+            said, lines = person_says(round_, new, old), current(round_, auto)
+            reasons = {p: why for p, why in reasons.items()
+                       if said.get(p, []) is not None
+                       and (why != "record" or agrees(lines[p], said))}
         if reasons:
             found.append((min(reasons.values(), key=REASONS.index), round_))
     found.sort(key=lambda f: REASONS.index(f[0]))  # stable: newest stays first
@@ -228,10 +253,11 @@ def needs_you(rounds: list[dict], label_store, auto: dict[int, dict]) -> dict:
             "more": len(found) - len(listed)}
 
 
-def usable(round_: dict, auto: dict[int, dict], spoken: set[int]) -> list[dict]:
+def usable(round_: dict, auto: dict[int, dict], spoken: set[int], said: dict) -> list[dict]:
     """The automatic labels of this round that may be trained on."""
     return [line for picture, line in current(round_, auto).items()
-            if line["state"] == "labelled" and picture not in spoken and stands(round_, line)]
+            if line["state"] == "labelled" and picture not in spoken
+            and stands(round_, line, said)]
 
 
 # -- the spots ----------------------------------------------------------------

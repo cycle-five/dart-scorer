@@ -246,6 +246,11 @@ def resolve(round_: dict, labels: dict) -> dict[int, list[dict]]:
     return _resolve_clean(round_, for_round(round_, labels))
 
 
+def gone_pictures(round_: dict, labels: dict) -> set[int]:
+    """The pictures from which a dart is missing because a label says it is gone."""
+    return {p for p, away in _resolve_both(round_, for_round(round_, labels))[1].items() if away}
+
+
 def home_picture(round_: dict, labels: dict, dart_id: int) -> int | None:
     d = next((x for x in round_["darts"] if x["id"] == dart_id), None)
     if d is None or d["status"] == "deleted":

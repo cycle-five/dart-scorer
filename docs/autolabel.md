@@ -2,7 +2,7 @@
 
 `uv run autolabel` labels the play pictures you have not labelled, so that they can train the tip model without anyone clicking. The tip model marks where it thinks each tip is, Claude checks each mark, and only what both agree on is kept. It never changes the dart record or your own labels.
 
-Your own word always wins: a picture you have labelled, skipped or cleared never uses an automatic label.
+Your own word always wins: a picture you have labelled, skipped or cleared never uses an automatic label. Nor does a later picture of the round whose automatic tips disagree with yours, or from which you said a dart is gone.
 
 ## Before the first run
 
@@ -58,7 +58,7 @@ Running it after the next session labels only what is new or still open.
 
 ## Worth a look
 
-The Label page has one more filter, "Worth a look", with a count. The command prints its address; `uv run dartboard` must be running for it to open. Two kinds of round are listed:
+The Label page has one more filter, "Worth a look", with a count. The command prints its address; the scorer or `uv run dartboard` serves it, so one of them must be running for it to open. Two kinds of round are listed:
 
 - **the record does not match the picture**: most often a dart that is not there, or one the scorer missed. "Open in History", then delete or add the dart.
 - **a hidden tip**: a dart is there but its tip was never visible. Only you can teach the model these. Label it, and place the hidden tip with Shift+click or "Hidden (guess)".
@@ -96,7 +96,7 @@ Runs the whole thing on about 200 pictures you have labelled, as if you had not,
 - each wrong picture, with its `/?label=` address
 - what it did with tips you could only guess, where leaving the picture open is right
 
-In two test runs on pictures you had clicked, every picture it labelled was right (162 of 162 and 160 of 160). On sessions no model had trained on it was 252 of 252, and 8 of 106 rounds were worth a look. The rules were partly made from these same pictures, so expect a little worse on new ones.
+In two test runs on pictures you had clicked, every picture it labelled was right (162 of 162 and 160 of 160). On sessions no model had trained on, 252 of 252 were right, judged by eye rather than against clicks, and 8 of 106 rounds were worth a look. The rules were partly made from these same pictures, so expect a little worse on new ones.
 
 ## What is sent to Anthropic
 
@@ -106,5 +106,5 @@ Small crops of the picture around each mark, the whole cropped picture of the bo
 
 Both are beside the record, only ever added to, and in the store's snapshots.
 
-- `data/auto_labels.jsonl`: one line per picture: the tips, or why it is not settled. If you delete it, the next run builds it again, using the saved answers.
+- `data/auto_labels.jsonl`: one line per picture: the tips, or why it is not settled. If you delete it, the next run builds it again; with the same weights it uses the saved answers and costs nothing.
 - `data/auto_answers.jsonl`: every answer you paid for. Keep it.

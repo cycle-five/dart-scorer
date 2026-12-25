@@ -239,8 +239,10 @@ def collect_auto_frames(auto_path, dart_labels_path, labels_path, db_path, cover
     for round_ in record.read_label_rounds(db_path):
         if not autolabels.current(round_, auto):
             continue
-        spoken = autolabels.spoken_for(round_, *said.said_for(round_))
-        for line in autolabels.usable(round_, auto, spoken):
+        words = said.said_for(round_)
+        spoken = autolabels.spoken_for(round_, *words)
+        for line in autolabels.usable(round_, auto, spoken,
+                                      autolabels.person_says(round_, *words)):
             tips = line["tips"]
             got = _check_picture(db_path.parent, line["frame"], line["width"],
                                  line["height"], [(t["x"], t["y"]) for t in tips], skipped)
@@ -399,7 +401,7 @@ def main():
                              "(default: the real record)")
     parser.add_argument("--no-guessed", action="store_true",
                         help="Leave out pictures holding a tip that was guessed, "
-                             "not seen")
+                             "not seen (for automatic labels: --no-covered)")
     parser.add_argument("--auto-labels", type=Path, default=None,
                         help="Automatic label file (default: beside the --db record)")
     parser.add_argument("--no-auto", action="store_true",
@@ -408,6 +410,8 @@ def main():
                         help="Leave out automatically labelled pictures with a covered tip")
     parser.add_argument("--stats", action="store_true", help="Report only, write nothing")
     args = parser.parse_args()
+    if args.auto_labels is not None and not args.auto_labels.exists():
+        sys.exit(f"No automatic label file at {args.auto_labels}.")
 
     # Hash each label file before reading it, so the hash is of what was read.
     label_files, label_paths = [], []

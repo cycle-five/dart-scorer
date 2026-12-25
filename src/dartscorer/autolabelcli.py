@@ -93,6 +93,7 @@ class _Round:
     unspoken: list[int]  # proposed on
     todo: set[int]  # get a line
     known: dict[int, list[tuple]]
+    gone: set[int] = field(default_factory=set)  # a person says a dart is gone there
     spots: list[autolabels.Spot] = field(default_factory=list)
     covered: dict = field(default_factory=dict)  # (point, from, to): has it changed there
 
@@ -101,8 +102,9 @@ def _open_round(round_: dict, new: dict, old: dict, auto: dict, db_dir: Path,
                 tally: Counter) -> _Round | None:
     pictures = dartlabels.pictures(round_)
     spoken = autolabels.spoken_for(round_, new, old)
+    said = autolabels.person_says(round_, new, old)
     settled = {picture for picture, line in autolabels.current(round_, auto).items()
-               if autolabels.stands(round_, line)}
+               if autolabels.stands(round_, line, said)}
     wanted = {p["picture"] for p in pictures} - spoken - settled
     if not wanted:
         return None
@@ -120,7 +122,8 @@ def _open_round(round_: dict, new: dict, old: dict, auto: dict, db_dir: Path,
         return None
     return _Round(round_, order, frames, paths, sizes,
                   [p for p in order if p not in spoken], wanted & paths.keys(),
-                  autolabels.known_tips(round_, new, old))
+                  autolabels.known_tips(round_, new, old),
+                  {picture for picture, tips in said.items() if tips is None})
 
 
 def _covered(work: _Round):
@@ -176,6 +179,8 @@ def _judged(work: _Round, answers: autocheck.Answers) -> tuple[int, dict[int, di
         # the record can withhold a label: such a picture is not counted either
         held = {*result["open"],
                 *autolabels.record_doubts(work.round_, picture, result["tips"])}
+        if picture in work.gone:  # left open, and not the owner's to look at
+            held = {"unsure"} | (held & {"unanswered"})
         result["open"] = [r for r in autolabels.REASONS if r in held]
     return missing, judged
 

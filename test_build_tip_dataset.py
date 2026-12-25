@@ -981,10 +981,35 @@ def test_without_the_file_the_output_is_as_before(tmp_path, monkeypatch, capsys)
     _build(monkeypatch, tmp_path, db, "--no-auto")
     left_out = tips.read_bytes()
     capsys.readouterr()
-    _, data = _build(monkeypatch, tmp_path, db, "--auto-labels", str(tmp_path / "none.jsonl"))
+    (tmp_path / "auto_labels.jsonl").unlink()
+    _, data = _build(monkeypatch, tmp_path, db)
     assert tips.read_bytes() == left_out
     assert "auto" not in data["sources"]["frames"] and "covered_tips" not in data["sources"]
     assert "Automatic" not in capsys.readouterr().out
+
+
+def test_a_named_automatic_label_file_that_is_not_there_stops(tmp_path, monkeypatch):
+    db, _ = _mixed(tmp_path)
+    with pytest.raises(SystemExit) as stopped:
+        _build(monkeypatch, tmp_path, db, "--auto-labels", str(tmp_path / "none.jsonl"))
+    message = str(stopped.value.code)
+    assert "none.jsonl" in message and "\n" not in message
+    assert not (tmp_path / "tip").exists()
+
+
+def test_collected_frames_in_val_and_test_beside_automatic_pictures(
+        tmp_path, monkeypatch, capsys):
+    path = _collector_frames(tmp_path, n=10)
+    recs = [json.loads(x) for x in path.read_text().splitlines()]
+    for i, rec in enumerate(recs):     # the dart moves each time: ten rounds, not one
+        rec["darts"][0].update(tip_x=1 + 5 * (i % 2), tip_y=1 + 3 * (i % 2))
+    path.write_text("".join(json.dumps(r) + "\n" for r in recs))
+    db, rounds = _mixed(tmp_path)
+    splits, _ = _build(monkeypatch, tmp_path, db)
+    collected = {s for s in splits["val"] | splits["test"] if s.startswith("20260101")}
+    assert collected
+    assert splits["train"] & {_auto_stem(b) for _, b, _ in rounds}
+    assert "rounds shared between splits: 0" in capsys.readouterr().out
 
 
 def test_no_play_and_a_missing_record_use_no_automatic_labels(tmp_path, monkeypatch, capsys):
