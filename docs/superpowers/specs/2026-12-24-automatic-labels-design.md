@@ -132,10 +132,13 @@ model. A picture that was already handled is not done again.
    least one tip, and the count agrees. *No darts* when nothing was found and the
    count agrees; such a picture is remembered so that it is not paid for again,
    and is not trained on. Otherwise *open*, with reasons. The dart record can
-   withhold a label but never make one: where it has a dart in the picture with no
-   tip within 12 px, or more darts than there are tips, the picture is open with
-   the reason "record", it is not counted, and a later run looks at it again; with
-   more tips than darts, two of them within 12 px, it is open as unsure.
+   withhold a label but never make one, and it does so in both directions: where
+   there are not as many tips as it has darts in the picture, or a dart's recorded
+   tip has none within 12 px, the picture is open with the reason "record"; two
+   tips within 12 px that its recorded points do not both back are open as unsure.
+   Such a picture is not counted. Edits made later count too: a line the record
+   now contradicts is not trained on, and the next run decides the picture again
+   from the stored answers.
 
 An answer that is refused, cut short or malformed counts as no answer: the spot
 stays open and is asked again on the next run.
@@ -233,7 +236,9 @@ Order of work, because the owner's credits are thought to end with the year:
    least 98% of the labelled test pictures are exactly right (every dart, nothing
    else, within 6 px). I look at each one that is not: the owner's labels have a
    few gaps too (picture 2196 misses a dart beside the 4). If covered tips are
-   what fails, they are left out and the rest goes ahead.
+   what fails, they are left out and the rest goes ahead. The test uses the dart
+   record with the owner's corrections in it, which rounds nobody has looked at do
+   not have: there a few more pictures may be left open or be wrong.
 3. The run over all pictures: about $16, limit $25, started by the owner. I look
    over 100 random results before any training.
 4. The Label page's list, the builder, the publishing record.

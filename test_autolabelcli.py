@@ -1,6 +1,7 @@
 """Tests for `uv run autolabel` (autolabelcli.py), with a fake Claude and fake proposals."""
 
 import base64
+import fcntl
 import json
 import os
 import socket
@@ -219,7 +220,7 @@ def test_dry_run_estimates_and_writes_nothing(run):
     assert run("--dry-run", ask=lambda q: pytest.fail("asked")) == 0
     assert "3 new pictures, about 3 spots to check" in run.said and "limit $5.00" in run.said
     assert not run.client.calls
-    assert sorted(p.name for p in run.dir.iterdir()) == before
+    assert sorted(p.name for p in run.dir.iterdir()) == sorted(before + [config.AUTO_LOCK_NAME])
 
 
 def test_dry_run_writes_nothing_when_every_answer_is_stored(run):
@@ -361,7 +362,7 @@ def _one_picture(run, monkeypatch, tips, recorded):
 
 def test_one_dart_with_two_close_tips_is_left_open_and_not_counted(run, monkeypatch):
     line = _one_picture(run, monkeypatch, [(60, 60), (69, 60)], recorded=1)
-    assert line["state"] == "open" and line["reasons"] == ["unsure"]
+    assert line["state"] == "open" and line["reasons"] == ["record", "unsure"]
     assert len(line["tips"]) == 2 and "count" not in run.client.calls
 
 
@@ -370,9 +371,105 @@ def test_two_close_tips_that_the_record_knows_are_labelled(run, monkeypatch):
     assert line["state"] == "labelled" and len(line["tips"]) == 2
 
 
-def test_darts_the_record_has_not_scored_yet_do_not_hold_a_label_back(run, monkeypatch):
-    line = _one_picture(run, monkeypatch, TIPS, recorded=1)           # three fast darts, far apart
-    assert line["state"] == "labelled" and _xy(line) == TIPS
+def test_tips_the_record_has_no_dart_for_hold_the_label_back(run, monkeypatch):
+    line = _one_picture(run, monkeypatch, TIPS, recorded=1)           # far apart
+    assert line["state"] == "open" and line["reasons"] == ["record"]
+    assert _xy(line) == TIPS and "count" not in run.client.calls
+
+
+def _usable(run):
+    return [line["picture"] for r in record.read_label_rounds(run.db)
+            for line in autolabels.usable(r, run.lines(), set())]
+
+
+def test_a_label_the_record_later_contradicts_is_decided_again(run):
+    ids = run.round(tips=TIPS[:2])
+    assert run() == 0 and _usable(run) == ids
+    rec = record.Record(run.db)
+    missed = rec.add_missed_dart(1, "s20", position=1)["id"]     # both pictures had it
+    rec._db.close()
+    assert _usable(run) == []
+    run.client.calls.clear()
+    assert run() == 0, run.said
+    assert [(run.lines()[i]["state"], run.lines()[i]["reasons"]) for i in ids] == [
+        ("open", ["record"])] * 2
+    assert not run.client.calls
+
+    rec = record.Record(run.db)
+    rec.delete(missed)
+    rec._db.close()
+    assert run() == 0, run.said
+    assert _usable(run) == ids and not run.client.calls
+
+
+def test_a_tip_the_second_look_settled_says_sonnet(run):
+    ids = run.round(tips=TIPS[:1])
+    ask = run.client.ask
+
+    def first_says_no(model, max_tokens, schema, content):
+        reply = ask(model, max_tokens, schema, content)
+        if model == config.AUTO_FIRST_MODEL and "is_dart_tip" in schema["properties"]:
+            no = {"what_is_there": "?", "is_dart_tip": False, "tip_visible": False,
+                  "x": 0, "y": 0}
+            return autocheck.Reply(json.dumps(no), "end_turn", 1000, 100)
+        return reply
+
+    run.client.ask = first_says_no
+    assert run() == 0, run.said
+    assert [t["by"] for t in run.lines()[ids[0]]["tips"]] == ["sonnet"]
+
+
+def test_a_tip_counts_as_covered_where_a_picture_cannot_be_read(tmp_path):
+    good, bad = tmp_path / "good.png", tmp_path / "bad.png"
+    assert cv2.imwrite(str(good), np.full((HEIGHT, WIDTH, 3), 90, np.uint8))
+    bad.write_bytes(b"not a picture")
+    for paths in ({2: good}, {1: bad, 2: good}, {1: good}, {1: good, 2: bad}):
+        work = cli._Round({}, [1, 2], {}, paths, {}, [], set(), {})
+        assert cli._covered(work)((50, 50), 1, 2) is True, paths
+
+
+def _locked(run):
+    held = open(run.dir / config.AUTO_LOCK_NAME, "a")
+    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return held
+
+
+@pytest.mark.parametrize("argv", [(), ("--dry-run",), ("--test", "3")])
+def test_a_second_run_at_the_same_time_is_refused(run, argv):
+    run.round()
+    with _locked(run):
+        assert run(*argv) == 1
+    assert run.said == "Another autolabel run is going."
+    assert not run.client.calls and not run.answers() and not run.lines()
+
+
+def test_the_lock_goes_with_the_run_however_it_ends(run):
+    run.round()
+
+    def stop(kind, number):
+        raise KeyboardInterrupt
+
+    run.client.fail = stop
+    assert run() == 1
+    with _locked(run):
+        pass
+    run.client.fail = None
+    assert run() == 0, run.said
+    with _locked(run):
+        pass
+
+
+def test_a_picture_opencv_cannot_work_on_gives_one_plain_line(run, monkeypatch):
+    run.round()
+
+    def broken(*args):
+        raise cv2.error("resize failed")
+
+    monkeypatch.setattr(autocheck, "count_image", broken)
+    assert run() == 1
+    assert run.text[-1] == ("OpenCV could not work on a picture; the answers so far are kept. "
+                            "Run it again to go on.")
+    assert [e["q"] for e in run.answers()] == ["tip"] * 3
 
 
 # -- stopping -----------------------------------------------------------------
@@ -854,7 +951,8 @@ def _label(run, ids, tips=TIPS, seen=True):
 
 
 def _files(run):
-    return {p.name: p.read_bytes() for p in run.dir.iterdir() if p.is_file()}
+    return {p.name: p.read_bytes() for p in run.dir.iterdir()
+            if p.is_file() and p.name != config.AUTO_LOCK_NAME}
 
 
 def test_test_mode_writes_no_labels_but_keeps_the_answers(run):
@@ -865,7 +963,9 @@ def test_test_mode_writes_no_labels_but_keeps_the_answers(run):
     assert after.pop("auto_answers.jsonl")
     assert after == before  # no labels file, no sheet, the record and the clicks as they were
     assert len(run.answers()) == 6
-    assert "3 pictures from 1 round you have labelled, as if nobody had" in run.said
+    assert "3 pictures from 1 round you have labelled, as if nobody had labelled them" in run.said
+    assert ("(the dart record was used too, with your corrections in it: in rounds you have "
+            "not looked at, a few more pictures may be left open or be wrong)") in run.said
     assert "(the tip model may have been trained on these pictures)" in run.said
     assert "labelled automatically: 3 of 3" in run.said
     assert "exactly right: 3 of 3 (100.0%)" in run.said

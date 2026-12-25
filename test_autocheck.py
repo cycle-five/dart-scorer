@@ -599,3 +599,8 @@ def test_scorer_and_server_do_not_import_it():
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                        env={**os.environ, "PYTHONPATH": src})
     assert r.returncode == 0, r.stderr
+
+
+def test_two_tips_do_not_match_the_same_one():
+    # both of the first are within reach of (10, 10); only one of them may take it
+    assert autocheck._apart(((10, 10), (10, 11)), ((10, 10), (30, 30))) is None

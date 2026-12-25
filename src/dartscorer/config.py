@@ -481,6 +481,7 @@ LABEL_MAX_DARTS = 12
 # picture pixels.
 AUTO_LABELS_NAME = "auto_labels.jsonl"
 AUTO_ANSWERS_NAME = "auto_answers.jsonl"
+AUTO_LOCK_NAME = "autolabel.lock"  # held for a run: two would pay twice
 AUTO_PROPOSE_CONF = 0.2  # low, so that the tip model misses little
 AUTO_SAME_PROPOSAL_PX = 7.0  # two models' proposals this close are one
 AUTO_SAME_SPOT_PX = 3.5  # proposals on a round's pictures this close are one spot

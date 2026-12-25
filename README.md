@@ -210,6 +210,7 @@ Labels are written to `data/dart_labels.jsonl`, beside the record (beside the da
 `uv run autolabel` labels the play pictures nobody has labelled: the tip model proposes each tip and Claude checks it.
 It needs a Claude account (sign in with `ant auth login`), and it asks before spending, with a limit of $5 a run.
 The dart record and your own labels are not changed; see `uv run autolabel --help`.
+Checking sends pictures of your board (crops and the whole cropped picture, and whoever's hand is in them) to Anthropic; no file name, score or session goes with them.
 
 ## Live Scoring
 

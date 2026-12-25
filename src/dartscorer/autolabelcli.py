@@ -10,6 +10,7 @@ how often it was right (`autolabeltest` chooses the pictures and compares).
 from __future__ import annotations
 
 import argparse
+import fcntl
 import http.client
 import json
 import math
@@ -101,7 +102,7 @@ def _open_round(round_: dict, new: dict, old: dict, auto: dict, db_dir: Path,
     pictures = dartlabels.pictures(round_)
     spoken = autolabels.spoken_for(round_, new, old)
     settled = {picture for picture, line in autolabels.current(round_, auto).items()
-               if line["state"] != "open"}
+               if autolabels.stands(round_, line)}
     wanted = {p["picture"] for p in pictures} - spoken - settled
     if not wanted:
         return None
@@ -173,11 +174,8 @@ def _judged(work: _Round, answers: autocheck.Answers) -> tuple[int, dict[int, di
                                      _covered(work))
     for picture, result in judged.items():
         # the record can withhold a label: such a picture is not counted either
-        held = set(result["open"])
-        if autolabels.record_misses(work.round_, picture, result["tips"]):
-            held.add("record")
-        if autolabels.record_doubts(work.round_, picture, result["tips"]):
-            held.add("unsure")
+        held = {*result["open"],
+                *autolabels.record_doubts(work.round_, picture, result["tips"])}
         result["open"] = [r for r in autolabels.REASONS if r in held]
     return missing, judged
 
@@ -341,10 +339,12 @@ def _report_test(lines: list[dict], choice: autolabeltest.Choice, tally: Counter
                 f"{autolabeltest.differences(line, truth[picture])}")
 
     out(f"{_n(len(truth), 'picture')} from {_n(len(rounds), 'round')} you have labelled, "
-        "as if nobody had")
+        "as if nobody had labelled them")
     out("(the tip model may have been trained on these pictures)")
     out("(rounds with a covered tip were picked on purpose, up to half, so this is not the "
         "rate to expect over all pictures)")
+    out("(the dart record was used too, with your corrections in it: in rounds you have not "
+        "looked at, a few more pictures may be left open or be wrong)")
     _left_out(choice.left_out, out)
     if asker.stopped:
         out("The run stopped early: these figures are partial.")
@@ -529,6 +529,7 @@ def main(argv: Sequence[str] | None = None, *, client=None, propose=None,
         if not path.is_file():
             out(f"No weights at {path}: train the tip model, or name one with --weights.")
             return 2
+    lock = None
     try:
         if (scorer_running or _scorer_running)(config.WEB_PORT):
             out("The scorer is running: close the scorer, then try again "
@@ -541,6 +542,13 @@ def main(argv: Sequence[str] | None = None, *, client=None, propose=None,
             return 1
         except sqlite3.Error as e:
             out(f"Cannot read the dart record ({e}). Stop the scorer, or try again in a moment.")
+            return 1
+        # released when the file is closed, and so by a crash as well
+        lock = open(db.parent / config.AUTO_LOCK_NAME, "a")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            out("Another autolabel run is going.")
             return 1
         if args.session is not None:
             rounds = [r for r in rounds if r["session_id"] == args.session]
@@ -588,6 +596,13 @@ def main(argv: Sequence[str] | None = None, *, client=None, propose=None,
     except (OSError, WeightsError) as e:
         out(str(e))
         return 1
+    except cv2.error:
+        out("OpenCV could not work on a picture; the answers so far are kept. "
+            "Run it again to go on.")
+        return 1
+    finally:
+        if lock:
+            lock.close()
 
 
 if __name__ == "__main__":

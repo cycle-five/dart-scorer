@@ -225,7 +225,9 @@ def test_an_inherited_tip_on_a_picture_nobody_looked_at_is_not_spoken_for(tmp_pa
 
 def test_usable_leaves_out_open_and_spoken():
     round_ = _round(_dart(1, 1), _dart(2, 2), _dart(3, 3), _dart(8, 4))
-    auto = {1: _auto(1), 2: _auto(2), 3: _auto(3, state="open", reasons=["hidden"]),
+    one, two = ({**TIP, "x": 100.0, "y": 100.0}, {**TIP, "x": 200.0, "y": 200.0})
+    auto = {1: _auto(1, tips=[one]), 2: _auto(2, tips=[one, two]),
+            3: _auto(3, state="open", reasons=["hidden"]),
             8: _auto(8, state="no_darts", tips=(), round_=round_)}
     assert [l["picture"] for l in al.usable(round_, auto, {2})] == [1]
 
@@ -587,28 +589,58 @@ def _at(*points):
 
 def test_a_dart_of_the_record_with_no_tip_near_it_is_missed():
     round_ = _round()             # dart i is recorded at (100 i, 100 i)
-    assert al.record_misses(round_, 2, [])
-    assert not al.record_misses(round_, 2, _at((100, 100), (200, 212)))
-    assert al.record_misses(round_, 2, _at((100, 100), (200, 213)))
+    assert al.record_doubts(round_, 2, []) == {"record"}
+    assert al.record_doubts(round_, 2, _at((100, 100), (200, 212))) == set()
+    assert al.record_doubts(round_, 2, _at((100, 100), (200, 213))) == {"record"}
 
 
 def test_one_tip_does_not_answer_for_two_recorded_darts():
     round_ = _round(_dart(1, 1), {**_dart(2, 2), "tip_x": 105.0, "tip_y": 100.0})
-    assert al.record_misses(round_, 2, _at((102, 100), (300, 300)))
+    assert al.record_doubts(round_, 2, _at((102, 100), (300, 300))) == {"record"}
 
 
 def test_a_dart_added_by_hand_only_counts():
     added = {**_dart(2, 2, frame=None), "frame_path": None, "tip_x": None, "tip_y": None}
     round_ = _round(_dart(1, 1), added, _dart(3, 3))
-    assert al.record_misses(round_, 3, _at((100, 100), (300, 300)))
-    assert not al.record_misses(round_, 3, _at((100, 100), (300, 300), (9, 9)))
+    assert al.record_doubts(round_, 3, _at((100, 100), (300, 300))) == {"record"}
+    assert al.record_doubts(round_, 3, _at((100, 100), (300, 300), (9, 9))) == set()
 
 
-def test_a_deleted_dart_is_not_missed_and_extra_tips_do_not_matter():
+def test_a_deleted_dart_is_no_dart_of_the_record():
     false = {**_dart(2, 2), "status": "deleted", "position": None}
     round_ = _round(_dart(1, 1), false, _dart(3, 2))
-    assert not al.record_misses(round_, 3, _at((100, 100), (300, 300)))
-    assert not al.record_misses(round_, 2, _at((100, 100), (50, 50)))  # the false dart's picture
+    assert al.record_doubts(round_, 3, _at((100, 100), (300, 300))) == set()
+    assert al.record_doubts(round_, 2, _at((100, 100))) == set()  # the false dart's picture
+    assert al.record_doubts(round_, 3, _at((100, 100), (300, 300), (309, 300))) == {
+        "record", "unsure"}
+
+
+@pytest.mark.parametrize("extra", [(112, 100), (113, 100), (400, 400)])
+def test_more_tips_than_recorded_darts_are_withheld_however_far_apart(extra):
+    said = al.record_doubts(_round(), 1, _at((100, 100), extra))
+    assert said == ({"record", "unsure"} if extra == (112, 100) else {"record"})
+
+
+def test_two_close_tips_that_two_recorded_darts_back_are_no_doubt():
+    round_ = _round(_dart(1, 1), {**_dart(2, 2), "tip_x": 109.0, "tip_y": 100.0})
+    assert al.record_doubts(round_, 2, _at((100, 100), (109, 100))) == set()
+
+
+def test_two_close_tips_beside_a_dart_added_by_hand_are_doubted():
+    # the added dart is not marked and the other one is marked twice: the numbers agree
+    added = {**_dart(2, 2, frame=None), "frame_path": None, "tip_x": None, "tip_y": None}
+    round_ = _round(added, _dart(1, 1), _dart(3, 3))
+    tips = _at((100, 100), (109, 100), (300, 300))
+    assert al.record_doubts(round_, 3, tips) == {"unsure"}
+
+
+def test_usable_leaves_out_a_line_the_record_contradicts_now():
+    line = _auto(1, tips=[{**TIP, "x": 100.0, "y": 100.0}])
+    assert al.usable(_round(_dart(1, 1)), {1: line}, set()) == [line]
+    added = {**_dart(2, 1, frame=None), "frame_path": None, "tip_x": None, "tip_y": None}
+    assert al.usable(_round(added, _dart(1, 2)), {1: line}, set()) == []
+    moved = {**_dart(1, 1), "tip_x": 200.0}
+    assert al.usable(_round(moved), {1: line}, set()) == []
 
 
 def test_record_is_the_first_reason():
@@ -667,19 +699,3 @@ def test_two_spots_ever_proposed_side_by_side_stay_two(distance, first, second):
     out = al.picture_tips([1, 2, 3, 4], [a, b], [SETTLED] * 2, {}, _always)
     for picture in range(second[0], 5):
         assert (len(out[picture]["tips"]), out[picture]["open"]) == (2, []), picture
-
-
-def test_two_close_tips_where_the_record_has_one_dart_are_doubted():
-    one = _at((100, 100), (109, 100))          # picture 1 holds dart 1 only
-    assert al.record_doubts(_round(), 1, one)
-    assert al.record_doubts(_round(), 1, _at((100, 100), (112, 100)))
-    assert not al.record_doubts(_round(), 1, _at((100, 100), (113, 100)))
-    assert not al.record_doubts(_round(), 2, one)        # two recorded darts: no extra tip
-    assert not al.record_doubts(_round(), 3, one)        # fewer tips than darts
-    assert not al.record_doubts(_round(), 1, _at((100, 100), (300, 300), (400, 400)))
-
-
-def test_a_deleted_dart_backs_no_second_tip():
-    false = {**_dart(2, 2), "status": "deleted", "position": None}
-    round_ = _round(_dart(1, 1), false, _dart(3, 2))
-    assert al.record_doubts(round_, 3, _at((100, 100), (300, 300), (309, 300)))

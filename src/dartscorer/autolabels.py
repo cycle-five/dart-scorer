@@ -159,10 +159,17 @@ def spoken_for(round_: dict, new: dict, old: dict) -> set[int]:
     return spoken | (cleared & frames.keys()) | {p["picture"] for p in trained_on}
 
 
+def stands(round_: dict, line: dict) -> bool:
+    """Whether a current line still decides its picture: not open, and the record,
+    which may have been edited since, holds nothing against its tips."""
+    return (line["state"] != "open"
+            and not record_doubts(round_, line["picture"], line["tips"]))
+
+
 def usable(round_: dict, auto: dict[int, dict], spoken: set[int]) -> list[dict]:
     """The automatic labels of this round that may be trained on."""
     return [line for picture, line in current(round_, auto).items()
-            if line["state"] == "labelled" and picture not in spoken]
+            if line["state"] == "labelled" and picture not in spoken and stands(round_, line)]
 
 
 # -- the spots ----------------------------------------------------------------
@@ -401,35 +408,28 @@ def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, 
     return out
 
 
-def _recorded_darts(round_: dict, picture: int) -> list[dict]:
-    """The live darts the record puts in this picture."""
+def record_doubts(round_: dict, picture: int, tips: list[dict]) -> set[str]:
+    """What the dart record holds against `tips` as this picture's: reason codes.
+
+    "record": the tips are not as many as the live darts the picture holds, or a
+    dart's recorded tip has none of them within `SCORER_MATCH_RADIUS_PX`, one for
+    one (a dart added by hand has no point, and only counts). "unsure": two tips
+    are that close and the record's points do not back both of them.
+    """
     holder = next(d for d in round_["darts"] if d["id"] == picture)
-    return [d for d in round_["darts"]
-            if d["status"] != "deleted" and dartlabels._contains(holder, d)]
-
-
-def record_misses(round_: dict, picture: int, tips: list[dict]) -> bool:
-    """Whether the dart record has a dart in this picture that `tips` does not.
-
-    Every live dart the picture holds needs a tip of its own within
-    `SCORER_MATCH_RADIUS_PX` of its recorded one; a dart without a recorded tip
-    (added by hand) only counts. More tips than darts is not asked about.
-    """
-    darts = _recorded_darts(round_, picture)
+    darts = [d for d in round_["darts"]
+             if d["status"] != "deleted" and dartlabels._contains(holder, d)]
     recorded = [(d["tip_x"], d["tip_y"]) for d in darts if d["tip_x"] is not None]
-    found = _pairs(recorded, [(t["x"], t["y"]) for t in tips], config.SCORER_MATCH_RADIUS_PX)
-    return len(tips) < len(darts) or len(found) < len(recorded)
-
-
-def record_doubts(round_: dict, picture: int, tips: list[dict]) -> bool:
-    """Whether two close tips may be one dart, going by the record.
-
-    True with more tips than the record has darts in this picture and two of them
-    within `SCORER_MATCH_RADIUS_PX`.
-    """
-    return (len(tips) > len(_recorded_darts(round_, picture))
-            and any(math.dist((a["x"], a["y"]), (b["x"], b["y"])) <= config.SCORER_MATCH_RADIUS_PX
-                    for i, a in enumerate(tips) for b in tips[i + 1:]))
+    points = [(t["x"], t["y"]) for t in tips]
+    found = _pairs(recorded, points, config.SCORER_MATCH_RADIUS_PX)
+    doubts = set()
+    if len(points) != len(darts) or len(found) < len(recorded):
+        doubts.add("record")
+    backed = set(found.values())
+    if any(math.dist(a, b) <= config.SCORER_MATCH_RADIUS_PX and not {i, j} <= backed
+           for i, a in enumerate(points) for j, b in enumerate(points) if i < j):
+        doubts.add("unsure")
+    return doubts
 
 
 def verdict(tips: list[dict], open_reasons: list[str],
