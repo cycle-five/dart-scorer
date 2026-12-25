@@ -1,5 +1,7 @@
 """The tracker with tails and hidden tips: pictures in, scored darts out."""
 
+import pytest
+
 from dartscorer import config
 from dartscorer.yolo_detector import DartTracker
 
@@ -127,12 +129,45 @@ def test_first_seen_tip_replaces_the_guess_as_the_place():
     assert dart["tip"] == (100, 100) and dart["tail"] == TAIL
 
 
-def test_only_the_first_seen_tip_moves_the_place():
+def test_a_seen_tip_within_reach_does_not_move_the_place():
     t = DartTracker()
     play(t, det((100, 100), TAIL))
     play(t, det((103, 100), TAIL))
-    play(t, det((106, 100), TAIL))     # within reach of the tail only
     assert t.candidates[0]["tip"] == (100, 100)
+    play(t, det((106, 100), TAIL))     # 6 px off: counting starts again there
+    assert t.candidates[0]["tip"] == (106, 100)
+    assert t.candidates[0]["hits"] == 3
+    assert play(t, det((106, 100), TAIL), times=4) == []
+    [dart] = play(t, det((106, 100), TAIL))
+    assert dart["tip"] == (106, 100) and dart["hidden"] is False
+
+
+def test_a_first_seen_tip_near_the_guess_still_replaces_it():
+    t = DartTracker()
+    play(t, det((100, 100), TAIL, hidden=True))
+    play(t, det((103, 100), TAIL))
+    assert t.candidates[0]["tip"] == (103, 100)
+
+
+def test_a_missed_picture_does_not_move_the_place():
+    t = DartTracker()
+    play(t, det((100, 100), TAIL))
+    play(t)
+    play(t, det((103, 100), TAIL))
+    assert t.candidates[0]["tip"] == (100, 100)
+
+
+def test_a_sliding_tip_with_a_steady_tail_is_not_scored():
+    t = DartTracker()
+    for i in range(config.WHOLE_HIDDEN_FRAMES - 1):
+        assert play(t, det((100 + 10 * i, 100), TAIL)) == []
+
+
+def test_a_shape_seen_one_picture_in_three_is_not_an_ordinary_dart():
+    t = DartTracker()
+    for _ in range(20):
+        assert play(t, det((100, 100), TAIL)) == []
+        assert play(t, times=2) == []
 
 
 def test_the_candidate_tail_does_not_drift():
@@ -182,13 +217,22 @@ def test_a_third_missed_picture_drops_the_candidate():
     assert len(play(t, d)) == 1
 
 
-def test_missed_pictures_are_not_seen_tips():
+def test_a_missed_picture_starts_the_six_again():
     t = DartTracker()
     d = det((100, 100), TAIL)
-    play(t, d, times=3)
-    play(t, times=2)
-    assert play(t, d, times=2) == []
-    assert len(play(t, d)) == 1
+    play(t, d, times=5)
+    play(t)
+    assert play(t, d, times=5) == []
+    [dart] = play(t, d)
+    assert dart["hidden"] is False
+
+
+def test_after_a_miss_the_thirty_use_only_the_tips_counted_now():
+    t = DartTracker()
+    play(t, det((100, 100), TAIL), times=3)
+    play(t)
+    [dart] = play(t, det((125, 100), TAIL, hidden=True), times=27)
+    assert dart["hidden"] is True and dart["tip"] == (125, 100)
 
 
 def test_a_candidate_without_tail_is_dropped_at_the_first_miss():
@@ -354,6 +398,27 @@ def test_a_new_dart_far_off_is_not_claimed_while_the_scored_one_is_missing():
     t = DartTracker()
     seen_dart(t)
     assert len(play(t, det((300, 300), (300, 240)), times=6)) == 1
+
+
+@pytest.mark.parametrize("apart", [5, 11])
+def test_a_lone_own_tip_beats_another_darts_tail(apart):
+    """B's flight lies over A's: A shows as a tip only, B whole."""
+    t = DartTracker()
+    a = seen_dart(t, (100, 100), (100, 40))
+    own = det((101, 100))
+    other = det((130, 100), (100 + apart, 40))
+    [b] = play(t, own, other, times=6)
+    assert b["tip"] == (130, 100)
+    assert play(t, own, other, times=40) == []
+    assert t.count == 2
+    assert a["tail"] == (100, 40)
+
+
+def test_a_lone_tip_goes_to_the_nearer_of_a_tailed_and_a_tailless_dart():
+    t = DartTracker()
+    tailed, bare = play(t, det((100, 100), (100, 40)), det((116, 100)), times=6)
+    claimed = t._claim([tailed, bare], [det((111, 100))], [0])
+    assert [dart for dart, _ in claimed] == [bare]
 
 
 # Removed darts

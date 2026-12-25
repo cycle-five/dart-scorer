@@ -219,16 +219,19 @@ def pick_forced(detections, confirmed, exclusion_radius):
 class DartTracker:
     """Decides which detections are newly landed darts.
 
-    Detections arrive every frame. A new dart is reported once, after its
-    detection has held still for config.SCORER_CONFIRM_FRAMES frames; a
-    detection that flickers (a dart in flight, a flight end, a hand) never
-    is. Darts already scored are matched by position so they are not
-    reported again, even when another dart lands a few pixels away.
+    Detections arrive every frame. A new dart is reported once. An ordinary
+    one needs config.SCORER_CONFIRM_FRAMES pictures with its tip seen in one
+    place and none missing, so a detection that flickers (a dart in flight, a
+    flight end, a hand) is not one. Darts already scored are matched by
+    position so they are not reported again, even when another dart lands a
+    few pixels away.
 
     A detection may carry the dart's "tail" and "hidden" (the tip is covered
     and "tip" is a guess). A dart is known by its tail as well as its tip. A
-    hidden one waits config.WHOLE_HIDDEN_FRAMES pictures to be scored, and one
-    with a tail may miss a few pictures while it waits.
+    dart whose tip is not seen well enough is scored as hidden once it has
+    been found in config.WHOLE_HIDDEN_FRAMES pictures; with a tail it may be
+    missing for up to config.WHOLE_MISSED_FRAMES pictures in a row, without
+    one for none.
 
     A scored dart can be removed (it was not a dart); its place is then
     ignored until the round ends.
@@ -245,8 +248,10 @@ class DartTracker:
         # held still, instead of from whichever single frame confirmed it.
         self.score_fn = score_fn
         self.confirmed = {}    # ordinal (1..) -> detection dict
-        # [{"tip", "tail", "hits", "missed",
+        # [{"tip", "tail", "hits", "missed", "on_tip",
         #   "seen": [tips], "guessed": [tips], "det"}]
+        # "hits": pictures it was found in. "seen": seen tips that count
+        # towards an ordinary dart. "on_tip": "tip" is a seen one.
         self.candidates = []
         self.removed = []      # detection dicts taken out of this round
 
@@ -418,23 +423,30 @@ class DartTracker:
     def _claim(self, darts, detections, free):
         """Give each dart the nearest detection that can be it.
 
-        Darts and detections whose tails agree are paired first, nearest
-        first, so that another dart's guess cannot take a dart's own place.
+        First the sure pairs, nearest first: tails that agree, and a
+        detection without a tail at a dart's tip. So another dart's guess or
+        tail cannot take a dart's own place. Then the rest, dart by dart.
         Takes the indices used out of `free`; returns (dart, detection) pairs.
         """
         darts = list(darts)
-        tails = []
+        # With no tails at all there are no sure pairs: dart by dart only.
+        tailed = any(x.get("tail") is not None for x in (*darts, *detections))
+        sure = []
         for n, dart in enumerate(darts):
-            if dart["tip"] is None or dart.get("tail") is None:
+            if not tailed or dart["tip"] is None:
                 continue
             for i in free:
                 tail = detections[i].get("tail")
-                if tail is not None:
+                if tail is None:
+                    d = self._dist(dart["tip"], detections[i]["tip"])
+                elif dart.get("tail") is not None:
                     d = self._dist(dart["tail"], tail)
-                    if d <= self.match_radius:
-                        tails.append((d, n, i))
+                else:
+                    continue
+                if d <= self.match_radius:
+                    sure.append((d, n, i))
         claimed, done = [], set()
-        for _, n, i in sorted(tails):
+        for _, n, i in sorted(sure):
             if n not in done and i in free:
                 done.add(n)
                 free.remove(i)
@@ -498,11 +510,12 @@ class DartTracker:
                 free.remove(best)
                 survivors.append(self._seen_again(cand, detections[best]))
             elif cand["tail"] is not None and cand["missed"] < config.WHOLE_MISSED_FRAMES:
-                survivors.append({**cand, "missed": cand["missed"] + 1})
+                # The six seen tips of an ordinary dart start again.
+                survivors.append({**cand, "missed": cand["missed"] + 1, "seen": []})
         for i in free:
             det = detections[i]
             fresh = {"tip": det["tip"], "tail": det.get("tail"), "hits": 0,
-                     "seen": [], "guessed": []}
+                     "on_tip": False, "seen": [], "guessed": []}
             survivors.append(self._seen_again(fresh, det))
         self.candidates = survivors
 
@@ -533,19 +546,20 @@ class DartTracker:
         return new
 
     def _seen_again(self, cand, det):
-        """The candidate after one more picture. Its place does not drift,
-        except that the first seen tip replaces a guess, and the first tail
-        met is kept."""
+        """The candidate after one more picture. Its place stays, except that
+        the first seen tip replaces a guess, and a seen tip too far off starts
+        the count again from there. The first tail met is kept."""
         tip, seen, guessed = cand["tip"], cand["seen"], cand["guessed"]
+        on_tip = cand["on_tip"]
         if det.get("hidden"):
             guessed = guessed + [self._exact_tip(det)]
         else:
-            if not seen:
-                tip = det["tip"]
+            if not on_tip or self._dist(tip, det["tip"]) > self.confirm_radius:
+                tip, on_tip, seen = det["tip"], True, []
             seen = seen + [self._exact_tip(det)]
         tail = cand["tail"] if cand["tail"] is not None else det.get("tail")
         return {"tip": tip, "tail": tail, "hits": cand["hits"] + 1, "missed": 0,
-                "seen": seen, "guessed": guessed, "det": det}
+                "on_tip": on_tip, "seen": seen, "guessed": guessed, "det": det}
 
 
 class YOLODartDetector:
