@@ -17,11 +17,12 @@ from pathlib import Path
 from . import config
 from . import dartlabels
 from . import playlabels
+from .record import MAX_ROUND_DARTS
 
 CHECK_VERSION = 1  # of the questions and rules that made a line
 STATES = ("labelled", "no_darts", "open")
 BY = ("haiku", "sonnet", "click")  # who settled a tip
-REASONS = ("record", "hidden", "unmarked", "unsure", "unanswered")  # why open, most wanted first
+REASONS = ("record", "hidden", "unmarked", "unsure", "short", "unanswered")  # why open, most wanted first
 ENLARGE = 8  # an answer's x, y are pixels of the spot enlarged this many times
 
 
@@ -159,10 +160,29 @@ def spoken_for(round_: dict, new: dict, old: dict) -> set[int]:
     return spoken | (cleared & frames.keys()) | {p["picture"] for p in trained_on}
 
 
-def stands(round_: dict, line: dict) -> bool:
-    """Whether a current line still decides its picture: not open, and the record,
-    which may have been edited since, holds nothing against its tips."""
-    return (line["state"] != "open"
+def person_says(round_: dict, new: dict, old: dict) -> dict[int, list[tuple] | None]:
+    """Per picture, the tips a person's labels put there (`known_tips`), or None
+    where a person says a dart is gone: such a picture gets no automatic label."""
+    gone = dartlabels.gone_pictures(round_, dartlabels.labels_for_round(round_, new, old))
+    return {**known_tips(round_, new, old), **dict.fromkeys(gone)}
+
+
+def agrees(line: dict, said: dict) -> bool:
+    """Whether a line holds every tip a person's word puts on its picture, one for
+    one within `AUTO_SAME_DART_PX`. `said` is `person_says` of the line's round: a
+    click on an earlier picture counts, and so does one made after the run."""
+    tips = said.get(line["picture"], [])
+    if tips is None:
+        return False
+    found = _pairs(tips, [(t["x"], t["y"]) for t in line["tips"]], config.AUTO_SAME_DART_PX)
+    return len(found) == len(tips)
+
+
+def stands(round_: dict, line: dict, said: dict) -> bool:
+    """Whether a current line still decides its picture: not open, not against a
+    person's word, and the record, which may have been edited since, holds nothing
+    against its tips."""
+    return (line["state"] != "open" and agrees(line, said)
             and not record_doubts(round_, line["picture"], line["tips"]))
 
 
@@ -172,14 +192,102 @@ def for_the_owner(line: dict) -> bool:
     Yes where the picture is clear and only the record differs, and where a tip was
     never visible, which only a person can teach.
     """
-    return line["state"] == "open" and (line["reasons"] == ["record"]
-                                        or "hidden" in line["reasons"])
+    reasons = [r for r in line["reasons"] if r != "short"]  # which hides nothing
+    return line["state"] == "open" and (reasons == ["record"] or "hidden" in reasons)
 
 
-def usable(round_: dict, auto: dict[int, dict], spoken: set[int]) -> list[dict]:
+def _right_as_a_round(round_: dict, picture: int, tips: list[dict]) -> bool:
+    """Whether the record is right about these tips, if not about when.
+
+    Every dart the record puts in the picture has a tip of its own, and every
+    further tip is another live dart of the round, scored only after the picture
+    was taken. One for one within `SCORER_MATCH_RADIUS_PX`; a dart added by hand
+    has no point, and stands for one tip that no recorded point explains.
+    """
+    holder = next(d for d in round_["darts"] if d["id"] == picture)
+    live = [d for d in round_["darts"] if d["status"] != "deleted"]
+    inside = [d for d in live if dartlabels._contains(holder, d)]
+    points = [(t["x"], t["y"]) for t in tips]
+
+    def take(darts):
+        """Give each dart with a point its tip; the number that found none."""
+        recorded = [(d["tip_x"], d["tip_y"]) for d in darts if d["tip_x"] is not None]
+        found = _pairs(recorded, points, config.SCORER_MATCH_RADIUS_PX)
+        points[:] = [p for i, p in enumerate(points) if i not in found.values()]
+        return len(recorded) - len(found)
+
+    if take(inside):
+        return False
+    take([d for d in live if d not in inside])
+    by_hand = sum(d["tip_x"] is None for d in live)
+    return sum(d["tip_x"] is None for d in inside) <= len(points) <= by_hand
+
+
+def _owner_reason(round_: dict, line: dict) -> str | None:
+    """Why a current line is worth the owner's time now: "record", "hidden" or None.
+
+    The record is asked again, as it may have been edited since the run. Only its
+    "record" doubt counts ("unsure" alone leaves nothing for the owner to fix), and
+    not where the round as a whole is right (`_right_as_a_round`).
+    """
+    if line["state"] == "open":
+        if not for_the_owner(line):
+            return None
+        if "hidden" in line["reasons"]:
+            return "hidden"
+    if ("record" not in record_doubts(round_, line["picture"], line["tips"])
+            or _right_as_a_round(round_, line["picture"], line["tips"])):
+        return None
+    return "record"
+
+
+def needs_you(rounds: list[dict], label_store, auto: dict[int, dict]) -> dict:
+    """The rounds worth the owner's time, in the shape of `dartlabels.queue`.
+
+    `rounds` are newest first, and stay so; `label_store` is a
+    `dartlabels.LabelStore`. Each listed round has a `reason`; `more` is how many the limit left out.
+    """
+    found = []  # (reason, round)
+    for round_ in rounds:
+        reasons = {picture: _owner_reason(round_, line)
+                   for picture, line in current(round_, auto).items()}
+        reasons = {picture: why for picture, why in reasons.items() if why}
+        if not reasons:
+            continue
+        new, old = label_store.said_for(round_)
+        # most rounds have not been spoken of at all, and are spared the work
+        if old or any((new["darts"], new["pictures"], *new["cleared"].values())):
+            if label_store.status_for(round_)["round"] == "labelled":
+                continue
+            for picture in spoken_for(round_, new, old):
+                reasons.pop(picture, None)
+            # a line against a person's word is decided again, not a record mistake,
+            # and a picture with a dart said to be gone is not the owner's to look at
+            said, lines = person_says(round_, new, old), current(round_, auto)
+            reasons = {p: why for p, why in reasons.items()
+                       if said.get(p, []) is not None
+                       and (why != "record" or agrees(lines[p], said))}
+        if reasons:
+            found.append((min(reasons.values(), key=REASONS.index), round_))
+    listed = []
+    for reason, round_ in found[:config.AUTO_LIST_MAX]:
+        status = label_store.status_for(round_)
+        listed.append({"id": round_["id"], "session_id": round_["session_id"],
+                       "number": round_["number"],
+                       "pictures": len(dartlabels.pictures(round_)),
+                       "labelled": status["labelled"], "of": status["of"],
+                       "status": status["round"], "reason": reason})
+    counts = {"rounds": len(listed), "darts": sum(r["of"] for r in listed),
+              "labelled": sum(r["labelled"] for r in listed)}
+    return {"filter": "needs_you", "rounds": listed, "counts": counts,
+            "more": len(found) - len(listed)}
+
+
+def usable(round_: dict, auto: dict[int, dict], spoken: set[int], said: dict) -> list[dict]:
     """The automatic labels of this round that may be trained on."""
     return [line for picture, line in current(round_, auto).items()
-            if line["state"] == "labelled" and picture not in spoken and stands(round_, line)]
+            if line["state"] == "labelled" and picture not in spoken
+            and stands(round_, line, said)]
 
 
 # -- the spots ----------------------------------------------------------------
@@ -425,6 +533,9 @@ def record_doubts(round_: dict, picture: int, tips: list[dict]) -> set[str]:
     dart's recorded tip has none of them within `SCORER_MATCH_RADIUS_PX`, one for
     one (a dart added by hand has no point, and only counts). "unsure": two tips
     are that close and the record's points do not back both of them.
+    "short": the round does not hold `MAX_ROUND_DARTS` live darts, or one added by
+    hand (no point) is placed after this picture. A dart the scorer missed may be
+    on the picture and hidden, and then nothing else can object.
     """
     holder = next(d for d in round_["darts"] if d["id"] == picture)
     darts = [d for d in round_["darts"]
@@ -433,6 +544,10 @@ def record_doubts(round_: dict, picture: int, tips: list[dict]) -> set[str]:
     points = [(t["x"], t["y"]) for t in tips]
     found = _pairs(recorded, points, config.SCORER_MATCH_RADIUS_PX)
     doubts = set()
+    live = [d for d in round_["darts"] if d["status"] != "deleted"]
+    if len(live) != MAX_ROUND_DARTS or any(
+            d["tip_x"] is None and not dartlabels._contains(holder, d) for d in live):
+        doubts.add("short")
     if len(points) != len(darts) or len(found) < len(recorded):
         doubts.add("record")
     backed = set(found.values())
@@ -446,12 +561,12 @@ def verdict(tips: list[dict], open_reasons: list[str],
             count: dict | None) -> tuple[str, list[str]]:
     """A picture's (state, reasons). `count` is the answer to the last question.
 
-    None means it was not answered, which matters only when nothing else is open:
-    an open picture is not counted.
+    None means it was not answered, which matters only when nothing else is open
+    but "short": an open picture is not counted, and a short round's is.
     """
     reasons = set(open_reasons)
     if count is None:
-        if not reasons:
+        if reasons <= {"short"}:
             reasons.add("unanswered")
     else:
         if not count["every_dart_marked"]:

@@ -178,7 +178,8 @@ def render_card(versions: list[dict], repo_id: str) -> str:
     starred = False
     for v in _newest_first(versions):
         fr = v.get("frames")
-        frames = f"{fr.get('click')} / {fr.get('play')}" if isinstance(fr, dict) else "-"
+        frames = (f"{fr.get('click')} / {fr.get('play')} / {fr.get('auto', 0)}"
+                  if isinstance(fr, dict) else "-")
         if isinstance(fr, dict) and fr.get("include_unverified") is True:
             frames += " *"
             starred = True
@@ -221,10 +222,13 @@ def render_card(versions: list[dict], repo_id: str) -> str:
         "",
         "## Versions",
         "",
-        "Training frames are the frames of the training split, counted as click / play. "
-        "End to end is the share of darts scored right on held-out frames.",
+        "Training frames are the frames of the training split, counted as "
+        "click / play / auto. "
+        "End to end is the share of darts scored right on held-out frames. "
+        "Auto counts pictures labelled by the previous tip model and checked by Claude, "
+        "not by a person; no test picture is one.",
         "",
-        "| tag | date | training frames (click / play) | end to end | snapshot | verified | note |",
+        "| tag | date | training frames (click / play / auto) | end to end | snapshot | verified | note |",
         "| --- | --- | --- | --- | --- | --- | --- |",
         *rows,
         "",
@@ -275,13 +279,18 @@ def check_training(trained_on: dict | None, weights_sha: str, manifest: "Manifes
 
 
 def clean_frames(frames) -> dict | None:
-    """{"click": int, "play": int} (plus include_unverified when true), or None."""
+    """{"click": int, "play": int} (plus "auto": int when there is one, and
+    include_unverified when true), or None."""
     def whole(x):
         return isinstance(x, int) and not isinstance(x, bool)
     if not isinstance(frames, dict) or not whole(frames.get("click")) \
             or not whole(frames.get("play")):
         return None
     out = {"click": frames["click"], "play": frames["play"]}
+    if "auto" in frames:   # only a dataset that used automatic labels has it
+        if not whole(frames["auto"]):
+            return None
+        out["auto"] = frames["auto"]
     if frames.get("include_unverified") is True:
         out["include_unverified"] = True
     return out

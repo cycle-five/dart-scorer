@@ -770,3 +770,290 @@ def test_builder_and_label_store_give_the_same_tips_on_every_kind_of_round(tmp_p
     frames, _ = _collect(db)
     got = {s: sorted((t["tip_x"], t["tip_y"]) for t in f["darts"]) for s, f in frames.items()}
     assert got == want
+
+
+# -- automatic labels ----------------------------------------------------------------
+
+def _auto(db, picture, tips=None, state="labelled", size=(8, 6), covered=False, frame=None):
+    """Append one automatic line for a dart's picture, as `autolabel` writes it.
+    By default the tips are those the record holds for that picture."""
+    from dartscorer import autolabels, record
+
+    def find():
+        return next(r for r in record.read_label_rounds(db)
+                    if any(d["id"] == picture for d in r["darts"]))
+
+    round_ = find()
+    # automatic labels count only in a round of three: record the darts no picture shows
+    rec = record.Record(db)
+    for _ in range(sum(d["status"] != "deleted" for d in round_["darts"]), 3):
+        rec.add_scored_dart(round_["id"], segment="S20", tip=(7, 0), yolo_confidence=0.9,
+                            geo_confidence=1.0, geo_agrees=True, frame_path=None)
+    rec._db.close()
+    round_ = find()
+    if tips is None:
+        tips = [(1, 1), (5, 4)][:1 + [d["id"] for d in round_["darts"]].index(picture)]
+    tips = [{"x": x, "y": y, "covered": covered, "by": "haiku"} for x, y in tips]
+    if state != "labelled":
+        tips = []
+    made = autolabels.make_line(round_, picture, size, state, tips,
+                                ["unsure"] if state == "open" else [], ["w"], 1.0)
+    if frame is not None:
+        made["frame"] = frame
+    path = autolabels.labels_path_for(db)
+    autolabels.append(path, [made], autolabels.read(path))
+    return path
+
+
+def _auto_stem(dart_id):
+    return tipdata.play_stem(1796082569 + dart_id * 5, 8, 6)
+
+
+def _mixed(tmp_path, n_owned=10, n_auto_only=3):
+    """Rounds of two darts. The owner labelled the first picture of the first
+    `n_owned` rounds; `autolabel` labelled every round's second picture.
+    Returns (db, rounds)."""
+    db, rounds = _two_dart_rounds(tmp_path, n_owned + n_auto_only)
+    for a, _, rid in rounds[:n_owned]:
+        _save_new(db, rid, a, [_lab(a, (1, 1))])
+    for _, b, _ in rounds:
+        _auto(db, b)
+    return db, rounds
+
+
+def _build(monkeypatch, tmp_path, db, *extra):
+    """Run main on the record; returns ({split: stems}, tips.json)."""
+    tip = _run_main(monkeypatch, tmp_path, tmp_path / "play_labels.jsonl",
+                    "--db", str(db), *extra)
+    splits = {s: {p.stem for p in (tip / s / "images").iterdir()}
+              for s in ("train", "val", "test")}
+    return splits, json.loads((tip / "tips.json").read_text())
+
+
+def _rounds_of(rounds, stems):
+    """The record round ids that the pictures with these stems belong to."""
+    return {rid for a, b, rid in rounds if {_auto_stem(a), _auto_stem(b)} & stems}
+
+
+def test_automatic_pictures_go_to_train_only(tmp_path, monkeypatch, capsys):
+    db, rounds = _mixed(tmp_path)
+    splits, data = _build(monkeypatch, tmp_path, db)
+    seconds = {_auto_stem(b) for _, b, _ in rounds}
+    used = splits["train"] & seconds
+    assert used and not (splits["val"] | splits["test"]) & seconds
+    assert splits["val"] and splits["test"]
+    # the rounds the owner never looked at are all in
+    assert {_auto_stem(b) for _, b, _ in rounds[10:]} <= used
+    stem = _auto_stem(rounds[-1][1])
+    assert data["frames"][stem]["darts"] == [
+        {"tip_x": 1, "tip_y": 1, "segment": None, "auto": True},
+        {"tip_x": 5, "tip_y": 4, "segment": None, "auto": True}]
+    tip = tmp_path / "tip"
+    assert len((tip / "train" / "labels" / f"{stem}.txt").read_text().splitlines()) == 2
+    out = capsys.readouterr().out
+    assert f"Automatic pictures used: {len(used)} in {len(used)} rounds (0 with a covered tip)" in out
+    assert f"train {len(splits['train']):5d} frames" in out
+    assert "rounds shared between splits: 0" in out
+
+
+def test_the_split_of_the_owners_pictures_does_not_move(tmp_path, monkeypatch):
+    db, _ = _mixed(tmp_path)
+    with_auto, _ = _build(monkeypatch, tmp_path, db)
+    without, _ = _build(monkeypatch, tmp_path, db, "--no-auto")
+    assert with_auto["val"] == without["val"] and with_auto["test"] == without["test"]
+    assert without["train"] < with_auto["train"]
+
+
+def test_no_automatic_picture_from_a_val_or_test_round(tmp_path, monkeypatch, capsys):
+    db, rounds = _mixed(tmp_path)
+    splits, _ = _build(monkeypatch, tmp_path, db)
+    tested = _rounds_of(rounds, splits["val"] | splits["test"])
+    assert tested and not tested & _rounds_of(rounds, splits["train"])
+    out = capsys.readouterr().out
+    assert f"skipped {len(tested):5d}  round is in val or test  (auto)" in out
+
+
+def test_holdout_day_keeps_automatic_pictures_out(tmp_path, monkeypatch, capsys):
+    from dartscorer.record import Record
+
+    db, rounds = _mixed(tmp_path, n_owned=8, n_auto_only=2)
+    a, b, _ = rounds[-1]                      # a round only autolabel knows, days later
+    rec = Record(db)
+    rec._db.execute("UPDATE darts SET created_at = created_at + 864000 WHERE id IN (?, ?)", (a, b))
+    rec._db.commit()
+    rec._db.close()
+    _auto(db, b)                              # the newest line carries the new time
+    from dartscorer import autolabels
+    path = autolabels.labels_path_for(db)
+    later = tipdata.play_stem(1796082569 + b * 5 + 864000, 8, 6)
+    assert autolabels.read(path)[b]["taken_at"] == 1796082569 + b * 5 + 864000
+    day = tipdata.stem_day(later)
+    splits, data = _build(monkeypatch, tmp_path, db, "--holdout-from", day)
+    assert later not in data["frames"]
+    assert _auto_stem(rounds[-2][1]) in splits["train"]
+    assert "skipped     1  on or after the holdout day  (auto)" in capsys.readouterr().out
+
+
+def test_a_picture_the_owner_labelled_skipped_or_cleared_never_uses_its_automatic_label(tmp_path):
+    db, rounds = _two_dart_rounds(tmp_path, 5)
+    (a1, b1, r1), (a2, b2, r2), (a3, b3, r3), (a4, b4, r4), (a5, b5, _) = rounds
+    for _, b, _ in rounds:
+        _auto(db, b)
+    _save_new(db, r1, b1, [_lab(b1, (5, 4))])                               # labelled
+    _save_new(db, r2, b2, [], picture_state="excluded")                     # skipped
+    _save_new(db, r3, b3, [_lab(b3, (5, 4))])
+    _save_new(db, r3, b3, [_lab(b3, None, state="cleared")], "cleared")     # cleared
+    _old_line(db, r4, b4, _frame_name(db, b4), [{"x": 7, "y": 5, "segment": None}])
+    frames, skipped = _collect_auto(db)
+    assert set(frames) == {_auto_stem(b5)} and not skipped
+    assert frames[_auto_stem(b5)]["origin"] == "auto"
+
+
+def _collect_auto(db, **kw):
+    return build.collect_auto_frames(db.parent / "auto_labels.jsonl",
+                                     db.parent / "dart_labels.jsonl",
+                                     db.parent / "play_labels.jsonl", db, **kw)
+
+
+def test_no_auto_and_no_covered(tmp_path, monkeypatch, capsys):
+    db, rounds = _mixed(tmp_path, n_owned=8, n_auto_only=3)
+    open_, plain, under = (r[1] for r in rounds[8:])
+    _auto(db, open_, state="open")
+    _auto(db, under, covered=True)
+    splits, data = _build(monkeypatch, tmp_path, db)
+    assert _auto_stem(open_) not in data["frames"]
+    assert data["frames"][_auto_stem(under)]["darts"][0]["covered"] is True
+    assert data["sources"]["covered_tips"] == 2
+    assert "(1 with a covered tip)" in capsys.readouterr().out
+
+    splits, data = _build(monkeypatch, tmp_path, db, "--no-covered")
+    assert _auto_stem(under) not in data["frames"] and _auto_stem(plain) in splits["train"]
+    assert data["sources"]["covered_tips"] == 0
+    assert "covered tip  (auto)" in capsys.readouterr().out
+
+    splits, data = _build(monkeypatch, tmp_path, db, "--no-auto")
+    assert _auto_stem(plain) not in data["frames"]
+    assert "Automatic" not in capsys.readouterr().out
+
+
+def test_a_line_for_another_frame_or_size_is_skipped(tmp_path):
+    db, rounds = _two_dart_rounds(tmp_path, 3)
+    _auto(db, rounds[0][1], frame="frames/1/gone.jpg")
+    _auto(db, rounds[1][1], size=(16, 12))
+    _auto(db, rounds[2][1])
+    frames, skipped = _collect_auto(db)
+    assert set(frames) == {_auto_stem(rounds[2][1])}
+    assert skipped == {"size changed": 1}
+
+
+def test_an_automatic_picture_with_an_owners_stem_is_skipped(tmp_path, monkeypatch, capsys):
+    db, ((_, b, _),) = _two_dart_rounds(tmp_path, 1)
+    _auto(db, b)
+    # an old label for a dart the record does not hold, taken at the same moment
+    other = line(dart_id=999, taken_at=1796082569 + b * 5,
+                 tips=[{"x": 2, "y": 2, "segment": "S1"}]) | {"frame": "frames/1/r0d0.jpg"}
+    (tmp_path / "play_labels.jsonl").write_text(json.dumps(other) + "\n")
+    _, data = _build(monkeypatch, tmp_path, db)
+    assert data["frames"][_auto_stem(b)]["darts"][0]["tip_x"] == 2
+    assert "skipped     1  duplicate stem  (auto)" in capsys.readouterr().out
+
+
+def test_sources_name_the_file_its_hash_and_the_counts(tmp_path, monkeypatch, capsys):
+    db, rounds = _two_dart_rounds(tmp_path, 3)
+    for _, b, _ in rounds:
+        _auto(db, b)
+    path = tmp_path / "auto_labels.jsonl"
+    # two old pictures of rounds the record does not hold: the owner's part
+    # (one dart and two darts: each alone in its stratum, so both stay in train)
+    old = [line(dart_id=900 + i, round_id=900 + i, taken_at=1796000000.0 + i * 1000,
+                tips=[{"x": 2 + k, "y": 2, "segment": "S1"} for k in range(i + 1)])
+           | {"frame": "frames/1/r0d0.jpg"}
+           for i in range(2)]
+    (tmp_path / "play_labels.jsonl").write_text("".join(json.dumps(x) + "\n" for x in old))
+    _, data = _build(monkeypatch, tmp_path, db)
+    sources = data["sources"]
+    assert sources["frames"] == {"click": 0, "play": 2, "auto": 3}
+    assert sources["covered_tips"] == 0 and sources["guessed_tips"] == 0
+    assert sources["labels"][-1] == {"path": str(path), "sha256": _sha(path)}
+    assert "Next: uv run train --tip --epochs 40" in capsys.readouterr().out
+
+
+def test_fewer_automatic_pictures_than_the_owners_suggest_the_usual_training(
+        tmp_path, monkeypatch, capsys):
+    db, _ = _mixed(tmp_path, n_owned=10, n_auto_only=0)
+    _build(monkeypatch, tmp_path, db)
+    assert capsys.readouterr().out.rstrip().endswith("Next: uv run train --tip")
+
+
+def test_without_the_file_the_output_is_as_before(tmp_path, monkeypatch, capsys):
+    db, _ = _mixed(tmp_path)
+    tips = tmp_path / "tip" / "tips.json"
+    _build(monkeypatch, tmp_path, db, "--no-auto")
+    left_out = tips.read_bytes()
+    capsys.readouterr()
+    (tmp_path / "auto_labels.jsonl").unlink()
+    _, data = _build(monkeypatch, tmp_path, db)
+    assert tips.read_bytes() == left_out
+    assert "auto" not in data["sources"]["frames"] and "covered_tips" not in data["sources"]
+    assert "Automatic" not in capsys.readouterr().out
+
+
+def test_a_named_automatic_label_file_that_is_not_there_stops(tmp_path, monkeypatch):
+    db, _ = _mixed(tmp_path)
+    with pytest.raises(SystemExit) as stopped:
+        _build(monkeypatch, tmp_path, db, "--auto-labels", str(tmp_path / "none.jsonl"))
+    message = str(stopped.value.code)
+    assert "none.jsonl" in message and "\n" not in message
+    assert not (tmp_path / "tip").exists()
+
+
+def test_collected_frames_in_val_and_test_beside_automatic_pictures(
+        tmp_path, monkeypatch, capsys):
+    path = _collector_frames(tmp_path, n=10)
+    recs = [json.loads(x) for x in path.read_text().splitlines()]
+    for i, rec in enumerate(recs):     # the dart moves each time: ten rounds, not one
+        rec["darts"][0].update(tip_x=1 + 5 * (i % 2), tip_y=1 + 3 * (i % 2))
+    path.write_text("".join(json.dumps(r) + "\n" for r in recs))
+    db, rounds = _mixed(tmp_path)
+    splits, _ = _build(monkeypatch, tmp_path, db)
+    collected = {s for s in splits["val"] | splits["test"] if s.startswith("20260101")}
+    assert collected
+    assert splits["train"] & {_auto_stem(b) for _, b, _ in rounds}
+    assert "rounds shared between splits: 0" in capsys.readouterr().out
+
+
+def test_no_play_and_a_missing_record_use_no_automatic_labels(tmp_path, monkeypatch, capsys):
+    _collector_frames(tmp_path, n=2)
+    db, _ = _mixed(tmp_path)
+    for extra in (["--db", str(db), "--no-play"],
+                  ["--db", str(tmp_path / "typo.db"),
+                   "--auto-labels", str(tmp_path / "auto_labels.jsonl")]):
+        tip = _run_main(monkeypatch, tmp_path, tmp_path / "play_labels.jsonl", *extra)
+        sources = json.loads((tip / "tips.json").read_text())["sources"]
+        assert "auto" not in sources["frames"] and len(sources["labels"]) == 1
+    assert "Automatic" not in capsys.readouterr().out
+
+
+def test_an_automatic_label_file_that_changes_while_building_aborts(tmp_path, monkeypatch):
+    db, _ = _mixed(tmp_path)
+    real = build.collect_auto_frames
+
+    def racing(path, *a, **kw):
+        out = real(path, *a, **kw)
+        with open(path, "a") as f:
+            f.write("\n")
+        return out
+
+    monkeypatch.setattr(build, "collect_auto_frames", racing)
+    with pytest.raises(SystemExit) as e:
+        _build(monkeypatch, tmp_path, db)
+    assert "changed while" in str(e.value)
+    assert not (tmp_path / "tip").exists()
+
+
+def test_stats_with_automatic_pictures_writes_nothing(tmp_path, monkeypatch, capsys):
+    db, _ = _mixed(tmp_path)
+    tip = _run_main(monkeypatch, tmp_path, tmp_path / "play_labels.jsonl",
+                    "--db", str(db), "--stats")
+    assert not tip.exists()
+    assert "Automatic pictures used:" in capsys.readouterr().out

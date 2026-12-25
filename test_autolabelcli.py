@@ -90,6 +90,12 @@ class FakeClient:
         return autocheck.Reply(json.dumps(answer), "end_turn", 1000, 100)
 
 
+def _unpictured(rec, rid):
+    """A recorded dart that no picture shows."""
+    rec.add_scored_dart(rid, segment="S20", tip=(5, 5), yolo_confidence=0.9,
+                        geo_confidence=1.0, geo_agrees=True, frame_path=None)
+
+
 class Run:
     """A record in `tmp_path` with drawn pictures, and `main` on it."""
 
@@ -108,8 +114,11 @@ class Run:
         self.frames.mkdir(parents=True)
         self.rec._db.close()
 
-    def round(self, tips=TIPS, colours=None):
-        """One round; picture i shows darts 0..i. Returns the dart ids."""
+    def round(self, tips=TIPS, colours=None, full=True):
+        """One round; picture i shows darts 0..i. Returns the dart ids.
+
+        `full` makes up the record's three with darts no picture shows, recorded
+        ones thrown after the others."""
         rec = record.Record(self.db)
         rid = rec.start_round(self.session)
         ids = []
@@ -121,6 +130,8 @@ class Run:
             ids.append(rec.add_scored_dart(
                 rid, segment="S20", tip=tip, yolo_confidence=0.9, geo_confidence=1.0,
                 geo_agrees=True, frame_path=f"frames/{self.session}/{name}")["id"])
+        for _ in range(len(tips), 3 if full else 0):
+            _unpictured(rec, rid)
         rec._db.close()
         return ids
 
@@ -193,6 +204,7 @@ def test_a_round_of_three_is_labelled_and_written(run):
     assert "3 new pictures, about 3 spots to check" in run.said
     assert "3 pictures labelled automatically, less than $0.01 spent" in run.said
     assert "Traceback" not in run.said
+    assert "needs_you" not in run.said  # nothing to look at, so no address
 
 
 def test_the_question_names_the_money_and_the_limit(run):
@@ -268,12 +280,64 @@ def test_open_pictures_are_tried_again_free_of_charge(run):
     assert [run.lines()[i]["state"] for i in ids] == ["open", "open"]
     assert run.lines()[ids[0]]["reasons"] == ["record", "hidden"]
     assert "0 pictures labelled automatically, 1 round worth a look, less than" in run.said
+    assert run.text[-1] == "http://127.0.0.1:8766/label?filter=needs_you"
     run.click(ids[0], ids[0], TIPS[0], seen=False)
     run.client.calls.clear()
     assert run() == 0
     line = run.lines()[ids[1]]
     assert line["state"] == "labelled" and _xy(line) == TIPS[:2]
     assert "tip" not in run.client.calls
+
+
+def test_a_later_click_on_an_earlier_picture_has_the_later_ones_decided_again(run):
+    ids = run.round()
+    assert run() == 0
+    moved = (TIPS[0][0] + 10, TIPS[0][1])
+    run.click(ids[0], ids[0], moved)
+    run.client.calls.clear()
+    assert run() == 0, run.said
+    for picture in ids[1:]:
+        line = run.lines()[picture]
+        assert [t for t in line["tips"] if t["by"] == "click"][0]["x"] == moved[0], line
+
+
+def test_a_dart_said_to_be_gone_leaves_the_later_pictures_open_and_quiet(run):
+    ids = run.round()
+    assert run() == 0
+    round_ = record.read_label_rounds(run.db)[0]
+    dartlabels.save(run.dir / "dart_labels.jsonl", round_, ids[1],
+                    {"width": WIDTH, "height": HEIGHT, "picture": None,
+                     "darts": [{"dart_id": ids[0], "state": "gone"}]})
+    run.client.calls.clear()
+    assert run() == 0, run.said
+    line = run.lines()[ids[2]]
+    assert (line["state"], line["reasons"]) == ("open", ["unsure"])
+    assert "worth a look" not in run.said and "count" not in run.client.calls
+
+
+def test_a_short_round_is_counted_but_not_labelled_until_the_dart_is_added(run):
+    ids = run.round(tips=TIPS[:2], full=False)
+    assert run() == 0, run.said
+    assert [(run.lines()[i]["state"], run.lines()[i]["reasons"]) for i in ids] == [
+        ("open", ["short"])] * 2
+    assert run.client.calls.count("count") == 2
+    assert "worth a look" not in run.said
+    rec = record.Record(run.db)
+    rec.add_missed_dart(1, "s20", position=2)          # thrown between the two
+    rec._db.close()
+    run.client.calls.clear()
+    assert run(ask=lambda q: pytest.fail("asked")) == 0, run.said
+    # the first picture was taken before it; the second expects it and shows two tips
+    assert [(run.lines()[i]["state"], run.lines()[i]["reasons"]) for i in ids] == [
+        ("open", ["short"]), ("open", ["record"])]
+    assert not run.client.calls
+
+
+def test_the_address_comes_last_also_without_the_sample_sheet(run):
+    run.round(tips=TIPS[:2], colours=[BLUE, RED])
+    (run.dir / "auto_sample.jpg").mkdir()
+    assert run() == 0
+    assert run.text[-1] == "http://127.0.0.1:8766/label?filter=needs_you"
 
 
 def test_pictures_a_person_spoke_for_are_left_alone(run):
@@ -333,6 +397,7 @@ def test_the_record_withholds_a_label_until_its_false_dart_is_deleted(run):
 
     rec = record.Record(run.db)
     rec.delete(ids[2])
+    _unpictured(rec, 1)                                # the third throw
     rec._db.close()
     run.client.calls.clear()
     assert run() == 0, run.said
@@ -380,14 +445,18 @@ def test_tips_the_record_has_no_dart_for_hold_the_label_back(run, monkeypatch):
 
 
 def _usable(run):
+    nothing = dartlabels.read(run.dir / "none"), {}
     return [line["picture"] for r in record.read_label_rounds(run.db)
-            for line in autolabels.usable(r, run.lines(), set())]
+            for line in autolabels.usable(r, run.lines(), set(),
+                                          autolabels.person_says(r, *nothing))]
 
 
 def test_a_label_the_record_later_contradicts_is_decided_again(run):
     ids = run.round(tips=TIPS[:2])
     assert run() == 0 and _usable(run) == ids
     rec = record.Record(run.db)
+    filler = ids[-1] + 1
+    rec.delete(filler)
     missed = rec.add_missed_dart(1, "s20", position=1)["id"]     # both pictures had it
     rec._db.close()
     assert _usable(run) == []
@@ -399,6 +468,7 @@ def test_a_label_the_record_later_contradicts_is_decided_again(run):
 
     rec = record.Record(run.db)
     rec.delete(missed)
+    rec.restore(filler)
     rec._db.close()
     assert run() == 0, run.said
     assert _usable(run) == ids and not run.client.calls

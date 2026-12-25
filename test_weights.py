@@ -1034,7 +1034,7 @@ def test_unverified_frames_flag_is_kept_only_when_true(tmp_path):
     (v,) = json.loads(hub.commits[0]["versions.json"])["versions"]
     assert v["frames"] == {"click": 4, "play": 2, "include_unverified": True}
     card = hub.commits[0]["README.md"].decode()
-    assert "4 / 2 *" in card and "* includes frames whose tips were not clicked by a person" in card
+    assert "4 / 2 / 0 *" in card and "* includes frames whose tips were not clicked by a person" in card
     hub2 = FakeHub()
     _publish(hub2, tmp_path / "b", setup={"frames": {"click": 4, "play": 2, "include_unverified": False}})
     (v2,) = json.loads(hub2.commits[0]["versions.json"])["versions"]
@@ -1049,6 +1049,71 @@ def test_a_bad_frame_list_in_unverified_mode_is_dropped(tmp_path):
     assert v["frames"] is None
 
 
+# --- automatic pictures (frames.auto)
+
+AUTO_LABELS = "data/auto_labels.jsonl"
+AUTO_SENTENCE = ("Auto counts pictures labelled by the previous tip model and checked by "
+                 "Claude, not by a person; no test picture is one.")
+
+
+def test_clean_frames_keeps_auto():
+    assert weights.clean_frames({"click": 1, "play": 2, "auto": 3}) == \
+        {"click": 1, "play": 2, "auto": 3}
+
+
+@pytest.mark.parametrize("auto", ["3", 3.0, True, None])
+def test_clean_frames_refuses_a_bad_auto(auto):
+    assert weights.clean_frames({"click": 1, "play": 2, "auto": auto}) is None
+
+
+def test_clean_frames_without_auto_adds_none():
+    assert weights.clean_frames({"click": 1, "play": 2}) == {"click": 1, "play": 2}
+
+
+def test_card_shows_auto_and_zero_for_older_versions(tmp_path):
+    hub = FakeHub()
+    _publish(hub, tmp_path / "a")
+    _publish(hub, tmp_path / "b",
+             setup={"data": b"weights-v2", "frames": {"click": 40, "play": 7, "auto": 2800}})
+    card = hub.commits[1]["README.md"].decode()
+    assert "training frames (click / play / auto)" in card
+    assert "| 40 / 7 / 0 |" in card and "| 40 / 7 / 2800 |" in card
+    before_table = card.split("\n| tag |")[0].rstrip()
+    assert before_table.endswith(AUTO_SENTENCE)
+    assert "counted as click / play / auto." in before_table
+
+
+def test_automatic_count_goes_from_tips_json_to_the_published_version(tmp_path):
+    data = b"weights-v1"
+    run, w, ev, sha = _setup(tmp_path, data=data, with_trained=False)
+    labels = [{"path": p, "sha256": "a" * 64} for p in [*LABEL_PATHS, AUTO_LABELS]]
+    tips = tmp_path / "tips.json"
+    tips.write_text(json.dumps({"format": "box", "sources": {
+        "labels": labels, "frames": {"click": 40, "play": 7, "auto": 2800},
+        "covered_tips": 12}}))
+    weights.write_trained_on(run, tips, w, 1.0)
+    assert weights.read_trained_on(run)["frames"]["auto"] == 2800
+    doc = json.loads(ev.read_text())
+    doc["dataset_sha256"] = _sha(tips.read_bytes())
+    ev.write_text(json.dumps(doc))
+    t = os.path.getmtime(w) + 10
+    os.utime(ev, (t, t))
+    hub = FakeHub()
+    weights.publish(hub, "tip", w, manifest=_manifest({x["path"]: "a" * 64 for x in labels}),
+                    run_dir=run, eval_path=ev, repo_id=REPO, now=NOW)
+    (v,) = json.loads(hub.commits[0]["versions.json"])["versions"]
+    assert v["frames"] == {"click": 40, "play": 7, "auto": 2800}
+    assert "| 40 / 7 / 2800 |" in hub.commits[0]["README.md"].decode()
+
+
+@pytest.mark.parametrize("have", [{}, {AUTO_LABELS: "f" * 64}], ids=["missing", "changed"])
+def test_publish_refuses_when_the_automatic_label_file_is_not_the_snapshots(tmp_path, have):
+    labels = [{"path": p, "sha256": "a" * 64} for p in [*LABEL_PATHS, AUTO_LABELS]]
+    _refused(FakeHub(), tmp_path, r"auto_labels\.jsonl in snapshot .* is not the file",
+             manifest=_manifest({**{p: "a" * 64 for p in LABEL_PATHS}, **have}),
+             setup={"labels": labels})
+
+
 # --- M5/M6: what the card says
 
 def test_card_columns_and_unverified_rows(tmp_path):
@@ -1057,7 +1122,7 @@ def test_card_columns_and_unverified_rows(tmp_path):
     _publish(hub, tmp_path, manifest=_manifest(), unverified=True, note="first | try\nit",
              setup={"data": b"weights-v2"})
     card = hub.commits[1]["README.md"].decode()
-    assert "training frames (click / play)" in card
+    assert "training frames (click / play / auto)" in card
     rows = [r for r in card.splitlines() if r.startswith("| tip-v")]
     assert rows[0].endswith("| unchecked | no, see note | first / try it |")
     assert rows[1].endswith("| unchecked | no |  |")
@@ -1161,3 +1226,15 @@ def test_hfhub_commit_passes_the_parent(tmp_path):
     assert api_kwargs["parent_commit"] == "abc123"
     hub.commit({"a": b"1"}, "m", None)
     assert api_kwargs["parent_commit"] is None
+
+
+def test_train_tip_counts_jpeg_pictures_too(tmp_path, monkeypatch, capsys):
+    data = _tip_dataset(tmp_path, monkeypatch)
+    _stub_ultralytics(monkeypatch)
+    for split, names in (("train", ("a.png", "b.jpg", "c.jpg")), ("val", ("d.jpg",))):
+        (data / split / "images").mkdir(parents=True)
+        for name in names:
+            (data / split / "images" / name).write_bytes(b"x")
+    monkeypatch.setattr(weights, "write_trained_on", lambda *a, **k: None)
+    train.train_tip(epochs=1)
+    assert "Tip dataset: 3 train / 1 val frames" in capsys.readouterr().out

@@ -19,7 +19,7 @@ A personal dart scoring system. A webcam watches a dartboard, a YOLO model finds
 - **Segment model** (fallback): 62 classes. Measured on frames from after its training and a moved camera it scored ~73% end to end, because it learns "this spot = D16" for one camera position.
 - Weights are named in `config.py` (`TIP_WEIGHTS_PATH`, `SEGMENT_WEIGHTS_PATH`). Never select weights by file time.
 - Validation numbers only count if the split is by round: a dart appears in every later frame of its round. `tipdata.group_rounds` does this for both datasets.
-- **Only clicked tips are training data.** Every `annotations.jsonl` record carries `source`: `click` (a person clicked every tip) or `model` (an accepted prediction, which stores the model's box centre, not the tip). `build_tip_dataset.py` uses `click` only. Records from before November 2026 have no `source` and are excluded: a tip model trained on them (kept in `runs/tip/darttip_mixed_labels`) predicted two spots per dart and scored ~67% end to end.
+- **In `annotations.jsonl` only clicked tips are training data** (play frames may also carry automatic labels, in the train split only: see "Automatic labels"). Every record there carries `source`: `click` (a person clicked every tip) or `model` (an accepted prediction, which stores the model's box centre, not the tip). `build_tip_dataset.py` uses `click` only. Records from before November 2026 have no `source` and are excluded: a tip model trained on them (kept in `runs/tip/darttip_mixed_labels`) predicted two spots per dart and scored ~67% end to end.
 - Click convention: where the steel point enters the board, not the end of the barrel. The collector shows a zoom inset for this.
 - `collect` is click-only by default; `--assist` re-enables model pre-labelling.
 - The scorer ignores a tip-model box that is cut off by the picture's edge and lies beyond the board's rim (`yolo_detector.is_edge_artifact`, `BOARD_RIM_RADIUS_MM`, `EDGE_BOX_MARGIN_PX`): where the crop cuts through the rim the model sees a dart on an empty board, and the scorer recorded one-miss rounds. Confidence does not separate these from real darts, and padding the picture moves the phantom and weakens real darts; do not try either again. A cut-off box on the board (top of the number ring) is a real dart and is kept. `eval_tip.py` does not apply this.
@@ -189,6 +189,23 @@ Superseded by "Dart labels (0.12.0)" below. What still holds from 0.7.0:
 - To see it, never with the scorer or `data/`: `uv run python scripts/preview_live.py --port 8799` (a throwaway record, a drawn board, the real recorder, hub and server).
 - Spec: `docs/superpowers/specs/2026-12-23-live-page-design.md`.
 
+## Automatic labels (0.18.0, 0.19.0)
+
+`uv run autolabel` labels play pictures: the tip model proposes, Claude checks. The owner's rule: about half the pictures labelled and a tenth flagged is plenty; certainty over coverage.
+
+- Files beside the record, append-only, newest line wins, damaged lines skipped, both in `STORE_INCLUDE`. `auto_labels.jsonl` (`config.AUTO_LABELS_NAME`): one line per picture (`source: "auto"`, `state` `labelled`, `no_darts` or `open`, `tips` with `x`, `y`, `covered`, `by`), written only by the command (`--test` writes none). `auto_answers.jsonl` (`AUTO_ANSWERS_NAME`): every paid answer, written as it arrives; never delete it. It is looked up by frame, place (1.5 px), model and `TIP_VERSION`/`COUNT_VERSION`. A lock (`AUTO_LOCK_NAME`) stops two runs paying twice.
+- Precedence. A person's word on a picture always wins: any line of theirs for it, excluded and cleared included, or a usable picture through inherited labels (`spoken_for`). A line must also hold every tip a person's word puts on its picture, within `AUTO_SAME_DART_PX`, and a picture with a dart marked gone is left open (`person_says`, `agrees`). The record can withhold a label and never make one (`record_doubts`). A label is checked against the record again each time it is used (`stands`), and a line whose `frame` is no longer the dart's picture is ignored (`current`). The record, `dart_labels.jsonl` and `play_labels.jsonl` are only read.
+- A run does the rounds that have a picture neither spoken for nor standing as `labelled` or `no_darts`; `open` ones are decided again each time. After a rule change, delete `auto_labels.jsonl` to decide every picture again (with the same weights it reuses the stored answers; `CHECK_VERSION` is only recorded).
+- The flow. Propose at `AUTO_PROPOSE_CONF` (0.2); proposals of several weights within `AUTO_SAME_PROPOSAL_PX` (7) are one; over a round, within `AUTO_SAME_SPOT_PX` (3.5) is one spot, asked about once. A click takes the nearest proposal within `AUTO_SAME_DART_PX` (6). `AUTO_FIRST_MODEL` (Haiku) looks: a visible tip within `AUTO_AGREE_PX` (3) settles it and the tip model's point is stored; a "no" with model confidence below `AUTO_SURE_CONF` (0.6) drops it; else `AUTO_SECOND_MODEL` (Sonnet) looks, same rules; a spot still not settled leaves the picture open (`hidden` if either said the tip cannot be seen). A settled tip is carried into the round's later pictures and marked `covered` when the patch `AUTO_COVERED_HALF_PX` (7) around it differs by more than `AUTO_COVERED_DIFF` (22); an unsettled spot within `AUTO_COVERED_DROP_PX` (20) of a covered tip is dropped. One dart seen as two spots is counted once within `AUTO_SAME_DART_PX`; two that cannot be told apart within `config.SCORER_MATCH_RADIUS_PX` (12) make the picture `unsure`. Then the record: not as many tips as darts, or a recorded tip with none within 12 px, is `record`; two tips that close which it does not both back are `unsure`. A round that does not hold `record.MAX_ROUND_DARTS` (3) live darts gives no label at all, and neither does a picture that a hand-added dart (no point) is placed after (`short`: the scorer missed a dart there, or something else was going on, and a hidden one would go unnoticed). So once the missed dart is added, the pictures from its place on are decided again and earlier ones stay left out; such a picture is still counted, and `short` alone is never for the owner. A picture with nothing open is then counted (Haiku). A picture still waiting for an answer gets no line.
+- Money: `AUTO_LIMIT_USD` (5) per run unless `--limit`; a question starts only if its worst case and that of those in flight fit (`AUTO_PARALLEL`, 12). Prices are in `AUTO_PRICES`.
+- No model may place a hidden tip: measured median errors 19.5, 10.1 and 7.7 px for Haiku, Sonnet and Opus. Carrying forward covers darts hidden later; a dart hidden from the start is the owner's.
+- Sonnet, not Opus, is the second look: it settled more of what Haiku left (57 of 97 against 50) at $0.0073 a question against $0.0124.
+- The count question alone is weak (it missed 4 of 5 extra rings), so it must never be the only guard.
+- A change to a rule, question or model is judged with `autolabel --test N` (paid, the owner's to run). Tests and helpers never construct `ClaudeClient` and never run the command for real: use a fake client and `tmp_path`. `anthropic` is imported only inside `ClaudeClient`, and neither the scorer nor the server imports `autocheck`.
+- "Worth a look" (`needs_you`, `/label?filter=needs_you`): only `record` (the record disagrees and nothing else is wrong, or it now contradicts a finished line) and `hidden`, newest round first whatever the reason (`record` does not count where the round as a whole is right: `_right_as_a_round`), at most `AUTO_LIST_MAX` (30) plus `more`; worked out per request. `GET /api/label/rounds` gives `counts.needs_you` under every filter.
+- Training: `build_tip_dataset.py` splits the owner's frames first, then adds automatic pictures to `train` only, never from a round in `val` or `test` or from the `--holdout-from` day on. `--auto-labels PATH`, `--no-auto`, `--no-covered` (`--no-play` leaves them out too). `tips.json` then holds `sources.frames.auto`, `sources.covered_tips` and the file's hash, and the model card's column is `click / play / auto`. Automatic labels never enter `val` or `test`.
+- Owner's page: `docs/autolabel.md`. Spec (rules were added after it; the code wins): `docs/superpowers/specs/2026-12-24-automatic-labels-design.md`.
+
 ## Project layout
 
 ```
@@ -218,6 +235,10 @@ src/dartscorer/     Core package (installed via uv)
   labelkit.py       The label kit: one script and stylesheet for labelling a round (Live, History and Label pages, /labelkit)
   livepage.py       The live page (/live): board frame, current round, fixing, labelling, earlier rounds
   roundforms.py     The controls for a dart and the add form, shared by History and the live page
+  autolabels.py     Automatic labels (auto_labels.jsonl): the file, who has spoken, the rules, the "Worth a look" list
+  autocheck.py      Asking Claude: crops, questions, client, stored answers, the spending limit
+  autolabelcli.py   `uv run autolabel`: proposals, the run, the output, the sample sheet
+  autolabeltest.py  `--test`: which clicked rounds it measures on, and the score
   playlabels.py     Old play_labels.jsonl: read only, filter names, point pairing, calibration loading
   labelpage.py      The Label page (/label): filters, session picker, round queue, hosts the kit
   conditions.py     Picture measures (light, colour, focus, ring fit), the calibration baseline, and their comparison
@@ -251,7 +272,7 @@ docs/               Documentation (ARCHITECTURE.md, V2_PLAN.md, prompt.md, store
 old/                Legacy/migration code (v1 classes, converters, classical CV)
 test_board.py       Unit tests (root level)
 test_tipdata.py     Unit tests for splits, tip labels, detector helpers
-test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py, test_playlabels.py, test_dartlabels.py, test_labelkit.py, test_labelpage.py, test_build_tip_dataset.py, test_conditions.py, test_picturecheck.py, test_analyze_conditions.py, test_storebackends.py, test_store.py, test_storecli.py, test_weights.py, test_weightscli.py, test_eval_tip.py, test_scorer.py, test_roundpicture.py, test_livepage.py, test_roundforms.py, test_preview_live.py
+test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py, test_playlabels.py, test_dartlabels.py, test_labelkit.py, test_labelpage.py, test_build_tip_dataset.py, test_conditions.py, test_picturecheck.py, test_analyze_conditions.py, test_storebackends.py, test_store.py, test_storecli.py, test_weights.py, test_weightscli.py, test_eval_tip.py, test_scorer.py, test_roundpicture.py, test_livepage.py, test_roundforms.py, test_preview_live.py, test_autolabels.py, test_autocheck.py, test_autolabelcli.py
 ```
 
 ## Key commands
@@ -263,7 +284,8 @@ uv run calibrate --board --no-undistort                     # Fallback: 21-click
 uv run collect collect --trigger video --no-undistort        # Full collection
 uv run collect capture --trigger video --no-undistort        # Capture-only
 uv run collect label                                        # Label previously captured frames
-uv run python scripts/build_tip_dataset.py                  # Build tip dataset from clicked frames
+uv run python scripts/build_tip_dataset.py                  # Build tip dataset from clicked and automatically labelled frames
+uv run autolabel [--dry-run] [--limit USD] [--test N]       # Label play pictures with Claude (paid: owner only, scorer closed)
 uv run train --tip --epochs 100                             # Train the tip model
 uv run python scripts/eval_tip.py                           # Honest accuracy on held-out frames
 uv run train --epochs 100                                   # Train the 62-class segment model
@@ -284,7 +306,7 @@ uv run weights publish tip --snapshot NAME [--note N]       # Publish the tip mo
 uv run dartboard [--db PATH] [--port N] [--no-browser]      # Browse/edit the dart record without the scorer
 uv run python scripts/compare_homography.py --browse        # Compare homography vs labels
 uv run python scripts/generate_dataset_yaml.py              # Regenerate dataset.yaml
-uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_dartlabels.py test_labelkit.py test_labelpage.py test_build_tip_dataset.py test_conditions.py test_picturecheck.py test_analyze_conditions.py test_storebackends.py test_store.py test_storecli.py test_weights.py test_weightscli.py test_eval_tip.py test_scorer.py test_roundpicture.py test_livepage.py test_roundforms.py test_preview_live.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
+uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_dartlabels.py test_labelkit.py test_labelpage.py test_build_tip_dataset.py test_conditions.py test_picturecheck.py test_analyze_conditions.py test_storebackends.py test_store.py test_storecli.py test_weights.py test_weightscli.py test_eval_tip.py test_scorer.py test_roundpicture.py test_livepage.py test_roundforms.py test_preview_live.py test_autolabels.py test_autocheck.py test_autolabelcli.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
 ```
 
 ## Important conventions

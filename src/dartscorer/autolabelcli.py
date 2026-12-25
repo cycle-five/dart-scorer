@@ -93,6 +93,7 @@ class _Round:
     unspoken: list[int]  # proposed on
     todo: set[int]  # get a line
     known: dict[int, list[tuple]]
+    gone: set[int] = field(default_factory=set)  # a person says a dart is gone there
     spots: list[autolabels.Spot] = field(default_factory=list)
     covered: dict = field(default_factory=dict)  # (point, from, to): has it changed there
 
@@ -101,8 +102,9 @@ def _open_round(round_: dict, new: dict, old: dict, auto: dict, db_dir: Path,
                 tally: Counter) -> _Round | None:
     pictures = dartlabels.pictures(round_)
     spoken = autolabels.spoken_for(round_, new, old)
+    said = autolabels.person_says(round_, new, old)
     settled = {picture for picture, line in autolabels.current(round_, auto).items()
-               if autolabels.stands(round_, line)}
+               if autolabels.stands(round_, line, said)}
     wanted = {p["picture"] for p in pictures} - spoken - settled
     if not wanted:
         return None
@@ -120,7 +122,8 @@ def _open_round(round_: dict, new: dict, old: dict, auto: dict, db_dir: Path,
         return None
     return _Round(round_, order, frames, paths, sizes,
                   [p for p in order if p not in spoken], wanted & paths.keys(),
-                  autolabels.known_tips(round_, new, old))
+                  autolabels.known_tips(round_, new, old),
+                  {picture for picture, tips in said.items() if tips is None})
 
 
 def _covered(work: _Round):
@@ -176,6 +179,8 @@ def _judged(work: _Round, answers: autocheck.Answers) -> tuple[int, dict[int, di
         # the record can withhold a label: such a picture is not counted either
         held = {*result["open"],
                 *autolabels.record_doubts(work.round_, picture, result["tips"])}
+        if picture in work.gone:  # left open, and not the owner's to look at
+            held = {"unsure"} | (held & {"unanswered"})
         result["open"] = [r for r in autolabels.REASONS if r in held]
     return missing, judged
 
@@ -190,6 +195,12 @@ def _stored_count(work: _Round, picture: int, tips: list[dict],
     return None if entry is None else entry["answer"]
 
 
+def _to_count(open_: list[str]) -> bool:
+    """Whether a picture is counted: nothing is open, or only that its round is
+    short, which may be put right in History later."""
+    return set(open_) <= {"short"}
+
+
 def _still_to_ask(work: list[_Round], answers: autocheck.Answers) -> tuple[int, int]:
     """(spots, pictures) that something is still to be asked about."""
     spots = pictures = 0
@@ -199,7 +210,7 @@ def _still_to_ask(work: list[_Round], answers: autocheck.Answers) -> tuple[int, 
         for picture in w.todo:
             open_, tips = judged[picture]["open"], judged[picture]["tips"]
             pictures += ("unanswered" in open_
-                         or not open_ and _stored_count(w, picture, tips, answers) is None)
+                         or _to_count(open_) and _stored_count(w, picture, tips, answers) is None)
     return spots, pictures
 
 
@@ -217,7 +228,7 @@ def _ask(work: list[_Round], asker: autocheck.Asker) -> None:
     for w in work:
         judged = _judged(w, asker.answers)[1]
         counts += [autocheck.CountJob(w.frames[p], w.paths[p], _tip_points(judged[p]["tips"]))
-                   for p in w.order if p in w.todo and not judged[p]["open"]]
+                   for p in w.order if p in w.todo and _to_count(judged[p]["open"])]
     asker.counts(counts)
 
 
@@ -264,7 +275,8 @@ def run_rounds(rounds: list[dict], person: tuple[dict, dict], auto: dict[int, di
             if picture not in w.todo:
                 continue
             tips, open_ = judged[picture]["tips"], judged[picture]["open"]
-            count = None if open_ else _stored_count(w, picture, tips, asker.answers)
+            count = (_stored_count(w, picture, tips, asker.answers)
+                     if _to_count(open_) else None)
             state, reasons = autolabels.verdict(tips, open_, count)
             if "unanswered" in reasons:  # not done yet; an older line stays
                 tally["unanswered"] += 1
@@ -513,9 +525,11 @@ def _report(lines: list[dict], rounds: list[dict], db_dir: Path, tally: Counter,
         shown = _write_sheet(sheet, labelled, rounds, db_dir)
     except (OSError, cv2.error):
         out(f"Could not write the sample sheet {sheet}.")
-        return
-    if shown:
-        out(f"{_n(shown, 'random example')}: {sheet}")
+    else:
+        if shown:
+            out(f"{_n(shown, 'random example')}: {sheet}")
+    if listed:
+        out(f"http://127.0.0.1:{config.WEB_PORT}/label?filter=needs_you")
 
 
 def main(argv: Sequence[str] | None = None, *, client=None, propose=None,

@@ -38,7 +38,7 @@ One command after playing:
 
 The Label page gets one more filter, with its count:
 
-    Everything  Reviewed  ...  Unlabelled  [Needs you 9]
+    Everything  Reviewed  ...  Unlabelled  [Worth a look 9]
 
     round 18                 0 / 3
     a hidden tip
@@ -139,6 +139,13 @@ model. A picture that was already handled is not done again.
    Such a picture is not counted. Edits made later count too: a line the record
    now contradicts is not trained on, and the next run decides the picture again
    from the stored answers.
+   In a round whose record does not hold exactly three live darts no automatic
+   label is used (reason "short", quiet): the scorer missed a dart there, or
+   something else was going on, and a dart hidden from the start would go
+   unnoticed. So too a picture that a dart added by hand is placed after: it may
+   already be on it. Such pictures are still counted. Once the missed dart is
+   added, the pictures from its place on are decided again; earlier ones stay
+   left out.
 
 An answer that is refused, cut short or malformed counts as no answer: the spot
 stays open and is asked again on the next run.
@@ -156,12 +163,15 @@ before the first paid run over everything (see "Proving it").
 
 ## What the owner is asked
 
-Only two things are listed, in this order; within one, newest first. Everything
+Only two things are listed, newest round first whatever the reason. Everything
 else that is open is left out without a word, because pictures are cheap.
 
 1. **The record disagrees,** and that is all that is wrong: the picture is clear,
    and its tips are not the record's darts (step 7). Checked again each time the
-   list is read, so fixing it in History takes the round off the list.
+   list is read, so fixing it in History takes the round off the list. Not
+   listed where the round as a whole is right: every dart of the picture has its
+   tip, and every further tip is another dart of the round, scored a moment later
+   (a dart added by hand has no point, and stands for one unexplained tip).
 2. **A hidden tip.** A Claude model says a dart is there but its tip is not
    visible, and no earlier picture shows it. Most wanted: only a person can teach
    the model these, with the labeller's "Hidden (guess)". A picture with a hidden

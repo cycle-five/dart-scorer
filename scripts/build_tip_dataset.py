@@ -22,6 +22,12 @@ source unless --no-play is given. Their pictures are JPEGs, they carry no dart
 boxes, and a dart may have no known segment. --no-guessed leaves out pictures
 holding a tip that was guessed rather than seen.
 
+Automatic labels (auto_labels.jsonl, written by `autolabel`) join the train
+split only, after the split of the owner's frames above has been made: never a
+picture a person has said anything about, never one of a round that is in val or
+test, never one from the --holdout-from day onward. --no-auto leaves them out,
+--no-covered leaves out those holding a covered tip.
+
 Frames are used only when their annotation agrees with the label file
 (same number of on-board darts). Misses are kept: they are still darts.
 
@@ -51,6 +57,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import cv2  # noqa: E402
 
+from dartscorer import autolabels  # noqa: E402
 from dartscorer import config  # noqa: E402
 from dartscorer import dartlabels  # noqa: E402
 from dartscorer import playlabels  # noqa: E402
@@ -216,6 +223,66 @@ def collect_play_frames(labels_path, dart_labels_path=None, db_path=None, guesse
     return frames, skipped
 
 
+def collect_auto_frames(auto_path, dart_labels_path, labels_path, db_path, covered=True):
+    """Select usable automatically labelled frames. Returns ({stem: record}, Counter).
+
+    `autolabels.usable` decides which lines may be trained on; the two label
+    files only say which pictures a person has spoken about. `covered=False`
+    skips a picture holding a covered tip. Records are as `collect_play_frames`
+    makes them, with "origin": "auto" and no segment: nobody has confirmed one.
+    Raises sqlite3.Error when the record cannot be read.
+    """
+    db_path = Path(db_path)
+    auto = autolabels.read(auto_path)
+    said = dartlabels.LabelStore(dart_labels_path, labels_path)
+    frames, skipped = {}, Counter()
+    for round_ in record.read_label_rounds(db_path):
+        if not autolabels.current(round_, auto):
+            continue
+        words = said.said_for(round_)
+        spoken = autolabels.spoken_for(round_, *words)
+        for line in autolabels.usable(round_, auto, spoken,
+                                      autolabels.person_says(round_, *words)):
+            tips = line["tips"]
+            got = _check_picture(db_path.parent, line["frame"], line["width"],
+                                 line["height"], [(t["x"], t["y"]) for t in tips], skipped)
+            if got is None:
+                continue
+            img, w, h = got
+            if not covered and any(t["covered"] for t in tips):
+                skipped["covered tip"] += 1
+                continue
+            stem = tipdata.play_stem(line["taken_at"], w, h)
+            if stem in frames:
+                skipped["duplicate stem"] += 1
+                continue
+            frames[stem] = {
+                "w": w, "h": h, "boxes": [], "image": img, "round": round_["id"],
+                "origin": "auto",
+                "darts": [{"tip_x": t["x"], "tip_y": t["y"], "segment": None, "auto": True}
+                          | ({"covered": True} if t["covered"] else {}) for t in tips]}
+    return frames, skipped
+
+
+def for_training_only(auto, frames, tested, holdout_from=None):
+    """The automatic frames that may join train. Returns (frames, Counter).
+
+    `frames` are the owner's, `tested` the stems of its val and test splits.
+    """
+    rounds = {frames[s]["round"] for s in tested if "round" in frames[s]}
+    kept, skipped = {}, Counter()
+    for stem, rec in auto.items():
+        if stem in frames:
+            skipped["duplicate stem"] += 1
+        elif rec["round"] in rounds:
+            skipped["round is in val or test"] += 1
+        elif holdout_from and tipdata.stem_day(stem) >= holdout_from:
+            skipped["on or after the holdout day"] += 1
+        else:
+            kept[stem] = rec
+    return kept, skipped
+
+
 def round_groups(frames):
     """stem -> group id. Collected frames by tipdata.group_rounds, play frames
     by their round, in ids no collected group uses."""
@@ -334,9 +401,17 @@ def main():
                              "(default: the real record)")
     parser.add_argument("--no-guessed", action="store_true",
                         help="Leave out pictures holding a tip that was guessed, "
-                             "not seen")
+                             "not seen (for automatic labels: --no-covered)")
+    parser.add_argument("--auto-labels", type=Path, default=None,
+                        help="Automatic label file (default: beside the --db record)")
+    parser.add_argument("--no-auto", action="store_true",
+                        help="Leave out automatically labelled pictures")
+    parser.add_argument("--no-covered", action="store_true",
+                        help="Leave out automatically labelled pictures with a covered tip")
     parser.add_argument("--stats", action="store_true", help="Report only, write nothing")
     args = parser.parse_args()
+    if args.auto_labels is not None and not args.auto_labels.exists():
+        sys.exit(f"No automatic label file at {args.auto_labels}.")
 
     # Hash each label file before reading it, so the hash is of what was read.
     label_files, label_paths = [], []
@@ -350,6 +425,9 @@ def main():
     use_record = Path(args.db).is_file()
     if args.dart_labels is None:
         args.dart_labels = dartlabels.labels_path_for(args.db)
+    if args.auto_labels is None:
+        args.auto_labels = autolabels.labels_path_for(args.db)
+    auto_source = None   # set when automatic labels are to be read
     if not args.no_play:
         if not use_record and Path(args.dart_labels).exists():
             print(f"Dart labels not used: the dart record was not found at {args.db}.")
@@ -357,6 +435,8 @@ def main():
             if path is not None and Path(path).exists():
                 label_files.append(label_source(path))
                 label_paths.append(Path(path))
+        if use_record and not args.no_auto and args.auto_labels.exists():
+            auto_source = label_source(args.auto_labels)
         if Path(args.labels).exists() or use_record:
             try:
                 play, play_skipped = collect_play_frames(
@@ -397,6 +477,28 @@ def main():
         train, val, _ = tipdata.split_by_group(
             rest_groups, strata, val_fraction=args.val / (1 - args.test), seed=args.seed)
 
+    # Only now, with the owner's split made: automatic frames add to train.
+    auto = {}
+    if auto_source is not None:
+        try:
+            found, auto_skipped = collect_auto_frames(
+                args.auto_labels, args.dart_labels, args.labels, args.db,
+                covered=not args.no_covered)
+        except sqlite3.Error as e:
+            sys.exit(f"Cannot read the dart record ({e}). Stop the scorer, or "
+                     "try again in a moment.")
+        auto, held_back = for_training_only(found, frames, val + test, args.holdout_from)
+        print(f"Automatic pictures used: {len(auto)} in "
+              f"{len({r['round'] for r in auto.values()})} rounds "
+              f"({sum(any('covered' in d for d in r['darts']) for r in auto.values())} "
+              f"with a covered tip)")
+        for reason, n in (auto_skipped + held_back).most_common():
+            print(f"  skipped {n:5d}  {reason}  (auto)")
+    owner_train = train
+    train = sorted(owner_train + list(auto))
+    frames.update(auto)
+    groups = round_groups(frames)
+
     for name, (n_frames, n_rounds) in tipdata.summarize_split(train, val, test, groups).items():
         sizes = Counter(f"{frames[s]['w']}x{frames[s]['h']}"
                         for s in {"train": train, "val": val, "test": test}[name])
@@ -406,22 +508,32 @@ def main():
 
     # A file that grew while it was read (the collector, a label-page save) is
     # not the file whose hash would be recorded: stop rather than record it.
-    for path, before in zip(label_paths, label_files):
+    hashed = list(zip(label_paths, label_files))
+    if auto_source is not None:
+        hashed.append((args.auto_labels, auto_source))
+    for path, before in hashed:
         if label_source(path)["sha256"] != before["sha256"]:
             sys.exit(f"{path} changed while the dataset was being built: run this again")
 
     if args.stats:
         return
+    sources = {"labels": label_files,
+               "frames": {"click": sum(s not in play for s in owner_train),
+                          "play": sum(s in play for s in owner_train)},
+               "include_unverified": bool(args.include_unverified),
+               "guessed_tips": sum(d.get("guessed", False)
+                                   for s in train for d in frames[s]["darts"])}
+    if auto:   # without automatic frames tips.json is as it was before them
+        sources["labels"] = label_files + [auto_source]
+        sources["frames"]["auto"] = len(auto)
+        sources["covered_tips"] = sum(d.get("covered", False)
+                                      for r in auto.values() for d in r["darts"])
     write_dataset(config.TIP_DATASET_DIR, frames,
-                  {"train": train, "val": val, "test": test}, args.format,
-                  sources={"labels": label_files,
-                           "frames": {"click": sum(s not in play for s in train),
-                                      "play": sum(s in play for s in train)},
-                           "include_unverified": bool(args.include_unverified),
-                           "guessed_tips": sum(d.get("guessed", False)
-                                               for s in train for d in frames[s]["darts"])})
+                  {"train": train, "val": val, "test": test}, args.format, sources=sources)
     print(f"\nWrote {config.TIP_DATASET_DIR} ({args.format}).")
-    print("Next: uv run train --tip")
+    # far more pictures than the owner's own: fewer passes over them are enough
+    epochs = " --epochs 40" if len(auto) > len(owner_train) else ""
+    print(f"Next: uv run train --tip{epochs}")
 
 
 if __name__ == "__main__":

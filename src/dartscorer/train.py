@@ -860,8 +860,9 @@ def train_tip(epochs=100, batch=16, imgsz=640, device=None, patience=30,
         model = YOLO(pretrained)
         print(f"Training tip model ({fmt}) from pretrained {pretrained}")
 
-    n_train = len(list((data_dir / "train" / "images").glob("*.png")))
-    n_val = len(list((data_dir / "val" / "images").glob("*.png")))
+    # collected pictures are PNGs, play pictures JPEGs: count every one
+    n_train = len(list((data_dir / "train" / "images").glob("*")))
+    n_val = len(list((data_dir / "val" / "images").glob("*")))
     print(f"Tip dataset: {n_train} train / {n_val} val frames")
 
     train_args = dict(
