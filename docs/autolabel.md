@@ -60,10 +60,10 @@ Running it after the next session labels only what is new or still open.
 
 The Label page has one more filter, "Worth a look", with a count. The command prints its address; the scorer or `uv run dartboard` serves it, so one of them must be running for it to open. Two kinds of round are listed:
 
-- **the record does not match the picture**: most often a dart that is not there, or one the scorer missed. "Open in History", then delete or add the dart.
+- **the record does not match the picture**: most often a dart that is not there, or one the scorer missed. "Open in History", then delete or add the dart. A picture that only shows darts the scorer scored a moment later is not counted as a mismatch.
 - **a hidden tip**: a dart is there but its tip was never visible. Only you can teach the model these. Label it, and place the hidden tip with Shift+click or "Hidden (guess)".
 
-A round leaves the list when you have labelled it, saved or skipped the pictures in question, or, for a mismatch, fixed the record. At most 30 rounds are shown, newest first within each kind, and the end says how many more there are. It is an offer, not a chore: nothing waits for it.
+A round leaves the list when you have labelled it, saved or skipped the pictures in question, or, for a mismatch, fixed the record. At most 30 rounds are shown, newest first, and the end says how many more there are. It is an offer, not a chore: nothing waits for it.
 
 After a fix in History, the next run decides that picture again, at most for the price of counting its darts.
 

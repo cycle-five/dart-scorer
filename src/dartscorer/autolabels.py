@@ -196,26 +196,56 @@ def for_the_owner(line: dict) -> bool:
     return line["state"] == "open" and (reasons == ["record"] or "hidden" in reasons)
 
 
+def _right_as_a_round(round_: dict, picture: int, tips: list[dict]) -> bool:
+    """Whether the record is right about these tips, if not about when.
+
+    Every dart the record puts in the picture has a tip of its own, and every
+    further tip is another live dart of the round, scored only after the picture
+    was taken. One for one within `SCORER_MATCH_RADIUS_PX`; a dart added by hand
+    has no point, and stands for one tip that no recorded point explains.
+    """
+    holder = next(d for d in round_["darts"] if d["id"] == picture)
+    live = [d for d in round_["darts"] if d["status"] != "deleted"]
+    inside = [d for d in live if dartlabels._contains(holder, d)]
+    points = [(t["x"], t["y"]) for t in tips]
+
+    def take(darts):
+        """Give each dart with a point its tip; the number that found none."""
+        recorded = [(d["tip_x"], d["tip_y"]) for d in darts if d["tip_x"] is not None]
+        found = _pairs(recorded, points, config.SCORER_MATCH_RADIUS_PX)
+        points[:] = [p for i, p in enumerate(points) if i not in found.values()]
+        return len(recorded) - len(found)
+
+    if take(inside):
+        return False
+    take([d for d in live if d not in inside])
+    by_hand = sum(d["tip_x"] is None for d in live)
+    return sum(d["tip_x"] is None for d in inside) <= len(points) <= by_hand
+
+
 def _owner_reason(round_: dict, line: dict) -> str | None:
     """Why a current line is worth the owner's time now: "record", "hidden" or None.
 
     The record is asked again, as it may have been edited since the run. Only its
-    "record" doubt counts: "unsure" alone leaves nothing for the owner to fix.
+    "record" doubt counts ("unsure" alone leaves nothing for the owner to fix), and
+    not where the round as a whole is right (`_right_as_a_round`).
     """
     if line["state"] == "open":
         if not for_the_owner(line):
             return None
         if "hidden" in line["reasons"]:
             return "hidden"
-    doubts = record_doubts(round_, line["picture"], line["tips"])
-    return "record" if "record" in doubts else None
+    if ("record" not in record_doubts(round_, line["picture"], line["tips"])
+            or _right_as_a_round(round_, line["picture"], line["tips"])):
+        return None
+    return "record"
 
 
 def needs_you(rounds: list[dict], label_store, auto: dict[int, dict]) -> dict:
     """The rounds worth the owner's time, in the shape of `dartlabels.queue`.
 
-    `rounds` are newest first; `label_store` is a `dartlabels.LabelStore`. Each
-    listed round has a `reason`; `more` is how many the limit left out.
+    `rounds` are newest first, and stay so; `label_store` is a
+    `dartlabels.LabelStore`. Each listed round has a `reason`; `more` is how many the limit left out.
     """
     found = []  # (reason, round)
     for round_ in rounds:
@@ -239,7 +269,6 @@ def needs_you(rounds: list[dict], label_store, auto: dict[int, dict]) -> dict:
                        and (why != "record" or agrees(lines[p], said))}
         if reasons:
             found.append((min(reasons.values(), key=REASONS.index), round_))
-    found.sort(key=lambda f: REASONS.index(f[0]))  # stable: newest stays first
     listed = []
     for reason, round_ in found[:config.AUTO_LIST_MAX]:
         status = label_store.status_for(round_)

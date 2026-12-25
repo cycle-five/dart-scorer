@@ -161,12 +161,15 @@ before the first paid run over everything (see "Proving it").
 
 ## What the owner is asked
 
-Only two things are listed, in this order; within one, newest first. Everything
+Only two things are listed, newest round first whatever the reason. Everything
 else that is open is left out without a word, because pictures are cheap.
 
 1. **The record disagrees,** and that is all that is wrong: the picture is clear,
    and its tips are not the record's darts (step 7). Checked again each time the
-   list is read, so fixing it in History takes the round off the list.
+   list is read, so fixing it in History takes the round off the list. Not
+   listed where the round as a whole is right: every dart of the picture has its
+   tip, and every further tip is another dart of the round, scored a moment later
+   (a dart added by hand has no point, and stands for one unexplained tip).
 2. **A hidden tip.** A Claude model says a dart is there but its tip is not
    visible, and no earlier picture shows it. Most wanted: only a person can teach
    the model these, with the labeller's "Hidden (guess)". A picture with a hidden

@@ -900,15 +900,64 @@ def test_a_dart_added_by_hand_next_to_another_takes_the_round_off(played):
     assert played.listed() == []
 
 
-def test_order_is_reason_then_newest(played):
+def test_order_is_newest_round_first_whatever_the_reason(played):
     made = []
     for reason in ("hidden", "record", "hidden", "record"):
         rid, ids = played.round()
         played.line(rid, ids[2], tips=2, reasons=[reason])
         made.append(rid)
     got = played.list()
-    assert [r["reason"] for r in got["rounds"]] == ["record", "record", "hidden", "hidden"]
-    assert [r["id"] for r in got["rounds"]] == [made[3], made[1], made[2], made[0]]
+    assert [r["id"] for r in got["rounds"]] == made[::-1]
+    assert [r["reason"] for r in got["rounds"]] == ["record", "hidden", "record", "hidden"]
+
+
+@pytest.mark.parametrize("state", ["open", "labelled"])
+def test_darts_scored_a_moment_after_the_picture_are_no_record_case(played, state):
+    rid, ids = played.round()                   # all three show on the first picture
+    played.line(rid, ids[0], tips=3, state=state,
+                reasons=["record"] if state == "open" else [])
+    assert played.listed() == []
+    played.rec.delete(ids[2])                   # now one tip is nobody's
+    assert played.listed() == [(rid, "record")]
+
+
+def test_a_further_tip_is_one_other_darts_only(played):
+    rid, ids = played.round(2)
+    played.line(rid, ids[0], tips=2, reasons=["record"])
+    x, y = _place(1)
+    played.auto[ids[0]]["tips"].append({"x": x + 8, "y": y, "covered": False, "by": "haiku"})
+    assert played.listed() == [(rid, "record")]
+
+
+def test_every_dart_of_the_picture_needs_its_own_tip(played):
+    rid, ids = played.round()
+    played.line(rid, ids[1], tips=1, reasons=["record"])
+    x, y = _place(2)                            # the third dart, but not the second
+    played.auto[ids[1]]["tips"].append({"x": x, "y": y, "covered": False, "by": "haiku"})
+    assert played.listed() == [(rid, "record")]
+
+
+@pytest.mark.parametrize("position", [1, 3], ids=["in the picture", "thrown after it"])
+def test_a_missed_dart_added_by_hand_stands_for_one_further_tip(played, position):
+    rid, ids = played.round(2)
+    played.line(rid, ids[1], tips=3, reasons=["record"])
+    assert played.listed() == [(rid, "record")]
+    played.rec.add_missed_dart(rid, "s20", position=position)
+    assert played.listed() == []
+
+
+def test_one_hand_added_dart_does_not_stand_for_two_tips(played):
+    rid, ids = played.round(1)
+    played.line(rid, ids[0], tips=3, reasons=["record"])
+    played.rec.add_missed_dart(rid, "s20", position=2)
+    assert played.listed() == [(rid, "record")]
+
+
+def test_a_hand_added_dart_of_the_picture_needs_a_tip(played):
+    rid, ids = played.round(1)
+    played.rec.add_missed_dart(rid, "s20", position=1)
+    played.line(rid, ids[0], tips=1, reasons=["record"])
+    assert played.listed() == [(rid, "record")]
 
 
 def test_a_round_with_both_reasons_shows_the_record(played):
