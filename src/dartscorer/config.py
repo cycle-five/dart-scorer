@@ -492,6 +492,14 @@ AUTO_COVERED_HALF_PX = 7  # half the side of the patch compared
 AUTO_COVERED_DROP_PX = 20.0  # an unsettled spot this near a covered tip is dropped
 AUTO_LIST_MAX = 30  # rounds the Label page lists as needing the owner
 AUTO_LIMIT_USD = 5.0  # a run's spending limit unless one is given
+AUTO_FIRST_MODEL = "claude-haiku-5-5"  # looks at every spot, and counts
+AUTO_SECOND_MODEL = "claude-sonnet-5-6"  # looks again at what the first left open
+# $ per million tokens in / out, checked 2026-12-24
+AUTO_PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-6": (2.00, 10.00)}
+# a question's measured cost, for the estimate, and the share that needs a second look
+AUTO_TYPICAL_USD = {"first": 0.0005, "second": 0.0073, "count": 0.0005}
+AUTO_SECOND_SHARE = 0.35
+AUTO_PARALLEL = 12  # questions in flight at once
 WEB_PORT = 8766
 
 # ---------------------------------------------------------------------------
