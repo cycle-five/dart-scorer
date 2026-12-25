@@ -21,7 +21,7 @@ from . import playlabels
 CHECK_VERSION = 1  # of the questions and rules that made a line
 STATES = ("labelled", "no_darts", "open")
 BY = ("haiku", "sonnet", "click")  # who settled a tip
-REASONS = ("hidden", "unmarked", "unsure", "unanswered")  # why open, most wanted first
+REASONS = ("record", "hidden", "unmarked", "unsure", "unanswered")  # why open, most wanted first
 ENLARGE = 8  # an answer's x, y are pixels of the spot enlarged this many times
 
 
@@ -225,7 +225,7 @@ def cluster(order: list[int], proposals: dict[int, list[tuple]],
     spots: list[Spot] = []
     for picture in order:
         here = proposals.get(picture, [])
-        clicked = _pairs(here, known.get(picture, []), config.AUTO_KNOWN_TIP_PX)
+        clicked = _pairs(here, known.get(picture, []), config.AUTO_SAME_DART_PX)
         here = [p for i, p in enumerate(here) if i not in clicked]
         # one to one: two proposals on one picture are two darts, not one spot
         same = _pairs(here, [(s.x, s.y) for s in spots], config.AUTO_SAME_SPOT_PX)
@@ -313,7 +313,7 @@ def _answered(carried: list, clicked: list, known: dict) -> set[int]:
             began = known.get(carried[group[i]][3].picture, ())
             return free[j][:2] not in [k[:2] for k in began]
 
-        pairs = _pairs([carried[i][0] for i in group], free, config.AUTO_KNOWN_TIP_PX,
+        pairs = _pairs([carried[i][0] for i in group], free, config.AUTO_SAME_DART_PX,
                        new_to_spot)
         out |= {group[i] for i in pairs}
         free = [c for j, c in enumerate(free) if j not in pairs.values()]
@@ -331,6 +331,12 @@ def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, 
     keeps those pictures open. A clicked tip stands for one spot near it, settled
     or not (a settled one first), that the picture did not propose beside the click
     and that was not beside the same click where the spot began.
+
+    One dart can be two spots, a little apart. A settled tip carried to a picture
+    that proposed its own settled tip `AUTO_SAME_DART_PX` from it is that dart and
+    is dropped, one for one. A carried tip that stays within
+    `SCORER_MATCH_RADIUS_PX` of one the picture proposed cannot be told: "unsure".
+    Two tips the picture proposed are two darts.
     """
     place = {picture: i for i, picture in enumerate(order)}
     out: dict[int, dict] = {}
@@ -355,21 +361,38 @@ def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, 
         # clicked only on a later picture, so `cluster` did not see it as known; a
         # click already there where the spot began was judged another dart by it
         answered = _answered(carried, clicked, known)
-        undecided = []
-        for point, result, tip, _ in here + [c for i, c in enumerate(carried)
-                                             if i not in answered]:
-            if tip is None:
-                undecided.append((point, result))
-            else:
-                tips.append(tip)
+        carried = [c for i, c in enumerate(carried) if i not in answered]
+        own = [c[0] for c in here if c[2] is not None]
+        old = [c for c in carried if c[2] is not None]
+        same = _pairs([c[0] for c in old], own, config.AUTO_SAME_DART_PX)
+        old = [c for i, c in enumerate(old) if i not in same]
+        undecided = [(point, result) for point, result, tip, _ in here + carried if tip is None]
+        tips += [c[2] for c in here if c[2] is not None] + [c[2] for c in old]
         # near a covered tip, an unsettled spot is that dart guessed again; one
         # without an answer is kept, for no label may rest on a missing answer
         under = [(t["x"], t["y"]) for t in tips if t["covered"]]
         reasons = {result for point, result in undecided
                    if result == "unanswered"
                    or not _near(point, under, config.AUTO_COVERED_DROP_PX)}
+        if any(_near(c[0], own, config.SCORER_MATCH_RADIUS_PX) for c in old):
+            reasons.add("unsure")
         out[picture] = {"tips": tips, "open": [r for r in REASONS if r in reasons]}
     return out
+
+
+def record_misses(round_: dict, picture: int, tips: list[dict]) -> bool:
+    """Whether the dart record has a dart in this picture that `tips` does not.
+
+    Every live dart the picture holds needs a tip of its own within
+    `SCORER_MATCH_RADIUS_PX` of its recorded one; a dart without a recorded tip
+    (added by hand) only counts. More tips than darts is not asked about.
+    """
+    holder = next(d for d in round_["darts"] if d["id"] == picture)
+    darts = [d for d in round_["darts"]
+             if d["status"] != "deleted" and dartlabels._contains(holder, d)]
+    recorded = [(d["tip_x"], d["tip_y"]) for d in darts if d["tip_x"] is not None]
+    found = _pairs(recorded, [(t["x"], t["y"]) for t in tips], config.SCORER_MATCH_RADIUS_PX)
+    return len(tips) < len(darts) or len(found) < len(recorded)
 
 
 def verdict(tips: list[dict], open_reasons: list[str],

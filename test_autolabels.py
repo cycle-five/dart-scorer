@@ -529,3 +529,90 @@ def test_verdict():
     assert al.verdict([t], ["hidden"], None) == ("open", ["hidden"])
     assert al.verdict([t], ["unanswered"], {**ok, "every_dart_marked": False}) == (
         "open", ["unmarked", "unanswered"])
+
+
+# -- one dart, two tips ----------------------------------------------------------
+
+def _carried_beside_own(distance, covered=_never, verdicts=(SETTLED, SETTLED)):
+    """A tip from picture 1 carried to picture 2, which proposed its own `distance` px on."""
+    spots = [spot(), spot(picture=2, x=50.0 + distance)]
+    return al.picture_tips([1, 2], spots, list(verdicts), {}, covered)
+
+
+@pytest.mark.parametrize("distance", [3.6, 6.0])
+@pytest.mark.parametrize("covered", [_never, _always])
+def test_a_carried_tip_within_6_px_of_the_pictures_own_is_the_same_dart(distance, covered):
+    out = _carried_beside_own(distance, covered)
+    assert [t["x"] for t in out[1]["tips"]] == [50]
+    assert [t["x"] for t in out[2]["tips"]] == [50 + distance] and out[2]["open"] == []
+
+
+@pytest.mark.parametrize("distance", [6.5, 12.0])
+def test_a_carried_tip_6_to_12_px_from_the_pictures_own_cannot_be_told(distance):
+    out = _carried_beside_own(distance, _always)
+    assert sorted(t["x"] for t in out[2]["tips"]) == [50, 50 + distance]
+    assert out[2]["open"] == ["unsure"] and out[1]["open"] == []
+
+
+def test_a_carried_tip_over_12_px_from_the_pictures_own_is_another_dart():
+    out = _carried_beside_own(12.5)
+    assert len(out[2]["tips"]) == 2 and out[2]["open"] == []
+
+
+def test_one_own_tip_stands_for_one_carried_tip_the_nearest():
+    spots = [spot(x=45.0), spot(x=54.0), spot(picture=2, x=50.0)]
+    out = al.picture_tips([1, 2], spots, [SETTLED] * 3, {}, _never)
+    assert sorted(t["x"] for t in out[2]["tips"]) == [45, 50]
+    assert out[2]["open"] == ["unsure"]        # the one left over is 5 px from it
+
+
+def test_two_tips_the_picture_proposed_stay_two_however_close():
+    both = {1: (50, 50), 2: (50, 50)}
+    near = {1: (54, 50), 2: (54, 50)}
+    spots = [spot(at=both), spot(x=54.0, at=near)]
+    out = al.picture_tips([1, 2], spots, [SETTLED] * 2, {}, _never)
+    assert [(len(out[p]["tips"]), out[p]["open"]) for p in (1, 2)] == [(2, []), (2, [])]
+
+
+def test_an_own_spot_that_is_not_settled_takes_no_carried_tip():
+    out = _carried_beside_own(4.0, verdicts=(SETTLED, UNSURE))
+    assert [t["x"] for t in out[2]["tips"]] == [50] and out[2]["open"] == ["unsure"]
+
+
+# -- what the record says ---------------------------------------------------------
+
+def _at(*points):
+    return [{"x": x, "y": y, "covered": False, "by": "haiku"} for x, y in points]
+
+
+def test_a_dart_of_the_record_with_no_tip_near_it_is_missed():
+    round_ = _round()             # dart i is recorded at (100 i, 100 i)
+    assert al.record_misses(round_, 2, [])
+    assert not al.record_misses(round_, 2, _at((100, 100), (200, 212)))
+    assert al.record_misses(round_, 2, _at((100, 100), (200, 213)))
+
+
+def test_one_tip_does_not_answer_for_two_recorded_darts():
+    round_ = _round(_dart(1, 1), {**_dart(2, 2), "tip_x": 105.0, "tip_y": 100.0})
+    assert al.record_misses(round_, 2, _at((102, 100), (300, 300)))
+
+
+def test_a_dart_added_by_hand_only_counts():
+    added = {**_dart(2, 2, frame=None), "frame_path": None, "tip_x": None, "tip_y": None}
+    round_ = _round(_dart(1, 1), added, _dart(3, 3))
+    assert al.record_misses(round_, 3, _at((100, 100), (300, 300)))
+    assert not al.record_misses(round_, 3, _at((100, 100), (300, 300), (9, 9)))
+
+
+def test_a_deleted_dart_is_not_missed_and_extra_tips_do_not_matter():
+    false = {**_dart(2, 2), "status": "deleted", "position": None}
+    round_ = _round(_dart(1, 1), false, _dart(3, 2))
+    assert not al.record_misses(round_, 3, _at((100, 100), (300, 300)))
+    assert not al.record_misses(round_, 2, _at((100, 100), (50, 50)))  # the false dart's picture
+
+
+def test_record_is_the_first_reason():
+    assert al.REASONS[0] == "record"
+    t = _at((50, 50))
+    assert al.verdict(t, ["record"], None) == ("open", ["record"])
+    assert al.verdict(t, ["hidden", "record"], None) == ("open", ["record", "hidden"])

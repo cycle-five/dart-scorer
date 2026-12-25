@@ -120,14 +120,20 @@ model. A picture that was already handled is not done again.
    (the picture around the point has changed) it is marked `covered`. An
    unsettled spot within 20 px of a covered tip is taken to be that dart guessed
    again a little further along, and is dropped; the count in step 6 is the guard
-   against a second dart there.
+   against a second dart there. A carried tip within 6 px of a settled tip the
+   later picture proposed itself is the same dart and is dropped; one further off
+   but within 12 px cannot be told from a second dart, so the picture is open as
+   unsure.
 6. **Count.** Haiku sees the whole picture with numbered rings on all its tips and
    says whether every dart has a ring and every ring has a dart. A dart that was
    knocked away or pulled shows up here.
 7. **Verdict.** *Labelled* when every spot is settled or not a tip, there is at
    least one tip, and the count agrees. *No darts* when nothing was found and the
    count agrees; such a picture is remembered so that it is not paid for again,
-   and is not trained on. Otherwise *open*, with reasons.
+   and is not trained on. Otherwise *open*, with reasons. The dart record can
+   withhold a label but never make one: where it has a dart in the picture with no
+   tip within 12 px, or more darts than there are tips, the picture is open with
+   the reason "record", it is not counted, and a later run looks at it again.
 
 An answer that is refused, cut short or malformed counts as no answer: the spot
 stays open and is asked again on the next run.

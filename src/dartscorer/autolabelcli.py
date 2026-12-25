@@ -169,8 +169,13 @@ def _judged(work: _Round, answers: autocheck.Answers) -> tuple[int, dict[int, di
         result = "unanswered" if waiting else autolabels.judge(spot, first, second)
         by = "sonnet" if result == "settled" and first != "yes" else "haiku"
         verdicts.append((result, by))
-    return missing, autolabels.picture_tips(work.order, work.spots, verdicts, work.known,
-                                            _covered(work))
+    judged = autolabels.picture_tips(work.order, work.spots, verdicts, work.known,
+                                     _covered(work))
+    for picture, result in judged.items():
+        # the record can withhold a label: such a picture is not counted either
+        if autolabels.record_misses(work.round_, picture, result["tips"]):
+            result["open"] = ["record", *result["open"]]
+    return missing, judged
 
 
 def _tip_points(tips: list[dict]) -> tuple:

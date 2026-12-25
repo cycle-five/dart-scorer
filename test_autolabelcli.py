@@ -265,7 +265,7 @@ def test_open_pictures_are_tried_again_free_of_charge(run):
     ids = run.round(tips=TIPS[:2], colours=[BLUE, RED])
     assert run() == 0
     assert [run.lines()[i]["state"] for i in ids] == ["open", "open"]
-    assert run.lines()[ids[0]]["reasons"] == ["hidden"]
+    assert run.lines()[ids[0]]["reasons"] == ["record", "hidden"]
     assert "0 pictures labelled automatically, 1 round needs you" in run.said
     run.click(ids[0], ids[0], TIPS[0], seen=False)
     run.client.calls.clear()
@@ -315,6 +315,34 @@ def test_a_dart_pulled_between_pictures_leaves_the_picture_open(run):
     assert [lines[i]["state"] for i in ids] == ["labelled", "labelled", "open"]
     assert lines[ids[2]]["reasons"] == ["unsure"]
     assert "1 round needs you" in run.said
+
+
+def test_the_record_withholds_a_label_until_its_false_dart_is_deleted(run):
+    ids = run.round()
+    name = run.names()[2]            # the third dart of the record is not there
+    run.draw(name, [(TIPS[0], RED), (TIPS[1], RED)])
+    run.proposals[name] = [(*TIPS[0], 0.9), (*TIPS[1], 0.9)]
+    assert run() == 0, run.said
+    lines = run.lines()
+    assert [lines[i]["state"] for i in ids] == ["labelled", "labelled", "open"]
+    assert lines[ids[2]]["reasons"] == ["record"]
+    assert run.client.calls.count("count") == 2 and "1 round needs you" in run.said
+
+    rec = record.Record(run.db)
+    rec.delete(ids[2])
+    rec._db.close()
+    run.client.calls.clear()
+    assert run() == 0, run.said
+    line = run.lines()[ids[2]]
+    assert line["state"] == "labelled" and _xy(line) == TIPS[:2]
+    assert run.client.calls == ["count"]
+
+
+def test_a_picture_the_record_withholds_is_not_estimated(run):
+    run.round()
+    run.proposals = {}
+    assert run("--dry-run") == 0
+    assert "0 new pictures" in run.said or "Nothing new to ask about." in run.said
 
 
 # -- stopping -----------------------------------------------------------------
@@ -827,9 +855,9 @@ def test_test_mode_does_not_see_the_owners_clicks(run):
     assert "tip" not in run.client.calls
     assert "labelled automatically: 0 of 3" in run.said
     assert "exactly right: 0 of 0\n" in run.said
-    assert "no darts found: 3, wrong where you clicked darts: 3\n" in run.said
-    assert ("wrong: session 1 round 1, picture 1 of 3, /?label=1: 0 tips, you clicked 1; "
-            "1 missing (40, 40), 0 extra") in run.said
+    # the record has darts there, so none is taken for an empty board
+    assert "left open: 3 (record 3)\n" in run.said
+    assert "count" not in run.client.calls and "no darts found" not in run.said
     assert "distance from your click" not in run.said
 
 
@@ -838,16 +866,16 @@ def test_test_mode_reports_each_wrong_picture_and_why_others_stayed_open(run):
     _label(run, ids)
     # the model puts dart 1 far from the click from the second picture on, and
     # the third round of looks finds a blue (hidden) dot
-    moved = (90, 75)
+    moved = (90, 71)     # within the record's 12 px, so the picture is not withheld
     run.draw(run.names()[1], [(TIPS[0], RED), (moved, RED)])
     run.proposals[run.names()[1]] = [(*TIPS[0], 0.9), (*moved, 0.9)]
     run.draw(run.names()[2], [(TIPS[0], RED), (TIPS[1], RED), (TIPS[2], BLUE)])
     assert run("--test", "3") == 0, run.said
     assert "labelled automatically: 2 of 3" in run.said
     assert "exactly right: 1 of 2 (50.0%)" in run.said
-    assert "left open: 1 (hidden 1)" in run.said
+    assert "left open: 1 (record 1)" in run.said
     assert ("wrong: session 1 round 1, picture 2 of 3, /?label=1: 2 tips, you clicked 2; "
-            "1 missing (90, 60), 1 extra (90, 75), largest distance 15.0 px") in run.said
+            "1 missing (90, 60), 1 extra (90, 71), largest distance 11.0 px") in run.said
 
 
 def test_test_mode_uses_only_rounds_whose_every_picture_is_labelled(run):
