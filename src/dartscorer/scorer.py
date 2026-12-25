@@ -494,6 +494,7 @@ def main():
                 print(f"Live: {url}live")
                 print(f"History: {url}")
                 print(f"Overlay: {url}overlay   scoreboard: {url}overlay/score")
+                print(f"Neon board: {url}overlay/neon")
             else:
                 print(f"History: {url} (not started here — port {port} in use?)")
                 live.close()

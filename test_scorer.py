@@ -676,3 +676,11 @@ def test_the_scorer_opens_the_live_page(tmp_path, monkeypatch, capsys):
     assert opened == [url + "live"]
     out = capsys.readouterr().out
     assert f"Live: {url}live" in out and f"History: {url}" in out
+
+
+def test_the_start_up_lines_name_every_overlay_page(tmp_path, monkeypatch, capsys):
+    run_loop(tmp_path, monkeypatch, lambda i: [], {}, end=3, hubs=[])
+    url = f"http://127.0.0.1:{config.WEB_PORT}/"
+    lines = capsys.readouterr().out.splitlines()
+    assert f"Overlay: {url}overlay   scoreboard: {url}overlay/score" in lines
+    assert f"Neon board: {url}overlay/neon" in lines
