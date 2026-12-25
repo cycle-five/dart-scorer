@@ -83,8 +83,10 @@ saved picture can test. The rule was also chosen on these same pictures.
 
    A `hidden` dart whose box is cut off by the picture's edge and whose tip lies
    beyond the board's rim is dropped, as for tips today.
-5. **Holding still.** 6 pictures, as today. A `hidden` dart needs 30 in a row, so
-   that a tip lost for a moment, or a dart just landing, is not guessed at. If its
+5. **Holding still.** 6 pictures, as today. A `hidden` dart needs 30, so that
+   a tip lost for a moment, or a dart just landing, is not guessed at. A dart with a
+   tail may be missing from two pictures in a row without starting again, and its
+   tail may move 8 px. If its
    tip turns up while waiting, it goes on as an ordinary dart.
 6. **The same dart again.** A scored dart is known by its tail as well as its tip:
    either within the match radius (12 px) is that dart. Otherwise a covered dart
