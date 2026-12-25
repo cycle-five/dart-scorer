@@ -4,14 +4,16 @@
     uv run python scripts/preview_overlay.py [--frame F --calibration C] [--port 8799]
         [--scene NAME | --loop] [--segments t20,s5,d16] [--shots DIR] [--shot-wait MS]
 
-Serves /overlay and /overlay/score from a real LiveHub fed a saved picture (or
-a drawn board when no --frame is given) and scripted rounds. Default: hold one
+Serves /overlay, /overlay/neon and /overlay/score from a real LiveHub fed a saved
+picture (or a drawn board when no --frame is given, with drawn darts in it so
+that the real cut and colours run) and scripted rounds. Default: hold one
 scene and print the page URLs. --loop: play every scene, forever. --shots DIR:
 take a headless-browser screenshot of each planned moment (the pages freeze at
 ?still=<ms>) and exit. Nothing here touches the real record or the camera.
 """
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -47,12 +49,25 @@ SCENES = {
     "spread": {"darts": ["d16", "s11", "db"], "end": None},
     "miss": {"darts": ["s1", "m", "sb"], "end": None},
     "short": {"darts": ["s19", "t19"], "end": "pulled"},
+    # each shaft lies on the next dart's tip: placed by hand, in board mm
+    "inline": {"darts": ["t12", "s5", "s1"], "end": None,
+               "at": [(-60.0, -80.0), (-23.8, -53.3), (12.4, -26.6)], "lean": [0, 0, 0]},
+    "dark": {"darts": ["s20", "t19", "d6"], "end": None, "flights": "dark"},
+    # the second dart was added by hand (no place), the third is partly covered
+    "typed": {"darts": ["t20", "s5", "s11"], "end": None, "typed": [1], "hidden": [2]},
 }
 
 _PX_PER_MM = 1.4
 _BLACK, _CREAM, _RED, _GREEN, _SURROUND = (20, 20, 20), (200, 225, 235), (40, 40, 200), (60, 140, 40), (45, 40, 35)
 _BROWSERS = ("chromium", "google-chrome-stable", "chromium-browser", "google-chrome")
 _BOARD_BG, _SCORE_BG = "00000000", "2b2420ff"
+_LEANS_DEG = [18, -10, 4]                     # how each drawn dart is turned from the usual lean
+_FLIGHTS = {                                  # the two colours of each drawn flight, BGR
+    "bright": [[(0, 140, 255), (255, 255, 255)], [(235, 110, 40), (200, 60, 255)],
+               [(60, 210, 60), (0, 225, 255)]],
+    "dark": [[(62, 62, 62), (74, 74, 74)]] * 3,
+}
+_APART_DEG = [0, -7, 7]                       # round the board, for darts in one bed
 _HOUSE_ROUNDS = [["s20", "s5", "s1"], ["t20", "s19", "s3"], ["d16", "s11", "s14"], ["s20", "t5", "s12"]]
 
 
@@ -84,13 +99,113 @@ def draw_board(width=632, height=557):
     return frame, mapping
 
 
+def scene_darts(scene, mapping):
+    """The scene's darts as the record gives them."""
+    darts = build_darts(scene["darts"], mapping)
+    cx, cy = config.CANONICAL_CENTER
+    # two darts cannot share a point: a bed hit again is hit a little to one side
+    hits = {}
+    for d in darts:
+        turn = np.radians(_APART_DEG[hits.get(d["segment"], 0) % len(_APART_DEG)])
+        hits[d["segment"]] = hits.get(d["segment"], 0) + 1
+        if turn:
+            x, y = d["board_x_mm"], d["board_y_mm"]
+            x, y = x * np.cos(turn) - y * np.sin(turn), x * np.sin(turn) + y * np.cos(turn)
+            tip = mapping.to_image((x + cx, y + cy))
+            d.update(board_x_mm=float(x), board_y_mm=float(y), tip_x=float(tip[0]), tip_y=float(tip[1]))
+    for d, (x, y) in zip(darts, scene.get("at", [])):
+        tip = mapping.to_image((x + cx, y + cy))
+        d.update(board_x_mm=x, board_y_mm=y, tip_x=float(tip[0]), tip_y=float(tip[1]))
+    for i in scene.get("typed", []):
+        if i < len(darts):
+            darts[i].update(board_x_mm=None, board_y_mm=None, tip_x=None, tip_y=None)
+    return darts
+
+
+def draw_dart(frame, mapping, dart, lean_deg, colours):
+    """Paint a dart from its tip towards its tail, its flight in the two colours."""
+    cx, cy = config.CANONICAL_CENTER
+    a = np.radians(lean_deg)
+    x, y = config.CUT_USUAL_LEAN_MM
+    dx, dy = x * np.cos(a) - y * np.sin(a), x * np.sin(a) + y * np.cos(a)
+    tip = np.array([dart["tip_x"], dart["tip_y"]])
+    tail = np.array(mapping.to_image((dart["board_x_mm"] + dx + cx, dart["board_y_mm"] + dy + cy)), np.float64)
+
+    def at(t):
+        return tuple(int(v) for v in np.round(tip + (tail - tip) * t))
+
+    cv2.line(frame, at(0.0), at(0.8), (175, 175, 180), 3, cv2.LINE_AA)        # point and shaft
+    cv2.line(frame, at(0.12), at(0.45), (140, 150, 160), 9, cv2.LINE_AA)      # barrel
+    along = np.degrees(np.arctan2(*(tail - tip)[::-1]))
+    for half, colour in enumerate(colours):
+        cv2.ellipse(frame, at(0.84), (26, 17), along, 180 * half, 180 * half + 180, colour, -1)
+
+
+class _Picture:
+    """What the preview's camera shows: the empty board, or with drawn darts in it."""
+
+    def __init__(self, hub, frame, mapping, paint):
+        self.hub, self.empty, self.mapping, self.paint = hub, frame, mapping, paint
+        self.frame, self.clear = frame, True
+        self.lock = threading.Lock()
+        threading.Thread(target=self._feed, name="preview-feed", daemon=True).start()
+
+    def _feed(self):
+        while not self.hub.closed:
+            with self.lock:       # a picture and the round it shows go to the hub together
+                self.hub.frame(self.frame)
+                self.hub.board(self.frame, self.clear)
+            time.sleep(0.1)
+
+    def _wait(self, ready, what, timeout=10.0):
+        end = time.monotonic() + timeout
+        while not ready(json.loads(self.hub.wait_state(0, 0)[1])):
+            if time.monotonic() > end or self.hub.closed:
+                print(f"preview: {what} did not come", file=sys.stderr)
+                return
+            time.sleep(0.05)
+
+    def wait_empty(self):
+        self._wait(lambda s: s["pictures"]["empty"] is not None, "the picture of the empty board")
+
+    def show(self, scene, darts, count=None):
+        """Put the first `count` darts of the scene on the board and into the round,
+        and wait until the hub has cut them out."""
+        darts = darts if count is None else darts[:count]
+        frame = self.empty.copy() if self.paint else self.empty
+        flights = _FLIGHTS[scene.get("flights", "bright")]
+        leans = scene.get("lean", _LEANS_DEG)
+        for i, d in enumerate(darts):
+            if self.paint and d["tip_x"] is not None and d["segment"] != "MISS":
+                draw_dart(frame, self.mapping, d, leans[i % len(leans)], flights[i % len(flights)])
+        seen = {darts[i]["id"]: {"tail": None, "hidden": True} for i in scene.get("hidden", []) if i < len(darts)}
+        with self.lock:
+            self.frame, self.clear = frame, not darts
+            self.hub.set_round(darts, seen)
+        placed = [d["id"] for d in darts if d["tip_x"] is not None]
+        self._wait(lambda s: s["pictures"]["of"] == placed, "the cut")
+
+    def take_darts_out(self):
+        with self.lock:
+            self.frame, self.clear = self.empty, True
+
+
 def apply_scene(hub, name, mapping, segments=None):
     """Show a scene now; the previous one is cleared first so they do not bleed."""
     scene = {"darts": list(segments), "end": None} if name == "custom" and segments else SCENES[name]
+    picture = getattr(hub, "preview_picture", None)
+    if picture is not None:
+        picture.wait_empty()
     hub.round_ended(flash=False)
-    hub.set_round(build_darts(scene["darts"], mapping))
+    darts = scene_darts(scene, mapping)
+    if picture is None:
+        hub.set_round(darts)
+    else:
+        picture.show(scene, darts)
     if scene["end"] is not None:
         hub.round_ended(flash=scene["end"] == "pulled")
+        if picture is not None:
+            picture.take_darts_out()
 
 
 def _fill_record(db_path):
@@ -104,8 +219,9 @@ def _fill_record(db_path):
     return sid
 
 
-def start(frame, mapping, port, workdir):
-    """Serve the pages from a throwaway record and a hub fed `frame` ten times a second."""
+def start(frame, mapping, port, workdir, paint=False):
+    """Serve the pages from a throwaway record and a hub fed `frame` ten times a second.
+    paint: draw each scene's darts into the picture (for a picture with none of its own)."""
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     db_path = workdir / "preview.db"
@@ -119,12 +235,7 @@ def start(frame, mapping, port, workdir):
         raise SystemExit(1)
     hub.set_session(session_id)
 
-    def feed():
-        while not hub.closed:
-            hub.frame(frame)
-            time.sleep(0.1)
-
-    threading.Thread(target=feed, name="preview-feed", daemon=True).start()
+    hub.preview_picture = _Picture(hub, frame, mapping, paint)
     threading.Thread(target=httpd.serve_forever, name="preview-web", daemon=True).start()
     return httpd, hub
 
@@ -135,6 +246,9 @@ def shot_plan():
 
     def board(scene, times):
         plan.extend((f"board-{scene}-{t:04d}", scene, f"/overlay?still={t}", None) for t in times)
+
+    def neon(scene, times):
+        plan.extend((f"neon-{scene}-{t:04d}", scene, f"/overlay/neon?still={t}", (640, 640)) for t in times)
 
     def score(scene, times):
         plan.extend((f"score-{scene}-{t:04d}", scene, f"/overlay/score?still={t}", (1200, 360)) for t in times)
@@ -149,6 +263,9 @@ def shot_plan():
     for scene in ("one", "three", "max"):
         score(scene, [300, 1500])
     score("short", [1500])
+    neon("one", [60, 180, 600, 2000])
+    for scene in ("three", "max", "short", "miss", "inline", "dark"):
+        neon(scene, [350, 900, 2400])
     return plan
 
 
@@ -196,16 +313,19 @@ def take_shots(base_url, hub, mapping, picture_size, out_dir, wait_ms=3000):
 
 
 def _loop(hub, mapping, names):
+    picture = hub.preview_picture
+    picture.wait_empty()
     while True:
         for name in names:
             hub.round_ended(flash=False)
-            darts = SCENES[name]["darts"]
+            darts = scene_darts(SCENES[name], mapping)
             for n in range(1, len(darts) + 1):
-                hub.set_round(build_darts(darts[:n], mapping))
+                picture.show(SCENES[name], darts, n)
                 time.sleep(1.5)
             time.sleep(4)
             hub.round_ended(flash=True)
-            time.sleep(2)
+            picture.take_darts_out()
+            time.sleep(3)
 
 
 def main(argv=None):
@@ -247,7 +367,7 @@ def main(argv=None):
 
     failed = False
     with tempfile.TemporaryDirectory() as workdir:
-        httpd, hub = start(frame, mapping, args.port, Path(workdir))
+        httpd, hub = start(frame, mapping, args.port, Path(workdir), paint=args.frame is None)
         port = httpd.server_address[1]
         base = f"http://127.0.0.1:{port}"
         try:
@@ -260,7 +380,8 @@ def main(argv=None):
                     print("missing: " + ", ".join(missing), file=sys.stderr)
                     failed = True
             else:
-                print(f"Board:      {base}/overlay\nScoreboard: {base}/overlay/score\nCtrl-C to stop")
+                print(f"Board:      {base}/overlay\nNeon board: {base}/overlay/neon\n"
+                      f"Scoreboard: {base}/overlay/score\nCtrl-C to stop")
                 if args.loop:
                     _loop(hub, mapping, list(SCENES))
                 else:

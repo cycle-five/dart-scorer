@@ -21,7 +21,8 @@ _spec.loader.exec_module(mod)
 
 
 def test_scenes_are_the_planned_set():
-    assert set(mod.SCENES) == {"empty", "one", "three", "ton", "high", "max", "spread", "miss", "short"}
+    assert set(mod.SCENES) == {"empty", "one", "three", "ton", "high", "max", "spread", "miss", "short",
+                               "inline", "dark", "typed"}
     assert mod.SCENES["short"] == {"darts": ["s19", "t19"], "end": "pulled"}
 
 
@@ -126,3 +127,56 @@ def test_port_in_use_is_a_plain_exit():
         assert e.value.code == 1
     finally:
         s.close()
+
+
+def _state(hub):
+    return json.loads(hub.wait_state(0, 0)[1])
+
+
+def _colourless(colour):
+    r, g, b = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
+    return max(r, g, b) - min(r, g, b) < 0x50
+
+
+def test_neon_shots():
+    plan = mod.shot_plan()
+    for t in (60, 180, 600, 2000):
+        assert (f"neon-one-{t:04d}", "one", f"/overlay/neon?still={t}", (640, 640)) in plan
+    for scene in ("three", "max", "short", "miss", "inline", "dark"):
+        for t in (350, 900, 2400):
+            assert (f"neon-{scene}-{t:04d}", scene, f"/overlay/neon?still={t}", (640, 640)) in plan
+
+
+def test_drawn_darts_go_through_the_real_cut(tmp_path):
+    frame, mapping = mod.draw_board()
+    httpd, hub = mod.start(frame, mapping, 0, tmp_path, paint=True)
+    try:
+        mod.apply_scene(hub, "three", mapping)
+        s = _state(hub)
+        assert s["pictures"]["empty"] is not None and s["pictures"]["of"] == [1, 2, 3]
+        darts = s["round"]["darts"]
+        assert all(d["tail"] and d["colours"] for d in darts)
+        assert len({d["colours"][0] for d in darts}) == 3 and not any(_colourless(d["colours"][0]) for d in darts)
+        for d in darts:                                   # the tail lies down to the right of the tip
+            assert d["tail"][0] > d["tip"][0] + 60 and d["tail"][1] > d["tip"][1] + 30
+
+        mod.apply_scene(hub, "dark", mapping)
+        assert all(_colourless(c) for d in _state(hub)["round"]["darts"] for c in d["colours"])
+
+        mod.apply_scene(hub, "typed", mapping)
+        s = _state(hub)
+        assert [d["tip"] is None for d in s["round"]["darts"]] == [False, True, False]
+        assert s["pictures"]["of"] == [1, 3] and s["round"]["darts"][2]["hidden"]
+
+        mod.apply_scene(hub, "short", mapping)
+        assert _state(hub)["ended"]["darts"] == 2
+    finally:
+        hub.close(); httpd.shutdown(); httpd.server_close()
+
+
+def test_darts_in_line_lie_along_one_line():
+    darts = mod.scene_darts(mod.SCENES["inline"], mod.draw_board()[1])
+    (ax, ay), (bx, by), (cx, cy) = [(d["board_x_mm"], d["board_y_mm"]) for d in darts]
+    lx, ly = config.CUT_USUAL_LEAN_MM
+    for x, y in ((bx - ax, by - ay), (cx - ax, cy - ay)):
+        assert abs(x * ly - y * lx) / (lx * lx + ly * ly) ** 0.5 < 1

@@ -25,6 +25,7 @@ from .board import load_board_mapping
 from .labelkit import KIT_PAGE
 from .labelpage import LABEL_PAGE
 from .livepage import LIVE_PAGE
+from .neonpage import NEON_PAGE
 from .overlaypage import BOARD_PAGE, SCORE_PAGE
 from .record import NotFound, Record, RecordError, round_picture_path, segment_name
 from .webpage import PAGE
@@ -257,6 +258,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _overlay_board(self) -> None:
         self._send(200, BOARD_PAGE.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _overlay_neon(self) -> None:
+        self._send(200, NEON_PAGE.encode("utf-8"), "text/html; charset=utf-8")
 
     def _overlay_score(self) -> None:
         self._send(200, SCORE_PAGE.encode("utf-8"), "text/html; charset=utf-8")
@@ -668,6 +672,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 _OVERLAY_ROUTES = {
     "/overlay": _Handler._overlay_board,
+    "/overlay/neon": _Handler._overlay_neon,
     "/overlay/score": _Handler._overlay_score,
     "/overlay/ping.gif": _Handler._overlay_ping,
     "/overlay/empty.jpg": _Handler._overlay_empty,
