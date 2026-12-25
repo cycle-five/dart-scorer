@@ -513,9 +513,11 @@ def _report(lines: list[dict], rounds: list[dict], db_dir: Path, tally: Counter,
         shown = _write_sheet(sheet, labelled, rounds, db_dir)
     except (OSError, cv2.error):
         out(f"Could not write the sample sheet {sheet}.")
-        return
-    if shown:
-        out(f"{_n(shown, 'random example')}: {sheet}")
+    else:
+        if shown:
+            out(f"{_n(shown, 'random example')}: {sheet}")
+    if listed:
+        out(f"http://127.0.0.1:{config.WEB_PORT}/label?filter=needs_you")
 
 
 def main(argv: Sequence[str] | None = None, *, client=None, propose=None,

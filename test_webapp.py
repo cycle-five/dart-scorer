@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
 from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -19,7 +20,7 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
-from dartscorer import config, dartlabels  # noqa: E402
+from dartscorer import autolabels, config, dartlabels  # noqa: E402
 from dartscorer.labelkit import KIT_CSS, KIT_SCRIPT  # noqa: E402
 from dartscorer.live import LiveHub  # noqa: E402
 from dartscorer.livepage import LIVE_PAGE  # noqa: E402
@@ -536,7 +537,7 @@ def test_label_rounds_lists_the_round(server):
     status, body = get(_rounds_url(server, "filter=all&session=all"))
     assert status == 200 and len(body["rounds"]) == 1
     assert body["rounds"][0] == one
-    assert body["counts"] == {"rounds": 1, "darts": 1, "labelled": 0}
+    assert body["counts"] == {"rounds": 1, "darts": 1, "labelled": 0, "needs_you": 0}
     status, body = get(_rounds_url(server, "filter=unsure&session=all"))
     assert status == 200 and len(body["rounds"]) == 1
     status, body = get(_rounds_url(server, "filter=wrong&session=1"))
@@ -549,6 +550,40 @@ def test_label_rounds_lists_the_round(server):
 def test_label_rounds_bad_query_is_400(server, query):
     status, body = get(_rounds_url(server, query))
     assert status == 400 and "error" in body
+
+
+def _auto_line(server, reasons, tips=()):
+    with closing(Record(server.db)) as rec:
+        line = autolabels.make_line(rec.label_round(1), 1, (600, 570), "open", list(tips),
+                                    reasons, [], 1.0)
+    autolabels.append(autolabels.labels_path_for(server.db), [line], {})
+
+
+def test_queue_route_needs_you(server):
+    before = get(server.base + "/api/version")[1]["version"]
+    _auto_line(server, ["hidden"])
+    assert get(server.base + "/api/version")[1]["version"] != before
+    status, body = get(_rounds_url(server, "filter=needs_you&session=all"))
+    assert status == 200 and body["filter"] == "needs_you" and body["more"] == 0
+    assert [(r["id"], r["reason"]) for r in body["rounds"]] == [(1, "hidden")]
+    assert body["counts"] == {"rounds": 1, "darts": 1, "labelled": 0, "needs_you": 1}
+    for query in ("filter=all&session=all", "filter=wrong&session=1"):
+        assert get(_rounds_url(server, query))[1]["counts"]["needs_you"] == 1
+    with closing(Record(server.db)) as rec:
+        other = rec.start_session("w.pt", "tip")
+    body = get(_rounds_url(server, f"filter=needs_you&session={other}"))[1]
+    assert body["rounds"] == [] and body["counts"]["needs_you"] == 0
+
+
+@pytest.mark.parametrize("there", [False, True], ids=["no file", "a file that cannot be read"])
+def test_queue_route_without_the_file(server, there):
+    if there:
+        autolabels.labels_path_for(server.db).mkdir()
+    status, data = get(_rounds_url(server, "filter=all&session=all"))
+    assert status == 200 and len(data["rounds"]) == 1 and data["counts"]["needs_you"] == 0
+    status, data = get(_rounds_url(server, "filter=needs_you&session=all"))
+    assert status == 200 and data["rounds"] == [] and data["more"] == 0
+    assert get(server.base + "/api/version")[0] == 200
 
 
 def test_label_rounds_unknown_session_is_404(server):

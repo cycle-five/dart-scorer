@@ -13,7 +13,8 @@ LABEL_PAGE_JS = r"""
 // ---- the page ---------------------------------------------------------------
 const FILTERS = [["all", "Everything"], ["reviewed", "Reviewed"], ["wrong", "Model was wrong"],
                  ["unsure", "Unsure"], ["unsure_right", "Unsure, was right"], ["unsure_wrong", "Unsure, was wrong"],
-                 ["unlabelled", "Unlabelled"]];
+                 ["unlabelled", "Unlabelled"], ["needs_you", "Worth a look"]];
+const WHY = {record: "the record does not match the picture", hidden: "a hidden tip"};
 
 const S = {
   sessions: [], session: "all", filter: "all",
@@ -43,6 +44,10 @@ async function api(path) {
 
 // ---- state helpers ------------------------------------------------------------
 
+function filterFromAddress(search) {
+  const want = new URLSearchParams(search).get("filter");
+  return FILTERS.some(f => f[0] === want) ? want : "all";
+}
 function shown() { return S.queue ? S.queue.rounds : []; }
 function firstTodo() { return shown().find(r => r.status !== "labelled") || null; }
 // Leaving the open round for another list or round: the kit asks about unsaved points first.
@@ -128,7 +133,8 @@ function renderBar() {
   bar.appendChild(tabs);
   const chips = el("span", "chips");
   FILTERS.forEach(([name, label]) => {
-    const b = el("button", S.filter === name ? "on" : "", label);
+    const worth = name === "needs_you" && S.queue ? S.queue.counts.needs_you : 0;
+    const b = el("button", S.filter === name ? "on" : "", worth ? label + " " + worth : label);
     b.type = "button";
     b.addEventListener("click", () => {
       b.blur();
@@ -198,12 +204,14 @@ function renderQueue() {
     const row = el("button", "qr " + r.status + (r.id === S.roundId ? " sel" : ""));
     row.type = "button";
     row.appendChild(el("span", "qn", "round " + r.number));
-    row.appendChild(el("span", "qs", statusWord(r.status)));
+    const why = r.reason && r.status !== "labelled";      // labelled since the list was read
+    row.appendChild(el("span", "qs", why ? WHY[r.reason] : statusWord(r.status)));
     row.appendChild(el("span", "qc", r.labelled + " / " + r.of));
     if (sess) row.appendChild(el("span", "qd", sessionLabel(sess)));
     row.addEventListener("click", () => { row.blur(); if (r.id !== S.roundId) navigate(() => openRound(r.id)); });
     box.appendChild(row);
   });
+  if (S.queue && S.queue.more) box.appendChild(el("div", "more", "and " + S.queue.more + " more"));
   box.scrollTop = top;
 }
 
@@ -231,6 +239,7 @@ window.addEventListener("beforeunload", ev => {
 
 guard(async () => {
   try { const s = await api("/api/sessions"); S.sessions = s.sessions; } catch (e) { if (e.offline) throw e; }
+  S.filter = filterFromAddress(location.search);
   renderBar();
   await loadQueue();
 });
@@ -284,6 +293,7 @@ select:focus, button:focus-visible, a.tab:focus-visible { outline: 2px solid var
 .qr .qd { grid-column: 1 / 3; grid-row: 3; color: var(--dim); font-size: 0.9em; }
 .qr.labelled .qs, .qr.labelled .qc { color: var(--green); }
 .qr.partial .qs, .qr.partial .qc { color: var(--amber); }
+.more { padding: 0.25rem 0.5rem; color: var(--dim); font-size: 0.85em; }
 #kitwrap { min-width: 0; min-height: 0; position: relative; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
 #kitbox { width: 100%; height: 100%; }
 #empty { color: var(--dim); padding: 3rem 1rem; }

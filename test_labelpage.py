@@ -89,3 +89,102 @@ def test_open_in_history_and_navigation_guards():
     assert "if (S.loading) return;" in LABEL_PAGE_JS            # nothing while a queue load is in flight
     assert "navigate(S.offline)" in LABEL_PAGE_JS               # retry asks about unsaved points too
     assert "canNextRound" in LABEL_PAGE_JS and "canPrevRound" in LABEL_PAGE_JS
+
+
+# -- the list of rounds worth a look --------------------------------------------
+
+# enough of a document for the page to draw its bar and queue; the kit is not mounted
+_DOM = r"""
+function node(tag) {
+  const n = {tag, className: "", text: "", id: "", value: "", style: {}, children: [], on: {},
+    appendChild(c) { this.children.push(c); return c; },
+    replaceChildren(...c) { this.children = c; },
+    setAttribute() {}, blur() {}, scrollIntoView() {}, querySelector() { return null; },
+    addEventListener(name, fn) { this.on[name] = fn; },
+    get textContent() { return this.text + this.children.map(c => c.textContent).join(""); },
+    set textContent(t) { this.text = String(t); this.children = []; }};
+  return n;
+}
+const statics = {bar: node("div"), queue: node("nav"), empty: node("div"), kitbox: node("div")};
+function find(n, id) {
+  if (n.id === id) return n;
+  for (const c of n.children) { const got = find(c, id); if (got) return got; }
+  return null;
+}
+globalThis.document = {createElement: node,
+  getElementById: id => statics[id] || Object.values(statics).map(n => find(n, id)).find(Boolean) || null};
+globalThis.window = {addEventListener() {}};
+const asked = [], mounted = [];
+globalThis.fetch = async path => {
+  asked.push(path);
+  const data = path === "/api/sessions" ? {sessions: []} : ANSWER;
+  return {ok: true, status: 200, json: async () => data};
+};
+"""
+
+_REPORT = r"""
+setTimeout(() => {
+  const chips = statics.bar.children.find(c => c.className === "chips").children;
+  console.log(JSON.stringify({asked, mounted,
+    chips: chips.map(c => c.textContent), on: chips.filter(c => c.className === "on").map(c => c.textContent),
+    rows: statics.queue.children.map(r => r.tag === "button" ? r.children.map(c => c.textContent) : r.textContent)}));
+}, 20);
+"""
+
+
+def _run_page(tmp_path, search, rounds=(), needs_you=0, more=None):
+    answer = {"filter": "x", "rounds": list(rounds),
+              "counts": {"rounds": len(rounds), "darts": 0, "labelled": 0, "needs_you": needs_you}}
+    if more is not None:
+        answer["more"] = more
+    f = tmp_path / "page.js"
+    f.write_text("const ANSWER = " + json.dumps(answer) + ";\n"
+                 + "globalThis.location = " + json.dumps({"search": search}) + ";\n"
+                 + _DOM + KIT_SCRIPT
+                 + "\nLabelKit.mount = (box, o) => { mounted.push(o.roundId); "
+                   "return {destroy() {}, leave: go => go(), hasUnsaved: () => false}; };\n"
+                 + LABEL_PAGE_JS + _REPORT)
+    out = subprocess.run([NODE, str(f)], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+@needs_node
+@pytest.mark.parametrize("search, name, chip", [
+    ("?filter=needs_you", "needs_you", "Worth a look"),
+    ("?session=3&filter=wrong&x=1", "wrong", "Model was wrong"),
+    ("?filter=nope", "all", "Everything"),
+    ("?filter=constructor", "all", "Everything"),
+    ("", "all", "Everything"),
+])
+def test_page_reads_the_filter_from_the_address(tmp_path, search, name, chip):
+    got = _run_page(tmp_path, search)
+    assert got["asked"][-1] == f"/api/label/rounds?filter={name}&session=all"
+    assert got["on"] == [chip]
+
+
+def _row(number, status="unlabelled", **more):
+    return {"id": number, "session_id": 1, "number": number, "pictures": 3, "labelled": 0,
+            "of": 3, "status": status, **more}
+
+
+@needs_node
+def test_page_lists_why_each_round_is_worth_a_look(tmp_path):
+    rows = [_row(13, reason="record"), _row(18, reason="hidden"),
+            _row(20, status="labelled", reason="hidden")]
+    got = _run_page(tmp_path, "?filter=needs_you", rows, needs_you=9, more=41)
+    assert got["chips"][-1] == "Worth a look 9"
+    assert got["rows"] == [
+        ["round 13", "the record does not match the picture", "0 / 3"],
+        ["round 18", "a hidden tip", "0 / 3"],
+        ["round 20", "labelled", "0 / 3"],
+        "and 41 more"]
+    assert got["mounted"] == [13]
+
+
+@needs_node
+def test_page_shows_no_count_and_no_more_when_there_is_neither(tmp_path):
+    got = _run_page(tmp_path, "?filter=needs_you", [_row(1, reason="hidden")], more=0)
+    assert got["chips"][-1] == "Worth a look" and len(got["rows"]) == 1
+    got = _run_page(tmp_path, "", [_row(1)])
+    assert got["rows"] == [["round 1", "not labelled", "0 / 3"]]

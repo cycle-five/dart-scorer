@@ -176,6 +176,56 @@ def for_the_owner(line: dict) -> bool:
                                         or "hidden" in line["reasons"])
 
 
+def _owner_reason(round_: dict, line: dict) -> str | None:
+    """Why a current line is worth the owner's time now: "record", "hidden" or None.
+
+    The record is asked again, as it may have been edited since the run.
+    """
+    if line["state"] == "open":
+        if not for_the_owner(line):
+            return None
+        if "hidden" in line["reasons"]:
+            return "hidden"
+    return "record" if record_doubts(round_, line["picture"], line["tips"]) else None
+
+
+def needs_you(rounds: list[dict], label_store, auto: dict[int, dict]) -> dict:
+    """The rounds worth the owner's time, in the shape of `dartlabels.queue`.
+
+    `rounds` are newest first; `label_store` is a `dartlabels.LabelStore`. Each
+    listed round has a `reason`; `more` is how many the limit left out.
+    """
+    found = []  # (reason, round)
+    for round_ in rounds:
+        reasons = {picture: _owner_reason(round_, line)
+                   for picture, line in current(round_, auto).items()}
+        reasons = {picture: why for picture, why in reasons.items() if why}
+        if not reasons:
+            continue
+        new, old = label_store.said_for(round_)
+        # most rounds have not been spoken of at all, and are spared the work
+        if old or any((new["darts"], new["pictures"], *new["cleared"].values())):
+            if label_store.status_for(round_)["round"] == "labelled":
+                continue
+            for picture in spoken_for(round_, new, old):
+                reasons.pop(picture, None)
+        if reasons:
+            found.append((min(reasons.values(), key=REASONS.index), round_))
+    found.sort(key=lambda f: REASONS.index(f[0]))  # stable: newest stays first
+    listed = []
+    for reason, round_ in found[:config.AUTO_LIST_MAX]:
+        status = label_store.status_for(round_)
+        listed.append({"id": round_["id"], "session_id": round_["session_id"],
+                       "number": round_["number"],
+                       "pictures": len(dartlabels.pictures(round_)),
+                       "labelled": status["labelled"], "of": status["of"],
+                       "status": status["round"], "reason": reason})
+    counts = {"rounds": len(listed), "darts": sum(r["of"] for r in listed),
+              "labelled": sum(r["labelled"] for r in listed)}
+    return {"filter": "needs_you", "rounds": listed, "counts": counts,
+            "more": len(found) - len(listed)}
+
+
 def usable(round_: dict, auto: dict[int, dict], spoken: set[int]) -> list[dict]:
     """The automatic labels of this round that may be trained on."""
     return [line for picture, line in current(round_, auto).items()

@@ -193,6 +193,7 @@ def test_a_round_of_three_is_labelled_and_written(run):
     assert "3 new pictures, about 3 spots to check" in run.said
     assert "3 pictures labelled automatically, less than $0.01 spent" in run.said
     assert "Traceback" not in run.said
+    assert "needs_you" not in run.said  # nothing to look at, so no address
 
 
 def test_the_question_names_the_money_and_the_limit(run):
@@ -268,12 +269,20 @@ def test_open_pictures_are_tried_again_free_of_charge(run):
     assert [run.lines()[i]["state"] for i in ids] == ["open", "open"]
     assert run.lines()[ids[0]]["reasons"] == ["record", "hidden"]
     assert "0 pictures labelled automatically, 1 round worth a look, less than" in run.said
+    assert run.text[-1] == "http://127.0.0.1:8766/label?filter=needs_you"
     run.click(ids[0], ids[0], TIPS[0], seen=False)
     run.client.calls.clear()
     assert run() == 0
     line = run.lines()[ids[1]]
     assert line["state"] == "labelled" and _xy(line) == TIPS[:2]
     assert "tip" not in run.client.calls
+
+
+def test_the_address_comes_last_also_without_the_sample_sheet(run):
+    run.round(tips=TIPS[:2], colours=[BLUE, RED])
+    (run.dir / "auto_sample.jpg").mkdir()
+    assert run() == 0
+    assert run.text[-1] == "http://127.0.0.1:8766/label?filter=needs_you"
 
 
 def test_pictures_a_person_spoke_for_are_left_alone(run):

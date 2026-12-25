@@ -20,7 +20,8 @@ from . import playlabels
 from .record import NotFound, RecordError
 
 MAX_SIZE = 10000
-FILTERS = playlabels.FILTERS + ("unlabelled",)
+# `needs_you` is listed by `autolabels.needs_you`, not by `queue`
+FILTERS = playlabels.FILTERS + ("unlabelled", "needs_you")
 
 
 class LabelError(RecordError):
@@ -706,6 +707,15 @@ class LabelStore:
         """
         return self._fresh()[2]
 
+    def said_for(self, round_: dict) -> tuple[dict, dict]:
+        """This round's lines of each file, unmerged: `read` output and `read_labels` output.
+
+        The values are the cached ones; callers must not mutate them.
+        """
+        new, index, old = self._fresh()
+        ids = [d["id"] for d in round_["darts"]]
+        return _slice(new, index, round_), {i: old[i] for i in ids if i in old}
+
     def labels_for(self, round_: dict) -> dict:
         new, index, old = self._fresh()
         return labels_for_round(round_, _slice(new, index, round_), old)
@@ -722,7 +732,7 @@ def queue(rounds: list[dict], store: LabelStore, filter_name: str) -> dict:
     `unlabelled` lists every round with a picture whose status is not `labelled`.
     `counts.darts` and `counts.labelled` sum `of` and `labelled` over the listed rounds.
     """
-    if filter_name not in FILTERS:
+    if filter_name not in FILTERS or filter_name == "needs_you":
         raise LabelError(f"Unknown filter '{filter_name}'")
     out = []
     counts = {"rounds": 0, "darts": 0, "labelled": 0}

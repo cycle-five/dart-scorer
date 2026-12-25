@@ -20,7 +20,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import config, dartlabels, playlabels, stats
+from . import autolabels, config, dartlabels, playlabels, stats
 from .board import load_board_mapping
 from .labelkit import KIT_PAGE
 from .labelpage import LABEL_PAGE
@@ -82,6 +82,7 @@ class _Server(ThreadingHTTPServer):
         self.dart_labels_path = Path(dartlabels.labels_path_for(self.db_path)
                                      if dart_labels_path is None else dart_labels_path)
         self.label_store = dartlabels.LabelStore(self.dart_labels_path, self.labels_path)
+        self.auto_store = autolabels.AutoStore(autolabels.labels_path_for(self.db_path))
         super().__init__(addr, handler)
 
     def calibration(self) -> tuple:
@@ -364,7 +365,11 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             sid = None if session == "all" else int(session)
             rounds = rec.label_rounds(sid)
-        result = dartlabels.queue(rounds, self.server.label_store, values["filter"])
+        # every answer counts the rounds worth a look: the chip shows it under any filter
+        worth = autolabels.needs_you(rounds, self.server.label_store, self.server.auto_store.lines())
+        result = (worth if values["filter"] == "needs_you" else
+                  dartlabels.queue(rounds, self.server.label_store, values["filter"]))
+        result["counts"]["needs_you"] = len(worth["rounds"])
         self._json(200, result)
 
     def _round_labels(self, round_id: int) -> None:
@@ -428,10 +433,12 @@ class _Handler(BaseHTTPRequestHandler):
             return round_
 
     def _version_text(self, version: int, newest: dict | None) -> str:
-        """The record's version, both label files' size and time (so a save moves it) and the
-        newest round's picture (so the add form shows the one the scorer just replaced)."""
+        """The record's version, the label files' size and time (so a save or a run of
+        `autolabel` moves it) and the newest round's picture (so the add form shows the one the
+        scorer just replaced)."""
         parts = [str(version)]
-        for path in (self.server.dart_labels_path, self.server.labels_path):
+        for path in (self.server.dart_labels_path, self.server.labels_path,
+                     self.server.auto_store.path):
             stamp = dartlabels.file_stamp(path)
             parts.append("-" if stamp is None else f"{stamp[0]}.{stamp[1]}")
         picture = None if newest is None else self._picture_stamp(newest["session_id"], newest["id"])

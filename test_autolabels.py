@@ -6,6 +6,7 @@ from dartscorer import autolabels as al
 from dartscorer import config
 from dartscorer import dartlabels as dl
 from dartscorer import playlabels as pl
+from dartscorer.record import Record
 
 W, H = 600, 570
 
@@ -719,3 +720,166 @@ def test_what_is_for_the_owner(reasons, listed):
 def test_a_labelled_picture_is_not_for_the_owner():
     assert not al.for_the_owner(_auto())
     assert not al.for_the_owner(_auto(state="no_darts", tips=()))
+
+
+# -- the list for the owner -----------------------------------------------------
+
+
+class Played:
+    """A real record with automatic lines and the owner's labels beside it."""
+
+    def __init__(self, tmp_path):
+        self.rec = Record(tmp_path / "r.db")
+        self.session = self.rec.start_session("w.pt", "tip")
+        self.labels = tmp_path / "dart_labels.jsonl"
+        self.store = dl.LabelStore(self.labels, tmp_path / "play_labels.jsonl")
+        self.auto = {}
+
+    def round(self, darts=3):
+        """(round id, dart ids); dart i's recorded tip is `_place(i)`."""
+        rid = self.rec.start_round(self.session)
+        ids = [self.rec.add_scored_dart(
+            rid, segment="S20", tip=_place(i), yolo_confidence=0.9, geo_confidence=1.0,
+            geo_agrees=True, frame_path=f"frames/{rid}_{i}.jpg")["id"] for i in range(darts)]
+        return rid, ids
+
+    def line(self, round_id, picture, state="open", tips=1, reasons=()):
+        """An automatic line for a picture, `tips` of them on the first darts' places."""
+        points = [{"x": _place(i)[0], "y": _place(i)[1], "covered": False, "by": "haiku"}
+                  for i in range(tips)]
+        self.auto[picture] = al.make_line(self.rec.label_round(round_id), picture, (W, H),
+                                          state, points, list(reasons), [], 1.0)
+
+    def label(self, round_id, picture, *darts, state=None):
+        """The owner's save on one picture: these darts' tips, or the picture's state."""
+        body = {"width": W, "height": H, "picture": state,
+                "darts": [{"dart_id": d, "state": "labelled", "tip": [100, 100, True],
+                           "tail": "none"} for d in darts]}
+        dl.save(self.labels, self.rec.label_round(round_id), picture, body)
+
+    def list(self):
+        return al.needs_you(self.rec.label_rounds(), self.store, self.auto)
+
+    def listed(self):
+        return [(r["id"], r["reason"]) for r in self.list()["rounds"]]
+
+
+def _place(i):
+    return (100.0 + 100 * i, 200.0)
+
+
+@pytest.fixture
+def played(tmp_path):
+    p = Played(tmp_path)
+    yield p
+    p.rec.close()
+
+
+def test_a_false_dart_in_the_record_is_found_and_deleting_it_takes_the_round_off(played):
+    rid, (a, false, c) = played.round()
+    # the pictures show darts 0 and 2 only
+    for picture, seen in ((false, [0]), (c, [0, 2])):
+        played.line(rid, picture, reasons=["record"])
+        played.auto[picture]["tips"] = [
+            {"x": _place(i)[0], "y": _place(i)[1], "covered": False, "by": "haiku"} for i in seen]
+    got = played.list()
+    assert got == {"filter": "needs_you", "more": 0,
+                   "counts": {"rounds": 1, "darts": 3, "labelled": 0},
+                   "rounds": [{"id": rid, "session_id": played.session, "number": 1,
+                               "pictures": 3, "labelled": 0, "of": 3,
+                               "status": "unlabelled", "reason": "record"}]}
+    played.rec.delete(false)
+    assert played.listed() == []
+
+
+def test_a_dart_the_scorer_missed_is_found(played):
+    rid, ids = played.round(2)
+    played.line(rid, ids[1], tips=3, reasons=["record"])
+    assert played.listed() == [(rid, "record")]
+
+
+@pytest.mark.parametrize("state, tips", [("labelled", 3), ("no_darts", 0)])
+def test_a_label_the_record_later_contradicts_is_listed(played, state, tips):
+    rid, ids = played.round(3 if tips else 1)
+    if not tips:
+        played.rec.delete(ids[0])
+    played.line(rid, ids[-1], state=state, tips=tips)
+    assert played.listed() == []
+    if tips:
+        played.rec.delete(ids[1])
+    else:
+        played.rec.restore(ids[0])
+    assert played.listed() == [(rid, "record")]
+
+
+def test_unsure_and_unmarked_pictures_are_never_listed(played):
+    # the record disagrees in every one, and that is not all that is wrong
+    for reasons in (["unsure"], ["unmarked"], ["unanswered"], ["unmarked", "unsure"],
+                    ["record", "unsure"], ["record", "unmarked"]):
+        rid, ids = played.round()
+        played.line(rid, ids[2], tips=2, reasons=reasons)
+    assert played.listed() == []
+
+
+def test_order_is_reason_then_newest(played):
+    made = []
+    for reason in ("hidden", "record", "hidden", "record"):
+        rid, ids = played.round()
+        played.line(rid, ids[2], tips=2, reasons=[reason])
+        made.append(rid)
+    got = played.list()
+    assert [r["reason"] for r in got["rounds"]] == ["record", "record", "hidden", "hidden"]
+    assert [r["id"] for r in got["rounds"]] == [made[3], made[1], made[2], made[0]]
+
+
+def test_a_round_with_both_reasons_shows_the_record(played):
+    rid, ids = played.round()
+    played.line(rid, ids[0], reasons=["hidden"])
+    played.line(rid, ids[2], tips=2, reasons=["record"])
+    assert played.listed() == [(rid, "record")]
+
+
+def test_a_round_leaves_when_labelled_or_its_open_pictures_are_skipped(played):
+    skipped, ids = played.round()
+    played.line(skipped, ids[0], tips=0, reasons=["hidden"])
+    played.line(skipped, ids[1], tips=1, reasons=["hidden"])
+    labelled, (a, b, gone) = played.round()
+    played.line(labelled, gone, tips=1, reasons=["hidden"])
+    played.rec.delete(gone)  # its picture stays, and nobody speaks of it
+    assert played.listed() == [(labelled, "hidden"), (skipped, "hidden")]
+
+    played.label(skipped, ids[0], state="excluded")
+    assert played.listed() == [(labelled, "hidden"), (skipped, "hidden")]
+    played.label(skipped, ids[1], state="excluded")
+    assert played.listed() == [(labelled, "hidden")]
+
+    played.label(labelled, a, a)
+    assert played.listed() == [(labelled, "hidden")]
+    played.label(labelled, b, b)
+    assert played.listed() == []
+
+
+def test_a_line_for_a_picture_taken_again_is_not_listed(played):
+    rid, ids = played.round()
+    played.line(rid, ids[0], reasons=["hidden"])
+    played.auto[ids[0]]["frame"] = "frames/before.jpg"
+    assert played.listed() == []
+
+
+def test_the_list_stops_at_30_and_says_how_many_more(played):
+    made = []
+    for _ in range(33):
+        rid, ids = played.round(1)
+        played.line(rid, ids[0], tips=0, reasons=["hidden"])
+        made.append(rid)
+    got = played.list()
+    assert [r["id"] for r in got["rounds"]] == made[::-1][:30]
+    assert got["more"] == 3
+    assert got["counts"] == {"rounds": 30, "darts": 30, "labelled": 0}
+
+
+def test_the_queue_of_the_labels_does_not_serve_the_list(played):
+    assert "needs_you" in dl.FILTERS
+    for rounds in ([], [played.rec.label_round(played.round()[0])]):
+        with pytest.raises(dl.LabelError):
+            dl.queue(rounds, played.store, "needs_you")
