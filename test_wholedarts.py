@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 
+import pytest
+
 from dartscorer.wholedarts import (
     Found, WholeDart, combine, is_whole_dart_model, one_each, read,
 )
@@ -60,6 +62,24 @@ def test_read_leaves_out_an_empty_keypoint_row():
     got = read(result(
         [_Box((1, 2, 3, 4), 0.9), _Box((5, 6, 7, 8), 0.5)],
         [[], [[50.0, 60.0], [70.0, 80.0]]]))
+    assert got == [WholeDart((50.0, 60.0), (70.0, 80.0), 0.5, (5, 6, 7, 8))]
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+@pytest.mark.parametrize("part", ["tip", "tail", "conf", "box"])
+def test_read_leaves_out_a_number_that_is_not_finite(part, bad):
+    tip_, tail, conf, box = [10.0, 20.0], [30.0, 40.0], 0.9, [1, 2, 3, 4]
+    if part == "tip":
+        tip_[0] = bad
+    elif part == "tail":
+        tail[1] = bad
+    elif part == "conf":
+        conf = bad
+    else:
+        box[2] = bad
+    got = read(result(
+        [_Box(box, conf), _Box((5, 6, 7, 8), 0.5)],
+        [[tip_, tail], [[50.0, 60.0], [70.0, 80.0]]]))
     assert got == [WholeDart((50.0, 60.0), (70.0, 80.0), 0.5, (5, 6, 7, 8))]
 
 
@@ -173,6 +193,23 @@ def test_combine_leaves_a_dart_with_its_own_tip():
     assert combine([other, own], [d]) == [
         Found((100.0, 200.0), d.tail, 0.9, own[3], False),
         Found((120.0, 200.0), None, 0.9, other[3], False)]
+
+
+def test_combine_pairs_close_tips_before_joining_far_ones():
+    d = dart((100.0, 200.0))
+    close, sure = tip(101.0, 200.0, conf=0.4), tip(120.0, 200.0)
+    got = combine([sure, close], [d])
+    assert [f.tip for f in got] == [(101.0, 200.0), (120.0, 200.0)]
+
+
+def test_combine_does_not_join_a_second_box_of_a_pinned_dart():
+    pinned, hidden = dart((100.0, 200.0)), dart((130.0, 200.0))
+    own = tip(100.0, 200.0)
+    for x in (108.0, 112.0):
+        got = combine([own, tip(x, 200.0)], [pinned, hidden])
+        assert [(f.tip[0], f.hidden) for f in got] == [(100.0, False), (130.0, True)]
+    got = combine([own, tip(113.0, 200.0)], [pinned, hidden])
+    assert [(f.tip[0], f.hidden) for f in got] == [(100.0, False), (113.0, False)]
 
 
 def test_combine_keeps_a_dart_without_a_tip_as_hidden():

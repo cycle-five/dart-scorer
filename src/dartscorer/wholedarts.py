@@ -55,8 +55,11 @@ def read(result) -> list[WholeDart]:
     for box, points in zip(result.boxes, keypoints.xy.tolist()):
         if len(points) < 2:
             continue
-        darts.append(WholeDart(tuple(points[0]), tuple(points[1]),
-                               float(box.conf[0]), tuple(box.xyxy[0].tolist())))
+        tip, tail = tuple(points[0]), tuple(points[1])
+        conf, bbox = float(box.conf[0]), tuple(box.xyxy[0].tolist())
+        # A NaN would raise later, in the camera loop.
+        if all(map(math.isfinite, (*tip, *tail, conf, *bbox))):
+            darts.append(WholeDart(tip, tail, conf, bbox))
     return darts
 
 
@@ -82,7 +85,9 @@ def combine(tips, darts, lone_conf=config.WHOLE_LONE_TIP_CONF) -> list[Found]:
     Args:
         tips: (x, y, conf, bbox), as yolo_detector.tips_from_result returns.
         darts: whole darts, already one each.
-        lone_conf: how sure a tip with no whole dart must be to count.
+        lone_conf: how sure a tip with no whole dart must be to count, and a
+            tip that joins a hidden dart's guess from further than
+            WHOLE_PAIR_PX.
 
     Returns:
         The whole darts in the order given, then the lone tips in theirs.
@@ -90,20 +95,26 @@ def combine(tips, darts, lone_conf=config.WHOLE_LONE_TIP_CONF) -> list[Found]:
     tip_of = {}  # dart index -> tip index
     paired = set()
 
-    def pair(reach, floor):
+    def pinned(t):
+        """True for a second box on a dart that already has its tip."""
+        return any(math.dist(tips[t][:2], tips[u][:2]) <= config.WHOLE_LONE_APART_PX
+                   for u in paired)
+
+    def pair(reach, floor, second=False):
         """Give the tipless darts their tips, nearest first, one to one."""
         near = sorted(
             (math.dist(tip[:2], dart.tip), t, d)
             for t, tip in enumerate(tips) if tip[2] >= floor
             for d, dart in enumerate(darts))
         for distance, t, d in near:
-            if distance <= reach and t not in paired and d not in tip_of:
+            if (distance <= reach and t not in paired and d not in tip_of
+                    and not (second and pinned(t))):
                 tip_of[d] = t
                 paired.add(t)
 
     pair(config.WHOLE_PAIR_PX, 0.0)
     # A covered dart can also show as a sure tip further from its guess.
-    pair(config.WHOLE_GUESS_PX, lone_conf)
+    pair(config.WHOLE_GUESS_PX, lone_conf, second=True)
 
     found = []
     for d, dart in enumerate(darts):

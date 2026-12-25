@@ -188,6 +188,7 @@ def test_a_cut_off_tip_beyond_the_rim_is_dropped_before_joining(make):
 
 def test_a_failing_second_model_leaves_the_tips(make, capsys, tmp_path):
     detector, tips, whole = make()
+    # 0.3 on purpose: under the 0.6 floor, which a tip model alone does not have.
     tips.found = [tip(300, 200, 0.3)]
     whole.found = [dart((300, 200), (360, 150))]
     assert len(detector.process_frame(FRAME)) == 1
