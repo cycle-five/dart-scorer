@@ -236,6 +236,10 @@ class DartTracker:
     missing for up to config.WHOLE_MISSED_FRAMES pictures in a row, without
     one for none.
 
+    A detection marked "weak" (a tip too unsure to be a new dart) never
+    starts, continues or completes one. It still counts as something seen: at
+    a scored or removed dart, and for the round end.
+
     A scored dart can be removed (it was not a dart); its place is then
     ignored until the round ends.
     """
@@ -483,7 +487,9 @@ class DartTracker:
         Returned dicts are the input detections with "ordinal" added.
         """
         # 1. Detections that are darts we already scored, or places we ignore.
-        free = list(range(len(detections)))
+        # Weak ones are left out altogether: they have no tail to give a scored
+        # dart, and must not take the place of its own detection.
+        free = [i for i, det in enumerate(detections) if not det.get("weak")]
         darts = [*self.confirmed.values(), *self.removed]
         removed = {id(d) for d in self.removed}
         for dart, det in self._claim(darts, detections, free):
@@ -669,8 +675,9 @@ class YOLODartDetector:
     def _tip_detections(self, frame, conf, lone_conf=config.WHOLE_LONE_TIP_CONF):
         """Detection dicts at tip confidence `conf`, edge phantoms dropped.
 
-        With the whole-dart model they also carry "tail" and "hidden", and
-        `lone_conf` is how sure a tip with no whole dart must be.
+        With the whole-dart model they also carry "tail", "hidden" and "weak",
+        and `lone_conf` is how sure a tip with no whole dart must be to be
+        more than weak.
         """
         tips = [(tip, det) for tip in self._tips(frame, conf)
                 if (det := self._detection(frame.shape, *tip)) is not None]
@@ -685,6 +692,7 @@ class YOLODartDetector:
                 continue
             det["tail"] = dart.tail
             det["hidden"] = dart.hidden
+            det["weak"] = dart.weak
             if dart.hidden:
                 det["confidence"] = 0.0
             detections.append(det)
@@ -720,11 +728,8 @@ class YOLODartDetector:
         if not self.tip_model:
             return None
         try:
-            if self.whole_model is None:
-                dets = self._tip_detections(frame, config.FORCE_DART_CONF)
-            else:
-                dets = self._tip_detections(frame, config.FORCE_DART_CONF,
-                                            lone_conf=config.FORCE_DART_CONF)
+            dets = self._tip_detections(frame, config.FORCE_DART_CONF,
+                                        lone_conf=config.FORCE_DART_CONF)
             # One tip box wide: a ghost box on a scored dart's barrel must not
             # be scored again, and a typed prompt is the cheap outcome.
             radius = max(self.tracker.match_radius, config.TIP_BOX_FRAC * frame.shape[1])
@@ -876,8 +881,9 @@ class YOLODartDetector:
         (position, segment, confidence), so nothing moves or changes between
         frames. Detections that are not scored darts are shown in grey, and
         only while the round still has room for another dart; those on a
-        removed dart's place are not shown. A dart with a tail has a line from
-        tip to tail; a scored dart whose tip was not seen has the unsure colour.
+        removed dart's place are not shown, nor are weak ones. A dart with a
+        tail has a line from tip to tail; a scored dart whose tip was not seen
+        has the unsure colour.
         """
         half = max(6, int(round(config.TIP_BOX_FRAC * out.shape[1] / 2)))
         for ordinal, dart in self.tracker.confirmed.items():
@@ -897,7 +903,8 @@ class YOLODartDetector:
 
         if self.tracker.count < self.tracker.max_darts:
             for det in detections:
-                if self.tracker.confirmed_for(det) is not None or self.tracker.ignores(det):
+                if (det.get("weak") or self.tracker.confirmed_for(det) is not None
+                        or self.tracker.ignores(det)):
                     continue
                 tx, ty = det["tip"]
                 self._draw_tail(out, det, (160, 160, 160))

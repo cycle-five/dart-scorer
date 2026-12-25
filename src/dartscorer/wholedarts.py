@@ -30,6 +30,7 @@ class Found(NamedTuple):
     conf: float  # the tip's confidence when there is a tip, else the whole dart's
     bbox: tuple[float, float, float, float]  # the tip's box, else the dart's
     hidden: bool  # no tip was seen: `tip` is a guess
+    weak: bool = False  # a tip too unsure to be a new dart, but something is there
 
 
 def is_whole_dart_model(model) -> bool:
@@ -87,10 +88,12 @@ def combine(tips, darts, lone_conf=config.WHOLE_LONE_TIP_CONF) -> list[Found]:
         darts: whole darts, already one each.
         lone_conf: how sure a tip with no whole dart must be to count, and a
             tip that joins a hidden dart's guess from further than
-            WHOLE_PAIR_PX.
+            WHOLE_PAIR_PX. A lone tip under it is marked `weak`.
 
     Returns:
-        The whole darts in the order given, then the lone tips in theirs.
+        The whole darts in the order given, then the lone tips in theirs,
+        then the weak ones. A lone tip within WHOLE_LONE_APART_PX of a whole
+        dart or of a surer lone tip is left out.
     """
     tip_of = {}  # dart index -> tip index
     paired = set()
@@ -124,10 +127,11 @@ def combine(tips, darts, lone_conf=config.WHOLE_LONE_TIP_CONF) -> list[Found]:
         else:
             found.append(Found(dart.tip, dart.tail, dart.conf, dart.bbox, True))
 
-    points = [f.tip for f in found]
-    for t, (x, y, conf, bbox) in enumerate(tips):
-        if (t not in paired and conf >= lone_conf
-                and all(math.dist((x, y), p) > config.WHOLE_LONE_APART_PX
-                        for p in points)):
-            found.append(Found((x, y), None, conf, bbox, False))
+    for weak in (False, True):
+        points = [f.tip for f in found]
+        for t, (x, y, conf, bbox) in enumerate(tips):
+            if (t not in paired and (conf < lone_conf) == weak
+                    and all(math.dist((x, y), p) > config.WHOLE_LONE_APART_PX
+                            for p in points)):
+                found.append(Found((x, y), None, conf, bbox, False, weak))
     return found

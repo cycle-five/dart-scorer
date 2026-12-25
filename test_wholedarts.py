@@ -125,7 +125,8 @@ def test_combine_pairs_a_tip_near_the_tip_end():
 def test_combine_does_not_pair_a_far_tip():
     d = dart((100.0, 200.0))
     got = combine([tip(116.0, 200.0, conf=0.5)], [d], lone_conf=0.6)
-    assert [(f.tip, f.hidden) for f in got] == [((100.0, 200.0), True)]
+    assert [(f.tip, f.hidden, f.weak) for f in got] == [
+        ((100.0, 200.0), True, False), ((116.0, 200.0), False, True)]
 
 
 def test_combine_pairs_nearest_first_one_to_one():
@@ -164,8 +165,10 @@ def test_combine_joins_a_sure_tip_near_a_guess():
 
 def test_combine_does_not_join_a_weak_tip():
     d = dart((100.0, 200.0))
-    got = combine([tip(120.0, 200.0, conf=0.59)], [d])
-    assert got == [Found(d.tip, d.tail, d.conf, d.bbox, True)]
+    weak = tip(120.0, 200.0, conf=0.59)
+    assert combine([weak], [d]) == [
+        Found(d.tip, d.tail, d.conf, d.bbox, True),
+        Found((120.0, 200.0), None, 0.59, weak[3], False, True)]
 
 
 def test_combine_joins_the_nearer_guess():
@@ -220,7 +223,8 @@ def test_combine_keeps_a_dart_without_a_tip_as_hidden():
 def test_combine_lone_tip_needs_to_be_sure():
     t = tip(300.0, 300.0, conf=0.6)
     assert combine([t], []) == [Found((300.0, 300.0), None, 0.6, t[3], False)]
-    assert combine([tip(300.0, 300.0, conf=0.59)], []) == []
+    (weak,) = combine([tip(300.0, 300.0, conf=0.59)], [])
+    assert weak.weak and weak.tail is None and not weak.hidden
 
 
 def test_combine_lone_tip_must_be_apart_from_the_list():
@@ -253,7 +257,7 @@ def test_combine_order_whole_darts_then_lone_tips():
 
 def test_combine_without_darts_only_the_sure_tips():
     got = combine([tip(100.0, 100.0, 0.9), tip(200.0, 200.0, 0.3)], [])
-    assert [f.tip for f in got] == [(100.0, 100.0)]
+    assert [f.tip for f in got if not f.weak] == [(100.0, 100.0)]
 
 
 def test_combine_without_tips_all_hidden():
@@ -263,7 +267,23 @@ def test_combine_without_tips_all_hidden():
 
 def test_combine_lower_floor_for_lone_tips():
     got = combine([tip(300.0, 300.0, conf=0.25)], [], lone_conf=0.2)
-    assert [f.tip for f in got] == [(300.0, 300.0)]
+    assert [(f.tip, f.weak) for f in got] == [((300.0, 300.0), False)]
+
+
+def test_combine_weak_tips_come_last():
+    d = dart((100.0, 200.0))
+    got = combine([tip(300.0, 300.0, 0.4), tip(400.0, 300.0, 0.9)], [d])
+    assert [(f.tip[0], f.weak) for f in got] == [
+        (100.0, False), (400.0, False), (300.0, True)]
+
+
+def test_combine_weak_tip_must_be_apart_from_the_list():
+    own = tip(114.0, 200.0)                      # pinned to the dart
+    d, sure = dart((100.0, 200.0)), tip(300.0, 300.0)
+    near = [tip(125.0, 200.0, 0.4), tip(116.0, 200.0, 0.4), tip(312.0, 300.0, 0.4)]
+    assert not any(f.weak for f in combine([own, sure, *near], [d]))
+    got = combine([own, sure, tip(313.0, 300.0, 0.4)], [d])
+    assert [f.tip[0] for f in got if f.weak] == [313.0]
 
 
 # --- is_whole_dart_model ----------------------------------------------------
