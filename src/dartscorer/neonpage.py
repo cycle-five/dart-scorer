@@ -212,6 +212,12 @@ function gradient(kind, id, attrs, stops) {
 function definitions() {
   return el("defs", {}, [
     glowFilter("n1", 2.6, 1.1), glowFilter("n2", 9, 1.4), glowFilter("n3", 3.5, 1.6), glowFilter("nt", 1.7, 1.3),
+    // a lit bull: the halo round it, and its white-hot middle
+    gradient("radialGradient", "bh", {cx: "50%", cy: "50%", r: "50%"},
+             [["0", "#ffffff", 1], ["0.16", "#ffd0e4", 1], ["0.3", PINK, 0.95], ["0.6", PINK, 0.45],
+              ["1", PINK, 0]]),
+    gradient("radialGradient", "bc", {cx: "50%", cy: "50%", r: "50%"},
+             [["0", "#ffffff"], ["0.7", "#ffffff"], ["1", "#ffd0e4"]]),
     gradient("radialGradient", "gl", {cx: "50%", cy: "50%", r: "50%"},
              [["0", "#1b0d3a", 0.95], ["0.75", "#0d0620", 0.95], ["1", "#06030f", 0.95]]),
     gradient("linearGradient", "ch", {x1: "0", x2: "0", y1: "0", y2: "1"},
@@ -246,7 +252,8 @@ function boardSvg(px) {
   for (let i = 0; i < 20; i++) spokes += "M" + xy(polar(BOARD.outerBull, i * 18 - 9)) +
                                          "L" + xy(polar(R.double[1] + 6, i * 18 - 9));
   wires.appendChild(el("path", {d: spokes}));
-  svg.appendChild(circle(BOARD.bull * MM, {fill: PINK, filter: "url(#n1)"}));
+  svg.appendChild(circle(BOARD.bull * MM, {fill: PINK, "fill-opacity": 0.4, stroke: PINK, "stroke-width": 1.3,
+                                           filter: "url(#n1)"}));
   svg.appendChild(circle(316, {fill: "none", stroke: PINK, "stroke-width": 2, filter: "url(#n1)"}));
   svg.appendChild(circle(309, {fill: "none", stroke: BLUE, "stroke-width": 0.8, "stroke-dasharray": "60 8 4 8"}));
   const numbers = add("g", {fill: "none", stroke: LAVENDER, "stroke-width": 1.7, "stroke-linecap": "square",
@@ -348,8 +355,14 @@ function makeBed(key, hot) {
   if (d === null) return null;
   const layer = div("bed " + (hot ? "hot" : "cold"));
   layer.dataset.cell = key;
-  layer.appendChild(canvas([el("path", {"class": "glow", d: d, "fill-rule": "evenodd"}),
-                            el("path", {"class": "core", d: d, "fill-rule": "evenodd"})]));
+  const shapes = [el("path", {"class": "glow", d: d, "fill-rule": "evenodd"}),
+                  el("path", {"class": "core", d: d, "fill-rule": "evenodd"})];
+  if (key === "bull") {
+    // the best hit there is, and it has no number to light
+    shapes.unshift(el("circle", {"class": "halo", cx: C, cy: C, r: f(BOARD.outerBull * MM * 2.8), fill: "url(#bh)"}));
+    shapes.push(el("circle", {"class": "heart", cx: C, cy: C, r: f(BOARD.bull * MM * 1.25), fill: "url(#bc)"}));
+  }
+  layer.appendChild(canvas(shapes));
   parts.beds.appendChild(layer);
   return layer;
 }

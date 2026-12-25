@@ -450,6 +450,28 @@ def test_dart_length_is_bounded():
 
 
 @needs_node
+def test_a_lit_bull_is_the_brightest_hit():
+    fifty = _d(1, cells=("bull",), score=50, at=(0.0, 0.0), ring="bull")
+    outer = _d(2, cells=("outer_bull",), score=25, at=(0.0, 11.0), ring="outer_bull")
+    s = _page(_send(_s([])) + _send(_s([fifty, outer])) + """
+const bed = function (cell) { return ids.beds.children.filter(function (b) { return b.dataset.cell === cell; })[0]; };
+["bull", "outer_bull"].forEach(function (cell) {
+  out.push(tags(bed(cell), "circle").map(function (c) {
+    return {cls: c.className, r: Number(c.attrs.r), fill: c.attrs.fill || ""}; }));
+});""")
+    fifty_extra, outer_extra = s
+    halo, heart = fifty_extra
+    assert (halo["cls"], heart["cls"]) == ("halo", "heart")
+    assert halo["r"] > 2 * config.OUTER_BULL_RADIUS * MM and halo["fill"] == "url(#bh)"
+    assert heart["r"] >= config.INNER_BULL_RADIUS * MM and heart["fill"] == "url(#bc)"
+    assert outer_extra == []                    # the 25 has no halo and no white heart
+
+
+def test_the_resting_bull_leaves_room_to_be_lit():
+    assert 'fill: PINK, "fill-opacity": 0.4' in NEON_PAGE
+
+
+@needs_node
 def test_darts_in_one_bed_brighten_it_and_it_stays_until_the_last_is_gone():
     both = _s([_d(1), _d(2, at=(2.0, -103.0))])
     s = _page(_send(_s([])) + _send(_s([_d(1)])) + _send(both) + "out.push(snap());\n"

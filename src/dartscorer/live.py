@@ -251,7 +251,7 @@ class LiveHub:
         self._job = None            # (picture, its number, clear) the worker has in hand
         self._given = 0             # pictures board() was given
         self._cut_after = None      # a cut is due, on a picture with a higher number
-        self._key = ()              # (id, tip, tail, hidden) of the darts to cut
+        self._key = ()              # (id, tip, tail) of the darts to cut
         self._looks = {}            # dart id -> _Held
         self._base = round_state([])    # the round without the looks
         self._empty_jpeg = None
@@ -417,7 +417,7 @@ class LiveHub:
             darts = list(darts)
             with self._cond:
                 try:
-                    state = round_state(darts, seen if seen is None else self._steady(seen))
+                    state = round_state(darts, seen)
                 except Exception as e:  # noqa: BLE001 - what the tracker said is extra
                     state, unread = round_state(darts), e
                 else:
@@ -431,30 +431,27 @@ class LiveHub:
         except Exception as e:  # noqa: BLE001
             self._fail(e)
 
-    def _steady(self, seen: dict) -> dict:
-        """``seen`` with a tail that has hardly moved left where it was: the
-        model's tail shakes a little from picture to picture. Caller holds the lock."""
-        held = {dart_id: tail for dart_id, _, tail, _ in self._key if tail is not None}
-        out = {}
-        for dart_id, said in seen.items():
-            tail, old = said.get("tail"), held.get(dart_id)
-            if tail is not None and old is not None and math.dist(tail, old) <= config.CUT_SAME_TAIL_PX:
-                said = {**said, "tail": old}
-            out[dart_id] = said
-        return out
-
     def _new_round(self, state: dict) -> None:
-        """Take `state` as the round; ask for a new cut when its darts have
-        changed. Caller holds the lock."""
-        key = tuple((d["id"], tuple(d["tip"]), d["tail"] and tuple(d["tail"]), d["hidden"])
-                    for d in state["darts"] if d["tip"] is not None)
-        if key != self._key:
-            self._looks = {dart_id: self._looks[dart_id] for dart_id, tip, _, _ in key
+        """Take `state` as the round. Caller holds the lock.
+
+        The scorer's tails are taken, and a new cut asked for, only when the
+        darts with a place, or their places, change. A tail that moves alone is
+        most likely a hand over a flight, and a cut made then would keep the
+        hand on the stream."""
+        placed = [d for d in state["darts"] if d["tip"] is not None]
+        pairs = tuple((d["id"], tuple(d["tip"])) for d in placed)
+        if pairs != tuple((dart_id, tip) for dart_id, tip, _ in self._key):
+            key = tuple((d["id"], tuple(d["tip"]), d["tail"] and tuple(d["tail"])) for d in placed)
+            self._looks = {dart_id: self._looks[dart_id] for dart_id, tip, _ in key
                            if dart_id in self._looks and self._looks[dart_id].tip == tip}
             self._key = key
             self._cut_after = self._given if key else None
             if not key:
                 self._drop_cut()
+        else:
+            tails = {dart_id: tail and list(tail) for dart_id, _, tail in self._key}
+            state = {**state, "darts": [d if d["tip"] is None else {**d, "tail": tails[d["id"]]}
+                                        for d in state["darts"]]}
         self._base = state
         self._round = self._with_looks(state)
 
@@ -557,7 +554,7 @@ class LiveHub:
         """Take from a cut's looks what is not held yet: the first look of a
         dart, and new colours when the scorer's tail replaces one from the
         picture. Caller holds the lock."""
-        for dart_id, tip, given, _ in key:
+        for dart_id, tip, given in key:
             held, look = self._looks.get(dart_id), looks[dart_id]
             if given is not None:
                 colours = list(look.colours) if held is None or held.from_picture else held.colours
@@ -572,7 +569,8 @@ class LiveHub:
             if empty is None or self._cut_after is None or number <= self._cut_after:
                 return
             key = self._key
-        darts = [dartcut.Seen(dart_id, tip, tail, hidden) for dart_id, tip, tail, hidden in key]
+            hidden = {d["id"]: d["hidden"] for d in self._base["darts"]}
+        darts = [dartcut.Seen(dart_id, tip, tail, hidden[dart_id]) for dart_id, tip, tail in key]
         picture, looks = dartcut.cut(frame, empty, darts, _lean(self._mapping))
         png = _encode(".png", picture, [cv2.IMWRITE_PNG_COMPRESSION, 1])
         with self._cond:

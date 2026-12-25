@@ -286,7 +286,7 @@ The lighting, colour and focus checks need a calibration made with this version:
 - **Neon board** (`/overlay/neon`): a drawn board, with nothing from the camera. Each dart flies in at its real place and angle, in the two main colours of its flight, and its bed lights up. After the third dart the total shows in the middle. A dart you typed in has no place, so only its bed lights. Without `--darts` the angle of a dart is a guess that is right about four times in five, and darts close together can look like a bundle. A flight that points out past the board's edge is cut off.
 - **Scoreboard** (`/overlay/score`): a transparent page with a plate showing the three dart slots, the round total, the session's three-dart average and the last round's total.
 
-The scorer prints the board and scoreboard URLs at start and, once it knows the picture size, `overlay: picture WxH, OBS browser source size 2Wx2H`. The neon board is at the same address, `/overlay/neon`. The live picture is sent only while a page is watching. `--no-web` turns the overlay off along with the live and history pages.
+The scorer prints the board, scoreboard and neon board URLs at start and, once it knows the picture size, `overlay: picture WxH, OBS browser source size 2Wx2H`. The live picture is sent only while a page is watching. `--no-web` turns the overlay off along with the live and history pages.
 
 Add each page as a Browser source with **Local file** pointing at the matching file in `obs/`:
 

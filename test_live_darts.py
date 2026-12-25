@@ -188,15 +188,48 @@ def test_the_same_round_is_not_cut_again(hub, cutting):
         hub.set_round([row(1)], {1: seen_as()})
         show(hub, picture)
     assert len(cutting.calls) == 1
-    seq = state(hub)["seq"]
-    # The whole-dart model's tail shakes by a pixel or two from picture to picture.
-    hub.set_round([row(1)], {1: seen_as((TAIL[0] + 1.4, TAIL[1] - 1.1))})
-    show(hub, picture)
-    assert len(cutting.calls) == 1 and state(hub)["seq"] == seq
-    hub.set_round([row(1)], {1: seen_as((TAIL[0] + 12, TAIL[1]))})      # nudged
-    show(hub, picture)
-    assert len(cutting.calls) == 2
-    assert state(hub)["round"]["darts"][0]["tail"] == [TAIL[0] + 12, TAIL[1]]
+
+
+# An arm over a flight moves the model's tail: a cut made then would keep the arm on the stream.
+TAILS = {"shakes": (TAIL, (TAIL[0] + 1.4, TAIL[1] - 1.1)), "moves": (TAIL, (150.0, 260.0)),
+         "appears": (None, TAIL), "vanishes": (TAIL, None)}
+
+
+@pytest.mark.parametrize("what", TAILS)
+def test_a_tail_alone_changes_nothing(hub, cutting, what):
+    first, later = TAILS[what]
+    keep_empty(hub)
+    hub.set_round([row(1), row(2, TIP2)], {1: seen_as(first), 2: seen_as(TAIL2)})
+    show(hub, board_picture((TIP, TAIL), (TIP2, TAIL2)))
+    before, png_before = state(hub), hub.darts_png()
+    hub.set_round([row(1), row(2, TIP2)], {1: seen_as(later), 2: seen_as(TAIL2)})
+    arm = board_picture((TIP, TAIL), (TIP2, TAIL2))
+    cv2.line(arm, (260, 190), (600, 20), (120, 150, 200), 40)
+    show(hub, arm)
+    assert len(cutting.calls) == 1
+    assert state(hub) == before and hub.darts_png() == png_before
+
+
+def test_the_current_tails_are_taken_when_a_dart_lands(hub, cutting):
+    keep_empty(hub)
+    hub.set_round([row(1), row(2, TIP2)], {1: seen_as(), 2: seen_as(None)})
+    show(hub, board_picture((TIP, TAIL), (TIP2, TAIL2)))
+    hub.set_round([row(1), row(2, TIP2)], {1: seen_as(NUDGED), 2: seen_as(TAIL2)})
+    third = (100.0, 300.0)
+    hub.set_round([row(1), row(2, TIP2), row(3, third)],
+                  {1: seen_as(NUDGED), 2: seen_as(TAIL2), 3: seen_as(None)})
+    assert [d["tail"] for d in state(hub)["round"]["darts"]] == [list(NUDGED), list(TAIL2), None]
+    show(hub, board_picture((TIP, NUDGED), (TIP2, TAIL2)))
+    assert [d.tail for d in cutting.calls[-1][2]] == [NUDGED, TAIL2, None]
+
+
+def test_a_covered_tip_alone_makes_no_new_cut(hub, cutting):
+    keep_empty(hub)
+    hub.set_round([row(1)], {1: seen_as()})
+    show(hub, board_picture((TIP, TAIL)))
+    hub.set_round([row(1)], {1: seen_as(hidden=True)})
+    show(hub, board_picture((TIP, TAIL)))
+    assert len(cutting.calls) == 1 and state(hub)["round"]["darts"][0]["hidden"] is True
 
 
 @pytest.fixture
@@ -252,37 +285,36 @@ def test_a_covered_tip_does_not_change_the_look(hub, numbered):
     round_of(hub, FIRST)
     hub.set_round([row(1)], {1: seen_as(None, True)})
     show(hub, board_picture())
-    assert len(numbered) == 2 and looks(hub) == [([1.0, 0.0], 1)]
+    assert len(numbered) == 1 and looks(hub) == [([1.0, 0.0], 1)]
 
 
-def test_the_scorers_tail_is_followed_and_the_colours_stay(hub, numbered):
+def test_a_tail_from_the_scorer_is_taken_with_the_next_dart_and_the_colours_stay(hub, numbered):
     keep_empty(hub)
     round_of(hub, (1, TIP, TAIL))
-    hub.set_round([row(1)], {1: seen_as(NUDGED)})
-    assert looks(hub) == [(list(NUDGED), 1)]                   # at once, colours and all
-    show(hub, board_picture())
-    assert len(numbered) == 2 and looks(hub) == [(list(NUDGED), 1)]
+    round_of(hub, (1, TIP, NUDGED))
+    assert len(numbered) == 1 and looks(hub) == [(list(TAIL), 1)]
     round_of(hub, (1, TIP, NUDGED), SECOND)
-    assert looks(hub)[0] == (list(NUDGED), 1)
+    assert looks(hub) == [(list(NUDGED), 1), ([2.0, 0.0], 2)]
 
 
-def test_a_tail_from_the_model_replaces_one_from_the_picture(hub, numbered):
+def test_a_tail_from_the_model_replaces_one_from_the_picture_with_the_next_dart(hub, numbered):
     keep_empty(hub)
     round_of(hub, FIRST)
-    hub.set_round([row(1)], {1: seen_as(TAIL)})
-    assert looks(hub) == [(list(TAIL), 1)]                     # until the cut is there
-    show(hub, board_picture())
-    assert looks(hub) == [(list(TAIL), 2)]                     # colours taken anew, once
-    round_of(hub, (1, TIP, NUDGED))
-    assert looks(hub) == [(list(NUDGED), 2)]
+    round_of(hub, (1, TIP, TAIL))
+    assert looks(hub) == [([1.0, 0.0], 1)]
+    round_of(hub, (1, TIP, TAIL), SECOND)
+    assert looks(hub)[0] == (list(TAIL), 2)                    # colours taken anew, once
+    round_of(hub, (1, TIP, NUDGED), SECOND, (3, (100.0, 300.0), None))
+    assert looks(hub)[0] == (list(NUDGED), 2)
 
 
 def test_a_tail_the_scorer_stops_giving_stays(hub, numbered):
     keep_empty(hub)
     round_of(hub, (1, TIP, TAIL))
-    round_of(hub, (1, TIP, NUDGED))
     round_of(hub, FIRST)
-    assert len(numbered) == 3 and looks(hub) == [(list(NUDGED), 1)]
+    assert looks(hub) == [(list(TAIL), 1)]
+    round_of(hub, FIRST, SECOND)
+    assert looks(hub)[0] == (list(TAIL), 1)
 
 
 def moved_tip(hub):
@@ -361,12 +393,8 @@ CHANGES = {
     "removed": lambda hub: hub.set_round([row(2, TIP2)], {2: seen_as(TAIL2)}),
     "added": lambda hub: hub.set_round(
         [row(1), row(2, TIP2), row(3, (100.0, 300.0))], {1: seen_as(), 2: seen_as(TAIL2)}),
-    "tail": lambda hub: hub.set_round(
-        [row(1), row(2, TIP2)], {1: seen_as((150.0, 260.0)), 2: seen_as(TAIL2)}),
     "tip": lambda hub: hub.set_round(
         [row(1, (210.0, 150.0)), row(2, TIP2)], {1: seen_as(), 2: seen_as(TAIL2)}),
-    "hidden": lambda hub: hub.set_round(
-        [row(1), row(2, TIP2)], {1: seen_as(hidden=True), 2: seen_as(TAIL2)}),
     "pulled": lambda hub: hub.round_ended(),
 }
 
