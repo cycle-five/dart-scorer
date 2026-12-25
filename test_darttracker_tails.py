@@ -1,0 +1,328 @@
+"""The tracker with tails and hidden tips: pictures in, scored darts out."""
+
+from dartscorer import config
+from dartscorer.yolo_detector import DartTracker
+
+TAIL = (100.0, 40.0)
+
+
+def det(tip, tail=None, hidden=False):
+    """One detection as the detector will give it."""
+    d = {"tip": tip, "tip_f": (float(tip[0]), float(tip[1])),
+         "segment": "S1", "confidence": 0.8}
+    if tail is not None:
+        d["tail"] = tail
+    if hidden:
+        d["hidden"] = True
+    return d
+
+
+def play(tracker, *pictures, times=1):
+    """Show these detections `times` pictures in a row; return the new darts."""
+    new = []
+    for _ in range(times):
+        new += tracker.update([dict(d) for d in pictures])
+    return new
+
+
+def hidden_dart(tracker, tip=(100, 100), tail=TAIL):
+    """Score one covered dart."""
+    [dart] = play(tracker, det(tip, tail, hidden=True),
+                  times=config.WHOLE_HIDDEN_FRAMES)
+    return dart
+
+
+def seen_dart(tracker, tip=(100, 100), tail=TAIL):
+    [dart] = play(tracker, det(tip, tail), times=config.SCORER_CONFIRM_FRAMES)
+    return dart
+
+
+# Review focus 1: the same dart with its tip, then without it
+
+def test_scored_with_tip_then_tip_hidden_is_one_dart():
+    t = DartTracker()
+    seen_dart(t)
+    assert play(t, det((120, 100), TAIL, hidden=True), times=40) == []
+    assert t.count == 1
+
+
+def test_scored_hidden_then_tip_seen_is_one_dart():
+    t = DartTracker()
+    hidden_dart(t)
+    assert play(t, det((120, 100), TAIL), times=40) == []
+    assert t.count == 1
+
+
+def test_tip_coming_and_going_is_one_dart():
+    t = DartTracker()
+    new = []
+    for i in range(80):
+        if i % 2:
+            new += play(t, det((118, 100), TAIL, hidden=True))
+        else:
+            new += play(t, det((100, 100), TAIL))
+    assert len(new) == 1 and not new[0]["hidden"]
+    assert new[0]["tip"] == (100, 100)
+
+
+# Waiting and confirming
+
+def test_hidden_dart_waits_for_thirty_pictures():
+    t = DartTracker()
+    d = det((100, 100), TAIL, hidden=True)
+    assert play(t, d, times=29) == []
+    [dart] = play(t, d)
+    assert dart["hidden"] is True
+    assert dart["tail"] == TAIL
+    assert dart["tip"] == (100, 100)
+    assert dart["confidence"] == 0.0
+
+
+def test_hidden_confidence_is_zero_even_if_score_fn_says_more():
+    t = DartTracker(score_fn=lambda tip: {"confidence": 0.9, "segment": "T20"})
+    dart = hidden_dart(t)
+    assert dart["confidence"] == 0.0
+    assert dart["segment"] == "T20"
+
+
+def test_ordinary_dart_keeps_score_fn_confidence_and_says_not_hidden():
+    t = DartTracker(score_fn=lambda tip: {"confidence": 0.9})
+    dart = seen_dart(t)
+    assert dart["confidence"] == 0.9
+    assert dart["hidden"] is False and dart["tail"] == TAIL
+
+
+def test_detection_without_tail_or_hidden_gets_none_and_false():
+    t = DartTracker()
+    [dart] = play(t, det((50, 50)), times=6)
+    assert dart["tail"] is None and dart["hidden"] is False
+
+
+def test_hidden_guess_is_the_mean_of_the_guesses_while_tail_holds():
+    t = DartTracker()
+    new = []
+    for i in range(30):
+        new += play(t, det((100 + 20 * (i % 2), 100), TAIL, hidden=True))
+    [dart] = new
+    assert dart["tip"] == (110, 100)
+
+
+def test_hidden_then_tip_seen_six_times_scores_from_seen_tips():
+    t = DartTracker()
+    assert play(t, det((125, 100), TAIL, hidden=True), times=10) == []
+    assert play(t, det((100, 100), TAIL), times=5) == []
+    [dart] = play(t, det((100, 100), TAIL))
+    assert dart["hidden"] is False
+    assert dart["tip"] == (100, 100)
+    assert dart["confidence"] == 0.8
+
+
+def test_first_seen_tip_replaces_the_guess_as_the_place():
+    """With no tail to go by, only the new place can hold the candidate."""
+    t = DartTracker()
+    play(t, det((125, 100), TAIL, hidden=True))
+    play(t, det((100, 100), TAIL))
+    assert play(t, det((100, 100)), times=4) == []
+    [dart] = play(t, det((100, 100)))
+    assert dart["tip"] == (100, 100) and dart["tail"] == TAIL
+
+
+def test_only_the_first_seen_tip_moves_the_place():
+    t = DartTracker()
+    play(t, det((100, 100), TAIL))
+    play(t, det((103, 100), TAIL))
+    play(t, det((106, 100), TAIL))     # within reach of the tail only
+    assert t.candidates[0]["tip"] == (100, 100)
+
+
+def test_the_candidate_tail_does_not_drift():
+    t = DartTracker()
+    for tip_x, tail_x in ((100, 100), (120, 103), (140, 106)):
+        play(t, det((tip_x, 100), (tail_x, 40), hidden=True))
+    assert len(t.candidates) == 1 and t.candidates[0]["hits"] == 1
+
+
+def test_seen_tips_need_not_be_in_a_row_while_the_dart_stays():
+    t = DartTracker()
+    new = []
+    for _ in range(5):
+        new += play(t, det((100, 100), TAIL))
+        new += play(t, det((120, 100), TAIL, hidden=True))
+    assert new == []
+    [dart] = play(t, det((100, 100), TAIL))
+    assert dart["hidden"] is False and dart["tip"] == (100, 100)
+
+
+def test_a_few_seen_tips_and_thirty_pictures_is_hidden_from_the_seen():
+    t = DartTracker()
+    play(t, det((100, 100), TAIL), times=3)
+    assert play(t, det((125, 100), TAIL, hidden=True), times=26) == []
+    [dart] = play(t, det((125, 100), TAIL, hidden=True))
+    assert dart["hidden"] is True and dart["tip"] == (100, 100)
+
+
+def test_a_gap_of_one_picture_starts_the_wait_again():
+    t = DartTracker()
+    d = det((100, 100), TAIL, hidden=True)
+    play(t, d, times=20)
+    play(t)
+    assert play(t, d, times=29) == []
+    assert len(play(t, d)) == 1
+
+
+def test_a_tail_seen_after_the_first_picture_is_kept_on_the_dart():
+    t = DartTracker()
+    play(t, det((100, 100)))
+    [dart] = play(t, det((100, 100), TAIL), times=5)
+    assert dart["tail"] == TAIL
+
+
+# Review focus 2: scored from a guess, real tip shows 20 px away later
+
+def test_real_tip_twenty_px_from_the_guess_is_not_scored_again():
+    t = DartTracker()
+    hidden_dart(t, tip=(100, 100))
+    assert play(t, det((120, 100), TAIL), times=40) == []
+    assert play(t, det((120, 100)), times=40) == []      # no whole dart at all
+    assert t.count == 1
+
+
+def test_scored_without_tail_then_hidden_twenty_px_away_is_one_dart():
+    t = DartTracker()
+    [first] = play(t, det((100, 100)), times=6)
+    assert play(t, det((120, 100), TAIL, hidden=True), times=40) == []
+    assert t.count == 1
+    assert first["tail"] == TAIL                          # taken over
+
+
+def test_guess_reach_needs_a_hidden_one_and_a_missing_tail():
+    t = DartTracker()
+    dart = seen_dart(t)                                   # tail, not hidden
+    assert t.confirmed_for(det((120, 100))) is None       # nobody hidden
+    assert t.confirmed_for(det((120, 100), (300, 40), hidden=True)) is None
+    assert t.confirmed_for(det((120, 100), hidden=True)) is dart
+    assert t.confirmed_for(det((131, 100), hidden=True)) is None
+    assert t.confirmed_for(det((130, 100), hidden=True)) is dart
+
+
+def test_confirmed_for_takes_the_nearest_by_tail_or_tip():
+    t = DartTracker()
+    a, b = play(t, det((100, 100), (100, 40)), det((140, 100), (130, 40)), times=6)
+    assert t.confirmed_for(det((143, 100), (101, 40))) is a   # 1 px tail, 3 px tip
+    assert t.confirmed_for(det((135, 100), (101, 40))) is a
+    assert t.confirmed_for(det((139, 100), (105, 40))) is b
+
+
+# Review focus 3: two darts in line
+
+def test_two_darts_in_line_are_two():
+    t = DartTracker()
+    a = det((100, 100), (100, 40))
+    b = det((103, 45), (103, 5))          # its tip is near the tail of the first
+    assert len(play(t, a, b, times=6)) == 2
+    assert play(t, a, b, times=10) == []
+    assert t.visible([a, b]) == 2
+
+
+def test_tips_close_tails_apart_are_two_darts():
+    t = DartTracker()
+    a, b = det((100, 100), (80, 40)), det((113, 100), (120, 40))
+    assert len(play(t, a)) == 0
+    play(t, a, times=5)
+    assert len(play(t, a, b, times=6)) == 1
+    assert t.count == 2
+
+
+# Review focus 4: nudged a little at a time
+
+def test_nudged_covered_dart_is_still_the_same_dart():
+    t = DartTracker()
+    dart = hidden_dart(t)
+    for i in range(1, 9):
+        moved = det((100 + 5 * i, 100), (100 + 5 * i, 40), hidden=True)
+        assert play(t, moved, times=3) == []
+    assert t.count == 1
+    assert dart["tail"] == (140, 40)
+    assert dart["tip"] == (100, 100)
+
+
+def test_removed_dart_follows_its_tail_too():
+    t = DartTracker()
+    hidden_dart(t)
+    t.remove(1)
+    for i in range(1, 9):
+        moved = det((100 + 5 * i, 100), (100 + 5 * i, 40), hidden=True)
+        assert play(t, moved, times=5) == []
+    assert t.count == 0
+
+
+def test_visible_does_not_move_the_tail():
+    t = DartTracker()
+    dart = seen_dart(t)
+    assert t.visible([det((100, 100), (110, 40))]) == 1
+    assert dart["tail"] == TAIL
+
+
+def test_a_claim_without_tail_keeps_the_old_tail():
+    t = DartTracker()
+    dart = seen_dart(t)
+    play(t, det((100, 100)))
+    assert dart["tail"] == TAIL
+
+
+# Removed darts
+
+def test_removed_hidden_dart_is_not_scored_again_while_the_guess_wanders():
+    t = DartTracker()
+    hidden_dart(t)
+    t.remove(1)
+    new = []
+    for i in range(80):
+        d = det((100 + 10 * (i % 3 - 1), 100), TAIL, hidden=True)
+        assert t.ignores(d)
+        new += play(t, d)
+    assert new == []
+
+
+def test_ignores_by_tail_and_by_guess_reach():
+    t = DartTracker()
+    hidden_dart(t)
+    t.remove(1)
+    assert t.ignores(det((200, 100), TAIL))
+    assert t.ignores(det((125, 100)))
+    assert not t.ignores(det((125, 100), (300, 40)))
+
+
+def test_as_near_to_a_scored_dart_as_to_a_removed_one_is_the_scored_ones():
+    t = DartTracker()
+    a, b = det((100, 100), (100, 40)), det((140, 100), (108, 40))
+    assert len(play(t, a, b, times=6)) == 2
+    t.remove(1)
+    d = det((100, 100), (108, 40))           # 0 from the removed by tip,
+    assert not t.ignores(d)                  # 0 from the scored by tail
+    assert t.visible([d]) == 1
+
+
+# visible, force, follow
+
+def test_visible_counts_a_hidden_scored_dart_whose_tip_shows_elsewhere():
+    t = DartTracker()
+    hidden_dart(t)
+    assert t.visible([det((140, 100), TAIL)]) == 1
+
+
+def test_force_clears_candidates_that_are_the_same_by_tail():
+    t = DartTracker()
+    play(t, det((100, 100), TAIL, hidden=True), det((200, 200)))
+    t.force(det((130, 100), TAIL))
+    assert [c["tip"] for c in t.candidates] == [(200, 200)]
+
+
+def test_forced_and_added_darts_have_tail_and_hidden():
+    t = DartTracker()
+    forced = t.force(det((100, 100)))
+    assert forced["tail"] is None and forced["hidden"] is False
+    t.follow([{"id": 5, "segment": "S5"}])
+    added = t.confirmed[1]
+    assert added["tail"] is None and added["hidden"] is False
+    assert t.confirmed_for(det((100, 100), TAIL, hidden=True)) is forced
