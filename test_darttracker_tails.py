@@ -601,6 +601,66 @@ def test_a_failed_tracker_keeps_the_scored_darts_and_nothing_settling(capsys):
         "whole darts: disabled (two lines); the tip model goes on alone\n")
 
 
+C_TAIL = (300.0, 40.0)
+# The scored dart A shows covered, its guess far from its tip; A's tip shows
+# joined to the tail of a third dart, whose guesses lie elsewhere.
+A_COVERED = det((135, 100), TAIL, hidden=True)
+A_TIP_C_TAIL = det((100, 100), C_TAIL)
+C_GUESS = det((150, 100), C_TAIL, hidden=True)
+
+
+def test_a_third_dart_with_some_of_a_scored_darts_tips_is_not_scored_there():
+    t = DartTracker()
+    seen_dart(t)
+    new = play(t, A_COVERED, C_GUESS, times=10)
+    new += play(t, A_COVERED, A_TIP_C_TAIL, times=3)
+    new += play(t, A_COVERED, C_GUESS, times=30)
+    assert [(d["tip"], d["hidden"]) for d in new] == [((150, 100), True)]
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_six_of_a_darts_own_tips_with_another_tail_are_not_a_new_dart(removed):
+    t = DartTracker()
+    seen_dart(t)
+    if removed:
+        t.remove(1)
+        other = det((100, 100), TAIL, hidden=True)
+    else:
+        other = A_COVERED
+    assert play(t, other, A_TIP_C_TAIL, times=60) == []
+
+
+def test_a_tip_without_tail_at_a_scored_dart_is_not_a_new_dart():
+    """The scored dart takes the nearer tail; its own tip is left over."""
+    t = DartTracker()
+    seen_dart(t)
+    assert play(t, A_COVERED, det((101, 100)), times=60) == []
+
+
+def test_only_tips_and_no_guess_at_a_scored_dart_are_never_scored():
+    t = DartTracker()
+    seen_dart(t)
+    for n in range(40):              # a miss now and then: never six in a row
+        assert play(t, A_COVERED, *([] if n % 4 == 3 else [A_TIP_C_TAIL])) == []
+
+
+def test_a_real_dart_eight_px_from_a_scored_one_is_still_scored():
+    t = DartTracker()
+    seen_dart(t)
+    assert len(play(t, det((100, 100), TAIL), det((108, 100), (140, 40)),
+                    times=config.SCORER_CONFIRM_FRAMES)) == 1
+
+
+@pytest.mark.parametrize("off", [13, 19])
+def test_a_flickering_dart_13_to_20_px_off_is_scored(off):
+    t = DartTracker()
+    seen_dart(t)
+    a, b = det((100, 100), TAIL), det((100 + off, 100), (215, 175))
+    for i in range(60):
+        play(t, a, *([] if i % 6 == 5 else [b]))
+    assert t.count == 2 and t.confirmed[2]["tip"] == (100 + off, 100)
+
+
 def test_two_guesses_beside_each_other_are_one_dart():
     t = DartTracker()
     new = play(t, det((100, 100), TAIL, hidden=True),

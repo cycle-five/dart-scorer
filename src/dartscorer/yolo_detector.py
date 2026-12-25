@@ -234,8 +234,9 @@ class DartTracker:
     dart whose tip is not seen well enough is scored as hidden once it has
     been found in config.WHOLE_HIDDEN_FRAMES pictures; with a tail it may be
     missing for up to config.WHOLE_MISSED_FRAMES pictures in a row, without
-    one for none. A hidden one within config.WHOLE_GHOST_PX of a scored or
-    removed dart's tip is that dart, never a new one.
+    one for none. A guess within config.WHOLE_GHOST_PX of a scored or removed
+    dart's tip is that dart, never a new one, and seen tips at such a tip are
+    not counted for another dart.
 
     A detection marked "weak" (a tip too unsure to be a new dart) never
     starts, continues or completes one. It still counts as something seen: at
@@ -301,13 +302,39 @@ class DartTracker:
             return tip_d
         return None
 
+    def _beside(self, tip, reach):
+        """True within `reach` of a scored or removed dart's tip."""
+        return any(d["tip"] is not None and self._dist(d["tip"], tip) <= reach
+                   for d in (*self.confirmed.values(), *self.removed))
+
     def _ghost(self, det):
         """True for a guess beside a scored or removed dart's tip. It is that
         dart, even when another detection is that dart too."""
-        return bool(det.get("hidden")) and any(
-            d["tip"] is not None
-            and self._dist(d["tip"], det["tip"]) <= config.WHOLE_GHOST_PX
-            for d in (*self.confirmed.values(), *self.removed))
+        return (bool(det.get("hidden"))
+                and self._beside(det["tip"], config.WHOLE_GHOST_PX))
+
+    @staticmethod
+    def _mean(points):
+        """(mean, mean rounded to a pixel) of some tips."""
+        xs, ys = zip(*points)
+        mean = (sum(xs) / len(xs), sum(ys) / len(ys))
+        return mean, (int(round(mean[0])), int(round(mean[1])))
+
+    def _own_tips(self, cand):
+        """A candidate's seen tips, or none when they are those of a dart
+        already scored or removed, picked up by this one."""
+        seen = cand["seen"]
+        if not seen:
+            return seen
+        if len(seen) < self.confirm_frames:
+            reach = self.match_radius
+        elif any(d.get("tail") is not None
+                 for d in (*self.confirmed.values(), *self.removed)):
+            # Enough to be a dart of its own a few px off, not in one place.
+            reach = self.confirm_radius
+        else:
+            return seen
+        return [] if self._beside(self._mean(seen)[1], reach) else seen
 
     def _nearest(self, darts, det):
         """(dart, distance) of the nearest of `darts` that det can be."""
@@ -545,20 +572,19 @@ class DartTracker:
         #    tips count at once, a tip never seen enough waits much longer.
         new = []
         for cand in sorted(self.candidates, key=lambda c: -c["hits"]):
-            hidden = len(cand["seen"]) < self.confirm_frames
+            seen = self._own_tips(cand)
+            hidden = len(seen) < self.confirm_frames
             if hidden and cand["hits"] < config.WHOLE_HIDDEN_FRAMES:
                 continue
             if self.count >= self.max_darts:
                 break
-            points = cand["seen"] or cand["guessed"]
+            points = seen or cand["guessed"]
             if not points:
-                continue       # a miss emptied the seen tips: nothing to score
-            xs, ys = zip(*points)
-            mean_tip = (sum(xs) / len(xs), sum(ys) / len(ys))
-            tip = (int(round(mean_tip[0])), int(round(mean_tip[1])))
+                continue       # no tip of its own and no guess: nothing to score
+            mean_tip, tip = self._mean(points)
             # Two guesses side by side: the first scored is the only dart. A
-            # tip that was seen is a dart of its own, however close.
-            if not cand["seen"] and self._ghost({"tip": tip, "hidden": True}):
+            # tip of its own that was seen is a dart, however close.
+            if not seen and self._beside(tip, config.WHOLE_GHOST_PX):
                 continue
             det = cand["det"]
             det["tip_f"] = mean_tip
