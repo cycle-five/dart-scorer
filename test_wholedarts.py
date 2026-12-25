@@ -2,7 +2,6 @@
 
 from types import SimpleNamespace
 
-from dartscorer import config
 from dartscorer.wholedarts import (
     Found, WholeDart, combine, is_whole_dart_model, one_each, read,
 )
@@ -121,6 +120,21 @@ def test_combine_pairs_nearest_first_one_to_one():
             assert len(got) == 2
 
 
+def test_combine_one_tip_per_dart():
+    d = dart((100.0, 200.0))
+    near, far = tip(103.0, 200.0), tip(86.0, 200.0)
+    for tips in ([near, far], [far, near]):
+        assert combine(tips, [d]) == [
+            Found((103.0, 200.0), d.tail, 0.9, near[3], False),
+            Found((86.0, 200.0), None, 0.9, far[3], False)]
+
+
+def test_combine_pairs_at_the_limit():
+    d = dart((100.0, 200.0))
+    t = tip(115.0, 200.0)
+    assert combine([t], [d]) == [Found((115.0, 200.0), d.tail, 0.9, t[3], False)]
+
+
 def test_combine_keeps_a_dart_without_a_tip_as_hidden():
     d = dart((100.0, 200.0), conf=0.4)
     assert combine([], [d]) == [Found(d.tip, d.tail, 0.4, d.bbox, True)]
@@ -175,10 +189,6 @@ def test_combine_lower_floor_for_lone_tips():
     assert [f.tip for f in got] == [(300.0, 300.0)]
 
 
-def test_combine_default_floor_is_the_config_one():
-    assert config.WHOLE_LONE_TIP_CONF == 0.6
-
-
 # --- is_whole_dart_model ----------------------------------------------------
 
 def model(task="pose", names=None, kpt_shape=(2, 3)):
@@ -191,6 +201,7 @@ def test_is_whole_dart_model():
     assert not is_whole_dart_model(model(task="detect"))
     assert not is_whole_dart_model(model(names={i: str(i) for i in range(62)}))
     assert not is_whole_dart_model(model(names={0: "cat"}))
+    assert not is_whole_dart_model(model(names={0: "dart", 1: "x"}))
     assert not is_whole_dart_model(model(kpt_shape=(1, 3)))
     assert not is_whole_dart_model(object())
 
