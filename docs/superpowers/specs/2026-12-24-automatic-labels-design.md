@@ -32,7 +32,7 @@ One command after playing:
     142 new pictures, about 190 spots to check
     about $0.20, limit $5.00. Go ahead? [y/N] y
     ...
-    119 pictures labelled automatically, 9 rounds need you, $0.17 spent
+    119 pictures labelled automatically, 9 rounds worth a look, 14 pictures left out, $0.17 spent
     20 random examples: data/auto_sample.jpg
     http://127.0.0.1:8766/label?filter=needs_you
 
@@ -45,7 +45,7 @@ The Label page gets one more filter, with its count:
     Thu 24 Dec, 21:52
     ------------------------------
     round 13                 0 / 3
-    the record has a dart here that is not in the picture
+    the record does not match the picture
     Thu 24 Dec, 17:50
 
 Clicking a round opens the labeller as today. A round leaves the list when it is
@@ -156,18 +156,16 @@ before the first paid run over everything (see "Proving it").
 
 ## What the owner is asked
 
-Reasons, in the order they are listed; within one reason, newest first:
+Only two things are listed, in this order; within one, newest first. Everything
+else that is open is left out without a word, because pictures are cheap.
 
-1. **The record disagrees.** Judged on the round's last settled picture: the
-   record has a dart there with no automatic tip within 12 px (the tracker's own
-   distance), or the number of darts differs (a dart added by hand has no point,
-   so it only counts). Worked out each time the list is read, so fixing it in
-   History takes the round off the list.
+1. **The record disagrees,** and that is all that is wrong: the picture is clear,
+   and its tips are not the record's darts (step 7). Checked again each time the
+   list is read, so fixing it in History takes the round off the list.
 2. **A hidden tip.** A Claude model says a dart is there but its tip is not
    visible, and no earlier picture shows it. Most wanted: only a person can teach
-   the model these, with the labeller's "Hidden (guess)".
-3. **A dart without a mark,** found in the count, which no model proposed.
-4. **Unsure:** anything else neither Claude model could settle.
+   the model these, with the labeller's "Hidden (guess)". A picture with a hidden
+   tip counts as this, whatever else it says.
 
 A round shows its first reason. Rounds the owner has fully labelled are never
 listed. The list holds at most 30 (`AUTO_LIST_MAX`); the chip shows the number

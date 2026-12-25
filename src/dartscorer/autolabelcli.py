@@ -489,11 +489,16 @@ def _why(asker: autocheck.Asker) -> str:
 def _report(lines: list[dict], rounds: list[dict], db_dir: Path, tally: Counter,
             asker: autocheck.Asker, out) -> None:
     labelled = [line for line in lines if line["state"] == "labelled"]
-    waiting = len({line["round_id"] for line in lines if line["state"] == "open"})
+    listed = len({line["round_id"] for line in lines if autolabels.for_the_owner(line)})
+    left_out = sum(line["state"] == "open" and not autolabels.for_the_owner(line)
+                   for line in lines)
     if lines or asker.stopped or tally["unanswered"]:
-        out(f"{_n(len(labelled), 'picture')} labelled automatically, "
-            f"{_n(waiting, 'round')} need{'s' if waiting == 1 else ''} you, "
-            f"{_money(asker.spent)} spent")
+        parts = [f"{_n(len(labelled), 'picture')} labelled automatically"]
+        if listed:
+            parts.append(f"{_n(listed, 'round')} worth a look")
+        if left_out:
+            parts.append(f"{_n(left_out, 'picture')} left out")
+        out(", ".join([*parts, f"{_money(asker.spent)} spent"]))
     else:
         out("Nothing new to label.")
     if tally["unreadable"]:

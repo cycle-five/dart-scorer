@@ -191,7 +191,7 @@ def test_a_round_of_three_is_labelled_and_written(run):
     assert lines[ids[0]]["weights"] == [cli.file_sha256(run.weights)]
     assert run.client.calls.count("tip") == 3 and run.client.calls.count("count") == 3
     assert "3 new pictures, about 3 spots to check" in run.said
-    assert "3 pictures labelled automatically, 0 rounds need you, " in run.said
+    assert "3 pictures labelled automatically, less than $0.01 spent" in run.said
     assert "Traceback" not in run.said
 
 
@@ -267,7 +267,7 @@ def test_open_pictures_are_tried_again_free_of_charge(run):
     assert run() == 0
     assert [run.lines()[i]["state"] for i in ids] == ["open", "open"]
     assert run.lines()[ids[0]]["reasons"] == ["record", "hidden"]
-    assert "0 pictures labelled automatically, 1 round needs you" in run.said
+    assert "0 pictures labelled automatically, 1 round worth a look, less than" in run.said
     run.click(ids[0], ids[0], TIPS[0], seen=False)
     run.client.calls.clear()
     assert run() == 0
@@ -315,7 +315,9 @@ def test_a_dart_pulled_between_pictures_leaves_the_picture_open(run):
     lines = run.lines()
     assert [lines[i]["state"] for i in ids] == ["labelled", "labelled", "open"]
     assert lines[ids[2]]["reasons"] == ["unsure"]
-    assert "1 round needs you" in run.said
+    # merely unsure: not listed, only counted
+    assert "2 pictures labelled automatically, 1 picture left out, less than" in run.said
+    assert "worth a look" not in run.said
 
 
 def test_the_record_withholds_a_label_until_its_false_dart_is_deleted(run):
@@ -327,7 +329,7 @@ def test_the_record_withholds_a_label_until_its_false_dart_is_deleted(run):
     lines = run.lines()
     assert [lines[i]["state"] for i in ids] == ["labelled", "labelled", "open"]
     assert lines[ids[2]]["reasons"] == ["record"]
-    assert run.client.calls.count("count") == 2 and "1 round needs you" in run.said
+    assert run.client.calls.count("count") == 2 and "1 round worth a look" in run.said
 
     rec = record.Record(run.db)
     rec.delete(ids[2])

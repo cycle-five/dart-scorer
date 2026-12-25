@@ -699,3 +699,23 @@ def test_two_spots_ever_proposed_side_by_side_stay_two(distance, first, second):
     out = al.picture_tips([1, 2, 3, 4], [a, b], [SETTLED] * 2, {}, _always)
     for picture in range(second[0], 5):
         assert (len(out[picture]["tips"]), out[picture]["open"]) == (2, []), picture
+
+
+@pytest.mark.parametrize("reasons, listed", [
+    (["record"], True),
+    (["hidden"], True),
+    (["record", "hidden"], True),
+    (["hidden", "unmarked", "unsure"], True),
+    (["record", "unsure"], False),       # the tip was not settled
+    (["record", "unmarked"], False),
+    (["unsure"], False),
+    (["unmarked"], False),
+    (["unanswered"], False),
+])
+def test_what_is_for_the_owner(reasons, listed):
+    assert al.for_the_owner(_auto(state="open", reasons=reasons)) is listed
+
+
+def test_a_labelled_picture_is_not_for_the_owner():
+    assert not al.for_the_owner(_auto())
+    assert not al.for_the_owner(_auto(state="no_darts", tips=()))

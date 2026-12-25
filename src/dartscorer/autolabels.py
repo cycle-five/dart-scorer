@@ -166,6 +166,16 @@ def stands(round_: dict, line: dict) -> bool:
             and not record_doubts(round_, line["picture"], line["tips"]))
 
 
+def for_the_owner(line: dict) -> bool:
+    """Whether an open line is worth the owner's time; the others are dropped silently.
+
+    Yes where the picture is clear and only the record differs, and where a tip was
+    never visible, which only a person can teach.
+    """
+    return line["state"] == "open" and (line["reasons"] == ["record"]
+                                        or "hidden" in line["reasons"])
+
+
 def usable(round_: dict, auto: dict[int, dict], spoken: set[int]) -> list[dict]:
     """The automatic labels of this round that may be trained on."""
     return [line for picture, line in current(round_, auto).items()
