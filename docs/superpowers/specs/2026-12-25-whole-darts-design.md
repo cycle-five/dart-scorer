@@ -92,7 +92,9 @@ saved picture can test. The rule was also chosen on these same pictures.
    been a false dart. So:
    - a sure lone tip also takes a `hidden` dart whose tail could be its own: 60 to
      195 px away and within 40 degrees of the usual lean (36 degrees below level, to
-     the right); of several the one nearest to the usual length, 118 px;
+     the right), and whose guess is within 60 px of the tip: further away it is more
+     likely a covered dart of its own; of several the one nearest to the usual
+     length, 118 px;
    - what is still `hidden` after that and has its guess within 20 px of another
      dart's seen tip is dropped. The tracker, too, takes a hidden dart within 20 px
      of a scored dart's tip for that dart.
@@ -121,7 +123,9 @@ saved picture can test. The rule was also chosen on these same pictures.
 
 If the second model cannot be loaded, the scorer says so and does not start: the
 owner asked for it by name. If it fails while running, one line is printed and the
-scorer goes on with the tip model alone. Nothing here may raise into the camera loop.
+scorer goes on with the tip model alone. Nothing here may raise into the camera loop:
+should the tracker itself fail, the scorer prints one line, drops what was settling
+and the second model, and keeps the darts already scored.
 
 ## Where it goes
 
