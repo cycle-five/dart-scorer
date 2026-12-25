@@ -77,7 +77,9 @@ saved picture can test. The rule was also chosen on these same pictures.
    - whole dart with a tip: the point is the tip model's;
    - whole dart without one: the point is the whole-dart model's, `hidden`;
    - a tip with no whole dart, at 0.6 or surer and more than 12 px from every
-     dart above: counts as today. A weaker one is dropped.
+     dart above: counts as today. A weaker one is dropped. If it lies within 30 px
+     of a `hidden` dart's guess, it is taken for that dart's tip: otherwise one
+     dart could be scored twice, and a false dart is worse than a missed one.
 
    A `hidden` dart whose box is cut off by the picture's edge and whose tip lies
    beyond the board's rim is dropped, as for tips today.
