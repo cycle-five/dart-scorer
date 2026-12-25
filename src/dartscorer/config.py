@@ -476,6 +476,21 @@ RECORD_LABELS_PATH = RECORD_DB_PATH.parent / RECORD_LABELS_NAME
 LABEL_MATCH_MAX_FRAC = 0.06  # of the picture width: a click pairs with a model tip this close
 DART_LABELS_NAME = "dart_labels.jsonl"
 LABEL_MAX_DARTS = 12
+
+# Automatic labels (autolabels.py): both files sit beside the record. Distances are
+# picture pixels.
+AUTO_LABELS_NAME = "auto_labels.jsonl"
+AUTO_ANSWERS_NAME = "auto_answers.jsonl"
+AUTO_PROPOSE_CONF = 0.2  # low, so that the tip model misses little
+AUTO_SAME_PROPOSAL_PX = 7.0  # two models' proposals this close are one
+AUTO_SAME_SPOT_PX = 3.5  # proposals on a round's pictures this close are one spot
+AUTO_AGREE_PX = 3.0  # a checker's point this close to the model's agrees
+AUTO_SURE_CONF = 0.6  # at or above this a checker's "no" does not settle a spot
+AUTO_COVERED_DIFF = 22.0  # mean difference around a tip that means it is covered
+AUTO_COVERED_HALF_PX = 7  # half the side of the patch compared
+AUTO_COVERED_DROP_PX = 20.0  # an unsettled spot this near a covered tip is dropped
+AUTO_LIST_MAX = 30  # rounds the Label page lists as needing the owner
+AUTO_LIMIT_USD = 5.0  # a run's spending limit unless one is given
 WEB_PORT = 8766
 
 # ---------------------------------------------------------------------------
@@ -525,6 +540,8 @@ STORE_INCLUDE = (
     "data/frames",
     "data/play_labels.jsonl",
     "data/dart_labels.jsonl",
+    "data/auto_labels.jsonl",
+    "data/auto_answers.jsonl",
     "data/audio",
     "data/verified",
     "data/verified.jsonl",
