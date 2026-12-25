@@ -502,19 +502,23 @@ function drop(id, cls) {
   }
 }
 
-function showTotal(a) {
-  const wait = a.small ? 0.3 : 1.1;
-  // a 180 sends a spark along every wire, over the dimmed board
-  const all = a.value === 180 && !CALM
-    ? [sparks(BOARD.order.map(function (n, i) { return i * 18 - 9; }), "all hot", wait)] : [];
-  if (NO_TOTAL) {
-    all.forEach(function (layer) { parts.over.appendChild(layer); });
-    return;
-  }
+// The total on screen: its layer (the dim, a 180's sparks and the number) and whose it is.
+let sum = null;
+
+function everyWire(wait) {
+  return sparks(BOARD.order.map(function (n, i) { return i * 18 - 9; }), "all hot", wait);
+}
+
+// The layer is faded as a whole, so what is inside fades from wherever it has got to.
+function dropTotal() {
+  if (!sum) return;
+  leaveWith(sum.layer, "fade");
+  sum = null;
+}
+
+function totalNumber(a) {
   const text = String(a.value), k = a.small ? 6.5 : 9;
   const width = text.length * 10 + (text.length - 1) * 4.5;
-  const box = div("total" + (a.small ? " small" : "") + (CALM ? " calm" : ""));
-  box.dataset.value = text;
   const tubes = ["tube", "wire"].map(function (cls) {
     const g = el("g", {"class": cls});
     Array.from(text).forEach(function (c, j) {
@@ -522,14 +526,40 @@ function showTotal(a) {
     });
     return g;
   });
-  box.appendChild(canvas([el("g", {transform: "translate(" + f(C - width * k / 2) + " " + f(C - 8 * k) +
-                                              ") scale(" + k + ")"}, tubes)]));
-  const dim = div("dim");
-  [dim, box].forEach(function (e) {
-    e.style.setProperty("--wait", wait + "s");
-    e.addEventListener("animationend", function (ev) { if (ev.target === e) e.remove(); });
-  });
-  parts.over.replaceChildren(dim, ...all, box);
+  return canvas([el("g", {transform: "translate(" + f(C - width * k / 2) + " " + f(C - 8 * k) +
+                                     ") scale(" + k + ")"}, tubes)]);
+}
+
+function showTotal(a, ids) {
+  // the same round's total, corrected: the dim and the number's layer run on, only the digits change
+  if (sum && sum.box && sum.box.parentNode && !a.small && !sum.small &&
+      ids.some(function (id) { return sum.ids.indexOf(id) >= 0; })) {
+    sum.ids = ids;
+    sum.box.dataset.value = String(a.value);
+    sum.box.replaceChildren(totalNumber(a));
+    if (a.value === 180 && !CALM) sum.layer.appendChild(everyWire(0.2));
+    return;
+  }
+  const wait = a.small ? 0.3 : 1.1;
+  // a 180 sends a spark along every wire, over the dimmed board
+  const all = a.value === 180 && !CALM ? [everyWire(wait)] : [];
+  const layer = div("sum");
+  let box = null;
+  if (NO_TOTAL) {
+    all.forEach(function (e) { layer.appendChild(e); });
+  } else {
+    box = div("total" + (a.small ? " small" : "") + (CALM ? " calm" : ""));
+    box.dataset.value = String(a.value);
+    box.appendChild(totalNumber(a));
+    const dim = div("dim");
+    [dim, box].forEach(function (e) {
+      e.style.setProperty("--wait", wait + "s");
+      e.addEventListener("animationend", function (ev) { if (ev.target === e) e.remove(); });
+    });
+    layer.replaceChildren(dim, ...all, box);
+  }
+  parts.over.replaceChildren(layer);
+  sum = {layer: layer, box: box, small: a.small, ids: ids};
 }
 
 function apply(state, first) {
@@ -549,14 +579,16 @@ function apply(state, first) {
     } else if (a.kind === "gone") {
       drop(a.id, "leave");
       sync(null);
+      if (state.round.darts.length < 3) dropTotal();     // a false third dart: no total after all
     } else if (a.kind === "clear") {
       const pulled = a.how === "pulled";
       Array.from(darts.keys()).forEach(function (id) { drop(id, pulled ? "leave" : "fade"); });
       sync(null);
+      if (!pulled) dropTotal();
       // never started again while it runs, so it cannot stack flashes
       if (pulled && !CALM && !parts.blackout.classList.contains("power")) parts.blackout.classList.add("power");
     } else if (a.kind === "total") {
-      showTotal(a);
+      showTotal(a, state.round.darts.map(function (d) { return d.id; }));
     }
   });
 }
@@ -569,6 +601,7 @@ function clearAll() {
   lights.clear();
   beds.clear();
   numbers.clear();
+  sum = null;
   [parts.beds, parts.runs, parts.nums, parts.darts, parts.fx, parts.over].forEach(function (e) { e.replaceChildren(); });
   parts.blackout.classList.remove("power");
   prev = null;

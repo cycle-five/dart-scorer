@@ -316,6 +316,32 @@ def test_a_picture_point_goes_to_its_place_on_the_board():
         assert math.dist(got, exp) < 1.5, (got, exp)
 
 
+def _tilted_mapping():
+    """A camera looking at the board askew: turned, and nearer to one side."""
+    cx, cy = config.CANONICAL_CENTER
+    a = math.radians(25)
+    turn = np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1.0]])
+    to_image = (np.array([[1, 0, 316], [0, 1, 278], [0, 0, 1.0]])
+                @ np.array([[1, 0, 0], [0, 1, 0], [9e-4, -7e-4, 1.0]])
+                @ turn @ np.diag([1.4, 1.4, 1.0])
+                @ np.array([[1, 0, -cx], [0, 1, -cy], [0, 0, 1.0]]))
+    return BoardMapping(np.linalg.inv(to_image))
+
+
+@needs_node
+def test_a_point_of_a_tilted_picture_goes_to_its_place_too():
+    mapping = _tilted_mapping()
+    cx, cy = config.CANONICAL_CENTER
+    places = [(0, 0), (0, -170), (170, 0), (0, 170), (-170, 0), (95, 70)]
+    points = [[float(v) for v in mapping.to_image((cx + x, cy + y))] for x, y in places]
+    geo = build_geometry(mapping, 632, 557)
+    assert abs(geo["flat"]["matrix"][6]) > 1e-4 and abs(geo["flat"]["matrix"][1]) > 0.1   # askew indeed
+    out = _page(f"out.push({json.dumps(points)}.map(function (p) {{"
+                f" return toBoard({json.dumps(geo['flat'])}, p[0], p[1]); }}));")[0]
+    for got, (x, y) in zip(out, places):
+        assert math.dist(got, (320 + x * MM, 320 + y * MM)) < 1.5, (got, x, y)
+
+
 @needs_node
 def test_bed_paths_match_the_cells_the_board_effects_light():
     keys = [(r, n) for r in ("inner_single", "triple", "outer_single", "double") for n in (20, 6, 3, 11)]
@@ -482,6 +508,64 @@ def test_third_dart_shows_the_total_after_it_has_landed():
 def test_total_off():
     s = _page(_send(_s([])) + _send(_s([_d(1), _d(2), _d(3)])) + "out.push(snap());", search="?total=off")[0]
     assert s["totals"] == [] and s["dim"] == 0 and len(s["darts"]) == 3
+
+
+def _full(*ids, score=60):
+    return _s([_d(i, score=score) for i in ids])
+
+
+_MARK = ("all(ids.over, 'dim')[0].mark = 'old'; "
+         "all(ids.over, 'total').forEach(function (t) { t.mark = 'old'; });\n")
+_MARKS = ("out.push([all(ids.over, 'dim').map(function (e) { return e.mark || 'new'; }),"
+          " all(ids.over, 'total').map(function (e) { return e.mark || 'new'; })]);\n")
+# is the total, or the dim, on its way out
+_FADING = ("out.push(['total', 'dim'].map(function (c) { return all(ids.over, c).map(function (e) {"
+           " for (; e && e !== ids.over; e = e.parentNode) if (e.classList.contains('fade')) return true;"
+           " return false; }); }));\n")
+
+
+@needs_node
+@pytest.mark.parametrize("after", [
+    _s([], _ended("reset", 180, 3)),                 # the round was reset
+    _full(1, 2),                                     # a false third dart removed
+])
+def test_the_total_goes_at_once_when_its_round_is_no_longer_full(after):
+    s = _page(_send(_s([])) + _send(_full(1, 2, 3)) + _FADING + _send(after) + _FADING
+              + "all(ids.over, 'sum')[0].fire('animationend'); out.push(snap());\n"
+              + "out.push(all(ids.over, 'run').length);")
+    before, now, gone, wires = s
+    assert before == [[False], [False]] and now == [[True], [True]]
+    assert gone["totals"] == [] and gone["dim"] == 0 and wires == 0    # the 180's sparks go too
+
+
+@needs_node
+def test_a_pulled_round_leaves_its_total_to_finish():
+    s = _page(_send(_s([])) + _send(_full(1, 2, 3)) + _send(_s([], _ended("pulled", 180, 3))) + _FADING)[0]
+    assert s == [[False], [False]]
+
+
+@needs_node
+def test_a_corrected_total_keeps_the_dim_running():
+    s = _page(_send(_s([])) + _send(_full(1, 2, 3, score=20)) + _MARK
+              + _send(_s([_d(1, score=20), _d(2, score=20), _d(3, score=5, cells=("outer_single:5",))]))
+              + _MARKS + "out.push(snap());")
+    marks, now = s
+    assert marks == [["old"], ["old"]]               # the same dim and box, neither started again
+    assert [t["value"] for t in now["totals"]] == ["45"] and now["dim"] == 1
+
+
+@needs_node
+def test_the_next_rounds_total_is_a_new_one():
+    s = _page(_send(_s([])) + _send(_full(1, 2, 3)) + _MARK + _send(_full(4, 5, 6, score=20)) + _MARKS)[0]
+    assert s == [["new"], ["new"]]
+
+
+@needs_node
+def test_a_total_after_a_finished_one_is_a_new_one():
+    s = _page(_send(_s([])) + _send(_full(1, 2, 3, score=20)) + _MARK
+              + "all(ids.over, 'total').concat(all(ids.over, 'dim')).forEach(function (e) { e.fire('animationend'); });\n"
+              + _send(_full(1, 2, 3, score=19)) + _MARKS)[0]
+    assert s == [["new"], ["new"]]
 
 
 @needs_node
