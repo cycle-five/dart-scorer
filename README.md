@@ -154,7 +154,7 @@ uv run python train.py --restore "before-doubles-push"
 
 ### Labelling play frames
 
-Normal play saves a picture for every scored dart, but those pictures are not training data yet: only tips you clicked yourself are. You can click the true tip, and the back of the flight (the tail), of each dart on those pictures, so they can be used to train the tip model. A label belongs to a dart, not to a picture: you click it once, on the picture where it landed, and the later pictures of the round carry it forward.
+Normal play saves a picture for every scored dart, but those pictures are not training data until they are labelled, by you or by [`autolabel`](docs/autolabel.md). You can click the true tip, and the back of the flight (the tail), of each dart on those pictures, so they can be used to train the tip model. A label belongs to a dart, not to a picture: you click it once, on the picture where it landed, and the later pictures of the round carry it forward.
 
 You can label from three places, and all use the same labelling part:
 
@@ -172,6 +172,7 @@ You can label from three places, and all use the same labelling part:
   | Unsure, was right | flagged unsure, and you confirmed it |
   | Unsure, was wrong | flagged unsure, and you corrected or deleted it |
   | Unlabelled | a round that is not yet fully labelled |
+  | Worth a look | not by dart: the rounds `autolabel` could not settle and that are worth your time (see below) |
 
   The session picker limits the list to one session. "To do" jumps to the first round in the list that is not fully labelled. "Open in History" opens the round on the history page.
 
@@ -209,7 +210,9 @@ Labels are written to `data/dart_labels.jsonl`, beside the record (beside the da
 
 `uv run autolabel` labels the play pictures nobody has labelled: the tip model proposes each tip and Claude checks it.
 It needs a Claude account (sign in with `ant auth login`), and it asks before spending, with a limit of $5 a run.
-The dart record and your own labels are not changed; see `uv run autolabel --help`.
+The dart record and your own labels are not changed.
+Rounds where the record does not match the picture, or a tip is hidden, are listed on the Label page under "Worth a look".
+`build_tip_dataset.py` then adds the automatic pictures to the training set only (`--no-auto` leaves them out). See [docs/autolabel.md](docs/autolabel.md).
 Checking sends pictures of your board (crops and the whole cropped picture, and whoever's hand is in them) to Anthropic; no file name, score or session goes with them.
 
 ## Live Scoring

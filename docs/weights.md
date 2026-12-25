@@ -44,7 +44,7 @@ Push the snapshot before the labels change again: if you click more tips between
 
 `--note TEXT` is printed on the public model card as typed, except that `|` becomes `/` and line breaks become spaces (the card is a table); it is stored raw in `versions.json`. Keep paths, host names and your own name out of it.
 
-The frame counts on the card (`training frames (click / play)`) count the training split only. If the dataset was built with `--include-unverified`, the count shows a `*` and the card says the frames include ones whose tips were not clicked by a person.
+The frame counts on the card (`training frames (click / play / auto)`) count the training split only. Auto counts pictures labelled by the previous tip model and checked by Claude, not by a person ([autolabel.md](autolabel.md)); no test picture is one, and versions published before show 0. A dataset that used them records `data/auto_labels.jsonl` with its hash, so verified publishing needs it in the snapshot: run `autolabel` before the push, not between the push and the build. If the dataset was built with `--include-unverified`, the count shows a `*` and the card says the frames include ones whose tips were not clicked by a person.
 
 Publishing reads `versions.json` at the repo's newest commit and commits on top of exactly that commit, so a stale read or an edit made on the website at the same moment is refused (`the repo changed while publishing`) instead of silently dropping a version. It also refuses when the next tag already exists on the repo without being in `versions.json`.
 
