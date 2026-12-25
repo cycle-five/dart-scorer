@@ -476,6 +476,35 @@ RECORD_LABELS_PATH = RECORD_DB_PATH.parent / RECORD_LABELS_NAME
 LABEL_MATCH_MAX_FRAC = 0.06  # of the picture width: a click pairs with a model tip this close
 DART_LABELS_NAME = "dart_labels.jsonl"
 LABEL_MAX_DARTS = 12
+
+# Automatic labels (autolabels.py): both files sit beside the record. Distances are
+# picture pixels.
+AUTO_LABELS_NAME = "auto_labels.jsonl"
+AUTO_ANSWERS_NAME = "auto_answers.jsonl"
+AUTO_LOCK_NAME = "autolabel.lock"  # held for a run: two would pay twice
+AUTO_PROPOSE_CONF = 0.2  # low, so that the tip model misses little
+AUTO_SAME_PROPOSAL_PX = 7.0  # two models' proposals this close are one
+AUTO_SAME_SPOT_PX = 3.5  # proposals on a round's pictures this close are one spot
+# A tip this close to a click, or to one the picture itself proposed, is that dart
+# (the model was up to 5.5 px off a click)
+AUTO_SAME_DART_PX = 6.0
+AUTO_AGREE_PX = 3.0  # a checker's point this close to the model's agrees
+AUTO_SURE_CONF = 0.6  # at or above this a checker's "no" does not settle a spot
+AUTO_COVERED_DIFF = 22.0  # mean difference around a tip that means it is covered
+AUTO_COVERED_HALF_PX = 7  # half the side of the patch compared
+AUTO_COVERED_DROP_PX = 20.0  # an unsettled spot this near a covered tip is dropped
+AUTO_LIST_MAX = 30  # rounds the Label page lists as needing the owner
+AUTO_LIMIT_USD = 5.0  # a run's spending limit unless one is given
+AUTO_SAMPLE_NAME = "auto_sample.jpg"  # random results of a run, beside the record
+AUTO_SAMPLE_COUNT = 20  # pictures on it at most
+AUTO_FIRST_MODEL = "claude-haiku-5-5"  # looks at every spot, and counts
+AUTO_SECOND_MODEL = "claude-sonnet-5-6"  # looks again at what the first left open
+# $ per million tokens in / out, checked 2026-12-24
+AUTO_PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-6": (2.00, 10.00)}
+# a question's measured cost, for the estimate, and the share that needs a second look
+AUTO_TYPICAL_USD = {"first": 0.0005, "second": 0.0073, "count": 0.0005}
+AUTO_SECOND_SHARE = 0.35
+AUTO_PARALLEL = 12  # questions in flight at once
 WEB_PORT = 8766
 
 # ---------------------------------------------------------------------------
@@ -525,6 +554,8 @@ STORE_INCLUDE = (
     "data/frames",
     "data/play_labels.jsonl",
     "data/dart_labels.jsonl",
+    "data/auto_labels.jsonl",
+    "data/auto_answers.jsonl",
     "data/audio",
     "data/verified",
     "data/verified.jsonl",
