@@ -9,7 +9,9 @@ about. Pure Python: no HTTP, no OpenCV, no network.
 from __future__ import annotations
 
 import json
+import math
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import config
@@ -19,6 +21,8 @@ from . import playlabels
 CHECK_VERSION = 1  # of the questions and rules that made a line
 STATES = ("labelled", "no_darts", "open")
 BY = ("haiku", "sonnet", "click")  # who settled a tip
+REASONS = ("hidden", "unmarked", "unsure", "unanswered")  # why open, most wanted first
+ENLARGE = 8  # an answer's x, y are pixels of the spot enlarged this many times
 
 
 def labels_path_for(db_path) -> Path:
@@ -48,6 +52,8 @@ def _line_ok(line: dict) -> bool:
     if not dartlabels._common_ok(line, with_size=True) or line.get("state") not in STATES:
         return False
     tips = line.get("tips")
+    if line["state"] == "labelled" and not tips or line["state"] == "no_darts" and tips:
+        return False
     return (isinstance(tips, list)
             and all(_tip_ok(t, line["width"], line["height"]) for t in tips)
             and _strings(line.get("reasons")) and _strings(line.get("weights"))
@@ -55,10 +61,13 @@ def _line_ok(line: dict) -> bool:
 
 
 def read(path) -> dict[int, dict]:
-    """The newest valid line per picture; {} when there is no file to read."""
+    """The newest valid line per picture; {} when there is no file.
+
+    A file that is there and cannot be read raises `OSError`.
+    """
     try:
         data = Path(path).read_bytes()
-    except OSError:
+    except FileNotFoundError:
         return {}
     out: dict[int, dict] = {}
     # a damaged byte spoils its own line only
@@ -109,10 +118,18 @@ class AutoStore:
         self._lines: dict[int, dict] | None = None
 
     def lines(self) -> dict[int, dict]:
+        """`read` of the file; the dict is the cached one, so do not change it.
+
+        A read that fails is not remembered: the last good value (or {}) is
+        returned and the next call reads again.
+        """
         with self._lock:
             stamp = dartlabels.file_stamp(self.path)
             if self._lines is None or stamp != self._stamp:
-                self._stamp, self._lines = stamp, read(self.path)
+                try:
+                    self._stamp, self._lines = stamp, read(self.path)
+                except OSError:
+                    return self._lines or {}
             return self._lines
 
 
@@ -136,6 +153,7 @@ def spoken_for(round_: dict, new: dict, old: dict) -> set[int]:
               if ln["picture"] in frames and ln.get("frame") == frames[ln["picture"]]}
     # a cleared line's frame is not kept, so the picture's id has to do
     cleared = new["cleared"]["pictures"] | {picture for _, picture in new["cleared"]["darts"]}
+    # a guard, unreachable today: a usable picture always has a line keyed to it
     trained_on, _ = dartlabels.usable_pictures(
         round_, dartlabels.labels_for_round(round_, new, old))
     return spoken | (cleared & frames.keys()) | {p["picture"] for p in trained_on}
@@ -145,3 +163,185 @@ def usable(round_: dict, auto: dict[int, dict], spoken: set[int]) -> list[dict]:
     """The automatic labels of this round that may be trained on."""
     return [line for picture, line in current(round_, auto).items()
             if line["state"] == "labelled" and picture not in spoken]
+
+
+# -- the spots ----------------------------------------------------------------
+
+def _near(point, others, limit: float) -> bool:
+    """Whether `point` is within `limit` px of any of `others`; only x and y count."""
+    return any(math.dist(point, o[:2]) <= limit for o in others)
+
+
+def merge_proposals(per_model: list[list[tuple]]) -> list[tuple]:
+    """One list of (x, y, conf) from several models' lists.
+
+    A proposal near one an earlier model made is that one: it keeps the earlier
+    point and the higher confidence. A model's own proposals stay apart.
+    """
+    out: list[tuple] = []
+    for proposals in per_model:
+        added = []
+        for x, y, conf in proposals:
+            near = [i for i, o in enumerate(out)
+                    if math.dist((x, y), o[:2]) <= config.AUTO_SAME_PROPOSAL_PX]
+            if not near:
+                added.append((x, y, conf))
+                continue
+            i = min(near, key=lambda i: math.dist((x, y), out[i][:2]))
+            out[i] = (*out[i][:2], max(out[i][2], conf))
+        out += added
+    return out
+
+
+@dataclass
+class Spot:
+    """One place on the board that the models proposed, over a round's pictures."""
+
+    picture: int  # the earliest one it was proposed on
+    x: float  # its point there
+    y: float
+    conf: float  # the highest any picture gave it
+    at: dict[int, tuple[float, float]]  # its point on each picture that proposed it
+
+
+def cluster(order: list[int], proposals: dict[int, list[tuple]],
+            known: dict[int, list[tuple]]) -> list[Spot]:
+    """The spots to ask about. `order` is the round's pictures, earliest first.
+
+    A proposal on a tip a person clicked (`known_tips`) is settled already.
+    """
+    spots: list[Spot] = []
+    for picture in order:
+        for x, y, conf in proposals.get(picture, ()):
+            if _near((x, y), known.get(picture, ()), config.AUTO_SAME_SPOT_PX):
+                continue
+            # two proposals on one picture are two darts, not one spot
+            near = [s for s in spots if picture not in s.at
+                    and math.dist((x, y), (s.x, s.y)) <= config.AUTO_SAME_SPOT_PX]
+            if not near:
+                spots.append(Spot(picture, x, y, conf, {picture: (x, y)}))
+                continue
+            spot = min(near, key=lambda s: math.dist((x, y), (s.x, s.y)))
+            spot.at[picture] = (x, y)
+            spot.conf = max(spot.conf, conf)
+    return spots
+
+
+def known_tips(round_: dict, new: dict, old: dict) -> dict[int, list[tuple]]:
+    """Per picture, (x, y, seen, from_picture) of every dart a person's label puts there.
+
+    `from_picture` is the one the click was made on.
+    """
+    resolved = dartlabels.resolve(round_, dartlabels.labels_for_round(round_, new, old))
+    return {picture: [(r["tip"]["x"], r["tip"]["y"], r["tip"]["seen"], r["from"])
+                      for r in rows if r["tip"] is not None]
+            for picture, rows in resolved.items()}
+
+
+# -- the answers --------------------------------------------------------------
+
+def read_answer(answer: dict | None, origin: tuple[int, int], spot: Spot) -> str:
+    """What one look at a spot said: "yes", "off", "hidden", "no" or "none".
+
+    `origin` is the picture pixel at the top left of the enlargement.
+    """
+    if answer is None:
+        return "none"
+    if not answer["is_dart_tip"]:
+        return "no"
+    if not answer["tip_visible"]:
+        return "hidden"
+    point = [o + (answer[k] + 0.5) / ENLARGE - 0.5 for o, k in zip(origin, ("x", "y"))]
+    return "yes" if math.dist(point, (spot.x, spot.y)) <= config.AUTO_AGREE_PX else "off"
+
+
+def _unsure_model_says_no(spot: Spot, look: str) -> bool:
+    return look == "no" and spot.conf < config.AUTO_SURE_CONF
+
+
+def needs_second_look(spot: Spot, first: str) -> bool:
+    """A spot the first model did not answer waits for the next run."""
+    return first not in ("yes", "none") and not _unsure_model_says_no(spot, first)
+
+
+def judge(spot: Spot, first: str, second: str) -> str:
+    """"settled", "not_tip", "hidden", "unsure" or "unanswered", from both looks.
+
+    `second` is "none" when there was no second look.
+    """
+    if first == "yes":
+        return "settled"
+    if _unsure_model_says_no(spot, first):
+        return "not_tip"
+    if first == "none":
+        return "unanswered"
+    if second == "yes":
+        return "settled"
+    if _unsure_model_says_no(spot, second):
+        return "not_tip"
+    if "hidden" in (first, second):
+        return "hidden"
+    return "unanswered" if second == "none" else "unsure"
+
+
+# -- the pictures -------------------------------------------------------------
+
+def _tip(x, y, covered: bool, by: str) -> dict:
+    return {"x": x, "y": y, "covered": covered, "by": by}
+
+
+def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, str]],
+                 known: dict[int, list[tuple]], covered) -> dict[int, dict]:
+    """Per picture, its tips and why it is open.
+
+    `verdicts` holds (`judge` result, "haiku" or "sonnet") for each spot.
+    `covered(point, from_picture, to_picture)` says whether the picture has
+    changed around `point`; it is asked about later pictures only.
+    A settled tip stays in every later picture of the round.
+    """
+    place = {picture: i for i, picture in enumerate(order)}
+    out: dict[int, dict] = {}
+    for picture in order:
+        clicked = known.get(picture, ())
+        tips = [_tip(x, y, not seen or (source != picture
+                                        and covered((x, y), source, picture)), "click")
+                for x, y, seen, source in clicked]
+        undecided = []
+        for spot, (result, by) in zip(spots, verdicts):
+            if result == "settled" and place[spot.picture] <= place[picture]:
+                point = (spot.x, spot.y)
+                hidden = picture != spot.picture and covered(point, spot.picture, picture)
+                if not hidden:
+                    point = spot.at.get(picture, point)
+                # clicked only on a later picture, so `cluster` did not see it as known
+                if not _near(point, clicked, config.AUTO_SAME_SPOT_PX):
+                    tips.append(_tip(*point, hidden, by))
+            elif result not in ("settled", "not_tip") and picture in spot.at:
+                undecided.append((spot.at[picture], result))
+        # near a covered tip, an unsettled spot is that dart guessed again
+        under = [(t["x"], t["y"]) for t in tips if t["covered"]]
+        reasons = {result for point, result in undecided
+                   if not _near(point, under, config.AUTO_COVERED_DROP_PX)}
+        out[picture] = {"tips": tips, "open": [r for r in REASONS if r in reasons]}
+    return out
+
+
+def verdict(tips: list[dict], open_reasons: list[str],
+            count: dict | None) -> tuple[str, list[str]]:
+    """A picture's (state, reasons). `count` is the answer to the last question.
+
+    None means it was not answered, which matters only when nothing else is open:
+    an open picture is not counted.
+    """
+    reasons = set(open_reasons)
+    if count is None:
+        if not reasons:
+            reasons.add("unanswered")
+    else:
+        if not count["every_dart_marked"]:
+            reasons.add("unmarked")
+        if not count["every_ring_has_a_dart"]:
+            reasons.add("unsure")
+    if reasons:
+        return "open", [r for r in REASONS if r in reasons]
+    return ("labelled" if tips else "no_darts"), []

@@ -105,7 +105,7 @@ def test_newest_valid_line_wins_and_damage_is_skipped(tmp_path):
     {"tips": [{**TIP, "y": float("inf")}]}, {"tips": [{**TIP, "y": -1}]},
     {"tips": [{**TIP, "covered": 1}]}, {"tips": [{**TIP, "by": "opus"}]},
     {"reasons": "hidden"}, {"reasons": [1]}, {"weights": None}, {"check": "1"},
-    {"timestamp": None},
+    {"timestamp": None}, {"tips": []}, {"state": "no_darts"},
 ])
 def test_a_damaged_line_is_not_read(tmp_path, damage):
     p = tmp_path / "auto.jsonl"
@@ -121,6 +121,34 @@ def test_bytes_that_are_not_text_lose_only_their_own_line(tmp_path):
 
 def test_missing_file_reads_as_none(tmp_path):
     assert al.read(tmp_path / "no") == {}
+
+
+def test_a_file_that_cannot_be_read_is_not_read_as_none(tmp_path):
+    with pytest.raises(OSError):
+        al.read(tmp_path)       # a directory: there, but not readable as a file
+
+
+def test_the_store_does_not_remember_a_failed_read(tmp_path, monkeypatch):
+    p = tmp_path / "auto.jsonl"
+    al.append(p, [_auto()], {})
+    real = al.read
+    broken = [True]
+
+    def read(path):
+        if broken[0]:
+            raise PermissionError("no")
+        return real(path)
+
+    monkeypatch.setattr(al, "read", read)
+    store = al.AutoStore(p)
+    assert store.lines() == {}
+    broken[0] = False
+    assert list(store.lines()) == [1]                      # same file, asked again
+    al.append(p, [_auto(picture=2)], real(p))
+    broken[0] = True
+    assert list(store.lines()) == [1]                      # the last good value
+    broken[0] = False
+    assert list(store.lines()) == [1, 2]
 
 
 def test_append_writes_only_what_changed(tmp_path):
@@ -208,3 +236,208 @@ def test_usable_drops_a_line_for_an_older_frame():
 
 def test_both_files_are_in_the_snapshot():
     assert {"data/auto_labels.jsonl", "data/auto_answers.jsonl"} <= set(config.STORE_INCLUDE)
+
+
+# -- the rules -------------------------------------------------------------------
+
+def spot(conf=.7, picture=1, x=50.0, y=50.0, at=None):
+    return al.Spot(picture, x, y, conf, at or {picture: (x, y)})
+
+
+def _never(point, from_picture, to_picture):
+    return False
+
+
+def _always(point, from_picture, to_picture):
+    return True
+
+
+def _answer(u=0, v=0, is_dart_tip=True, tip_visible=True):
+    return {"what_is_there": "a dart", "is_dart_tip": is_dart_tip,
+            "tip_visible": tip_visible, "x": u, "y": v}
+
+
+def test_proposals_of_two_models_within_7_px_are_one():
+    first, second = [(50, 50, .5), (100, 100, .9)], [(57, 50, .8), (100, 108, .4)]
+    assert al.merge_proposals([first, second]) == [(50, 50, .8), (100, 100, .9), (100, 108, .4)]
+
+
+def test_one_models_own_proposals_are_never_merged():
+    both = [(50, 50, .9), (55, 50, .8)]
+    assert al.merge_proposals([both]) == both
+    assert al.merge_proposals([both, [(56, 50, .95)]]) == [(50, 50, .9), (55, 50, .95)]
+    assert al.merge_proposals([]) == []
+
+
+def test_one_spot_over_three_pictures_is_asked_once():
+    spots = al.cluster([1, 2, 3], {1: [(50, 50, .4)], 2: [(52, 50, .9)], 3: [(50, 53, .5)]}, {})
+    assert len(spots) == 1 and spots[0].picture == 1 and set(spots[0].at) == {1, 2, 3}
+    assert (spots[0].x, spots[0].y, spots[0].conf) == (50, 50, .9)
+    assert spots[0].at[2] == (52, 50)
+
+
+def test_the_order_of_the_pictures_says_which_is_earliest():
+    spots = al.cluster([9, 4], {4: [(51, 50, .9)], 9: [(50, 50, .9)]}, {})
+    assert [s.picture for s in spots] == [9]
+
+
+def test_two_darts_close_together_stay_two():
+    assert len(al.cluster([1], {1: [(50, 50, .9), (55, 50, .9)]}, {})) == 2
+
+
+def test_a_proposal_on_a_clicked_tip_makes_no_spot_on_that_picture_only():
+    spots = al.cluster([1, 2], {1: [(50, 50, .9)], 2: [(52, 50, .9), (90, 90, .9)]},
+                       {2: [(50, 50, True, 2)]})
+    assert [(s.picture, set(s.at)) for s in spots] == [(1, {1}), (2, {2})]
+    assert (spots[1].x, spots[1].y) == (90, 90)
+
+
+def test_known_tips_say_where_each_click_was_made(tmp_path):
+    hidden = _click(2, 2)
+    hidden["tip"] = {"x": 200, "y": 210, "seen": False}
+    new, old = _person(tmp_path, [_click(1, 1), hidden])
+    assert al.known_tips(_round(), new, old) == {
+        1: [(100, 100, True, 1)],
+        2: [(100, 100, True, 1), (200, 210, False, 2)],
+        3: [(100, 100, True, 1), (200, 210, False, 2)]}
+
+
+@pytest.mark.parametrize("answer, said", [
+    (None, "none"),
+    (_answer(is_dart_tip=False), "no"),
+    (_answer(tip_visible=False), "hidden"),
+    # origin (32, 40): enlarged pixel 147.5 is picture pixel 32 + 148 / 8 - 0.5 = 50
+    (_answer(147.5, 83.5), "yes"),
+    (_answer(147.5 + 24, 83.5), "yes"),        # 3 px away
+    (_answer(147.5 + 25, 83.5), "off"),
+    (_answer(147.5, 83.5 - 25), "off"),
+])
+def test_read_answer(answer, said):
+    assert al.read_answer(answer, (32, 40), spot()) == said
+
+
+def test_judge():
+    lo, hi = spot(conf=.5), spot(conf=.7)
+    assert al.judge(hi, "yes", "none") == "settled"
+    assert al.judge(lo, "no", "none") == "not_tip"
+    assert al.judge(hi, "no", "no") == "unsure"          # a "no" does not beat a confident model
+    assert al.judge(lo, "off", "no") == "not_tip"
+    assert al.judge(hi, "hidden", "off") == "hidden" and al.judge(hi, "off", "hidden") == "hidden"
+    assert al.judge(hi, "hidden", "none") == "hidden"
+    assert al.judge(hi, "off", "yes") == "settled"
+    assert al.judge(hi, "off", "none") == "unanswered" and al.judge(hi, "none", "none") == "unanswered"
+    assert al.judge(spot(conf=config.AUTO_SURE_CONF), "no", "no") == "unsure"
+
+
+def test_second_look_only_where_the_first_did_not_settle():
+    assert [al.needs_second_look(spot(conf=.7), a)
+            for a in ("yes", "no", "off", "hidden", "none")] == [False, True, True, True, False]
+    assert not al.needs_second_look(spot(conf=.5), "no")
+
+
+SETTLED = ("settled", "haiku")
+UNSURE = ("unsure", "sonnet")
+
+
+def test_a_clicked_tip_is_free_and_kept_when_no_model_sees_it():
+    known = {2: [(80, 80, True, 2)]}
+    out = al.picture_tips([1, 2], [], [], known, _always)
+    assert out == {1: {"tips": [], "open": []},
+                   2: {"tips": [{"x": 80, "y": 80, "covered": False, "by": "click"}], "open": []}}
+
+
+def test_an_inherited_click_is_covered_when_the_picture_changed_there():
+    asked = []
+
+    def covered(point, from_picture, to_picture):
+        asked.append((point, from_picture, to_picture))
+        return True
+
+    out = al.picture_tips([1, 2], [], [], {1: [(80, 80, True, 1)], 2: [(80, 80, True, 1)]}, covered)
+    assert [t["covered"] for p in (1, 2) for t in out[p]["tips"]] == [False, True]
+    assert asked == [((80, 80), 1, 2)]
+
+
+def test_a_guessed_click_is_always_covered():
+    out = al.picture_tips([1], [], [], {1: [(80, 80, False, 1)]}, _never)
+    assert out[1]["tips"] == [{"x": 80, "y": 80, "covered": True, "by": "click"}]
+
+
+def test_a_settled_tip_is_carried_under_a_later_flight():
+    out = al.picture_tips([1, 2], [spot(at={1: (50, 50), 2: (52, 51)})], [SETTLED], {}, _always)
+    assert out[1]["tips"] == [{"x": 50, "y": 50, "covered": False, "by": "haiku"}]
+    assert out[2]["tips"] == [{"x": 50, "y": 50, "covered": True, "by": "haiku"}]
+
+
+def test_a_carried_tip_uses_the_later_pictures_own_point_when_not_covered():
+    s = spot(at={1: (50, 50), 2: (52, 51)})
+    out = al.picture_tips([1, 2, 3], [s], [("settled", "sonnet")], {}, _never)
+    assert out[2]["tips"] == [{"x": 52, "y": 51, "covered": False, "by": "sonnet"}]
+    assert out[3]["tips"] == [{"x": 50, "y": 50, "covered": False, "by": "sonnet"}]
+
+
+def test_a_tip_is_never_carried_backwards():
+    asked = []
+    out = al.picture_tips([1, 2], [spot(picture=2)], [SETTLED], {},
+                          lambda *a: asked.append(a) or False)
+    assert out[1]["tips"] == [] and len(out[2]["tips"]) == 1 and asked == []
+
+
+def test_a_tip_clicked_on_a_later_picture_is_not_listed_twice_there():
+    out = al.picture_tips([1, 2], [spot()], [SETTLED], {2: [(52, 50, True, 2)]}, _never)
+    assert [t["by"] for t in out[1]["tips"]] == ["haiku"]
+    assert [t["by"] for t in out[2]["tips"]] == ["click"]
+
+
+def test_an_unsettled_spot_opens_the_pictures_it_was_proposed_on():
+    s = spot(at={1: (50, 50), 2: (50, 50)})
+    for result in ("hidden", "unsure", "unanswered"):
+        out = al.picture_tips([1, 2, 3], [s], [(result, "sonnet")], {}, _never)
+        assert [out[p]["open"] for p in (1, 2, 3)] == [[result], [result], []]
+        assert all(out[p]["tips"] == [] for p in (1, 2, 3))
+
+
+def test_a_spot_that_is_not_a_tip_leaves_nothing():
+    out = al.picture_tips([1], [spot()], [("not_tip", "haiku")], {}, _never)
+    assert out == {1: {"tips": [], "open": []}}
+
+
+def test_open_reasons_are_listed_once_and_in_the_specs_order():
+    spots = [spot(x=50), spot(x=200), spot(x=300), spot(x=400)]
+    verdicts = [("unanswered", "sonnet"), UNSURE, ("hidden", "sonnet"), UNSURE]
+    out = al.picture_tips([1], spots, verdicts, {}, _never)
+    assert out[1]["open"] == ["hidden", "unsure", "unanswered"]
+
+
+def _settled_and_stray(covered, stray_x=64.0, stray=UNSURE):
+    spots = [spot(), spot(picture=2, x=stray_x)]
+    return al.picture_tips([1, 2], spots, [SETTLED, stray], {}, covered)
+
+
+def test_an_unsettled_spot_14_px_from_a_covered_tip_is_dropped():
+    for result in ("hidden", "unsure", "unanswered"):
+        out = _settled_and_stray(_always, stray=(result, "sonnet"))
+        assert out[2]["open"] == [] and len(out[2]["tips"]) == 1
+    assert _settled_and_stray(_always, stray_x=71.0)[2]["open"] == ["unsure"]
+
+
+def test_the_same_spot_near_an_uncovered_tip_stays_open():
+    assert _settled_and_stray(_never)[2]["open"] == ["unsure"]
+
+
+def test_an_unsettled_spot_near_a_covered_click_is_dropped():
+    out = al.picture_tips([1], [spot(x=64.0)], [UNSURE], {1: [(50, 50, False, 1)]}, _never)
+    assert out[1]["open"] == []
+
+
+def test_verdict():
+    t = {"x": 50, "y": 50, "covered": False, "by": "haiku"}
+    ok = {"every_dart_marked": True, "every_ring_has_a_dart": True}
+    assert al.verdict([t], [], ok) == ("labelled", [])
+    assert al.verdict([], [], ok) == ("no_darts", [])
+    assert al.verdict([t], [], {**ok, "every_dart_marked": False}) == ("open", ["unmarked"])
+    assert al.verdict([t], [], {**ok, "every_ring_has_a_dart": False}) == ("open", ["unsure"])
+    assert al.verdict([t], [], None) == ("open", ["unanswered"])
+    assert al.verdict([t], ["hidden"], None) == ("open", ["hidden"])
+    assert al.verdict([t], ["unanswered"], {**ok, "every_dart_marked": False}) == (
+        "open", ["unmarked", "unanswered"])
