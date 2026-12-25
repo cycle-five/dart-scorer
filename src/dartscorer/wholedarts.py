@@ -87,16 +87,23 @@ def combine(tips, darts, lone_conf=config.WHOLE_LONE_TIP_CONF) -> list[Found]:
     Returns:
         The whole darts in the order given, then the lone tips in theirs.
     """
-    near = sorted(
-        (math.dist(tip[:2], dart.tip), t, d)
-        for t, tip in enumerate(tips)
-        for d, dart in enumerate(darts))
     tip_of = {}  # dart index -> tip index
     paired = set()
-    for distance, t, d in near:
-        if distance <= config.WHOLE_PAIR_PX and t not in paired and d not in tip_of:
-            tip_of[d] = t
-            paired.add(t)
+
+    def pair(reach, floor):
+        """Give the tipless darts their tips, nearest first, one to one."""
+        near = sorted(
+            (math.dist(tip[:2], dart.tip), t, d)
+            for t, tip in enumerate(tips) if tip[2] >= floor
+            for d, dart in enumerate(darts))
+        for distance, t, d in near:
+            if distance <= reach and t not in paired and d not in tip_of:
+                tip_of[d] = t
+                paired.add(t)
+
+    pair(config.WHOLE_PAIR_PX, 0.0)
+    # A covered dart can also show as a sure tip further from its guess.
+    pair(config.WHOLE_GUESS_PX, lone_conf)
 
     found = []
     for d, dart in enumerate(darts):

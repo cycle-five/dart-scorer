@@ -97,22 +97,21 @@ def test_one_each_twin_tips_and_tails():
 
 def test_combine_pairs_a_tip_near_the_tip_end():
     d = dart((100.0, 200.0), conf=0.4)
-    t = tip(114.0, 200.0, conf=0.7)
+    t = tip(114.0, 200.0, conf=0.4)
     assert combine([t], [d]) == [
-        Found((114.0, 200.0), d.tail, 0.7, t[3], False)]
+        Found((114.0, 200.0), d.tail, 0.4, t[3], False)]
 
 
 def test_combine_does_not_pair_a_far_tip():
     d = dart((100.0, 200.0))
-    got = combine([tip(116.0, 200.0)], [d])
-    assert [(f.tip, f.hidden) for f in got] == [
-        ((100.0, 200.0), True), ((116.0, 200.0), False)]
+    got = combine([tip(116.0, 200.0, conf=0.5)], [d], lone_conf=0.6)
+    assert [(f.tip, f.hidden) for f in got] == [((100.0, 200.0), True)]
 
 
 def test_combine_pairs_nearest_first_one_to_one():
     a, b = dart((100.0, 200.0)), dart((112.0, 200.0))
     # t1 is 7 px from a and 5 px from b; t2 only reaches a.
-    t1, t2 = tip(107.0, 200.0), tip(90.0, 200.0)
+    t1, t2 = tip(107.0, 200.0, 0.5), tip(90.0, 200.0, 0.5)
     for tips in ([t1, t2], [t2, t1]):
         for darts in ([a, b], [b, a]):
             got = combine(tips, darts)
@@ -131,8 +130,49 @@ def test_combine_one_tip_per_dart():
 
 def test_combine_pairs_at_the_limit():
     d = dart((100.0, 200.0))
-    t = tip(115.0, 200.0)
-    assert combine([t], [d]) == [Found((115.0, 200.0), d.tail, 0.9, t[3], False)]
+    t = tip(115.0, 200.0, conf=0.4)
+    assert combine([t], [d]) == [Found((115.0, 200.0), d.tail, 0.4, t[3], False)]
+
+
+def test_combine_joins_a_sure_tip_near_a_guess():
+    d = dart((100.0, 200.0), conf=0.4)
+    t = tip(130.0, 200.0, conf=0.6)
+    assert combine([t], [d]) == [Found((130.0, 200.0), d.tail, 0.6, t[3], False)]
+    got = combine([tip(131.0, 200.0)], [d])
+    assert [(f.tip[0], f.hidden) for f in got] == [(100.0, True), (131.0, False)]
+
+
+def test_combine_does_not_join_a_weak_tip():
+    d = dart((100.0, 200.0))
+    got = combine([tip(120.0, 200.0, conf=0.59)], [d])
+    assert got == [Found(d.tip, d.tail, d.conf, d.bbox, True)]
+
+
+def test_combine_joins_the_nearer_guess():
+    a, b = dart((100.0, 200.0)), dart((140.0, 200.0))
+    # 22 px from a, 18 px from b.
+    for darts in ([a, b], [b, a]):
+        got = {f.tail[0]: (f.tip[0], f.hidden) for f in combine([tip(122.0, 200.0)], darts)}
+        assert got == {100.0: (100.0, True), 140.0: (122.0, False)}
+
+
+def test_combine_joins_one_tip_per_guess():
+    d = dart((100.0, 200.0))
+    near, far = tip(120.0, 200.0), tip(75.0, 200.0)
+    for tips in ([near, far], [far, near]):
+        assert combine(tips, [d]) == [
+            Found((120.0, 200.0), d.tail, 0.9, near[3], False),
+            Found((75.0, 200.0), None, 0.9, far[3], False)]
+    # Too close to the joined point to be a dart of its own.
+    assert len(combine([near, tip(130.0, 200.0)], [d])) == 1
+
+
+def test_combine_leaves_a_dart_with_its_own_tip():
+    d = dart((100.0, 200.0))
+    own, other = tip(100.0, 200.0), tip(120.0, 200.0)
+    assert combine([other, own], [d]) == [
+        Found((100.0, 200.0), d.tail, 0.9, own[3], False),
+        Found((120.0, 200.0), None, 0.9, other[3], False)]
 
 
 def test_combine_keeps_a_dart_without_a_tip_as_hidden():
