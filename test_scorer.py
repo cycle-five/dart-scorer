@@ -117,8 +117,54 @@ def three_then_a_fourth(i):
     return [S20, S13, S5] + ([S4] if i >= 6 else [])
 
 
+class StandIns:
+    """Made-up answers of the two models, for the real detector in run_loop.
+
+    tips(i) lists (x, y, conf, bbox) and darts(i) lists (tip, tail, conf, bbox)
+    in frame i (see test_two_models.py). `second` says what stands at
+    tmp_path / "whole.pt": "pose" a whole-dart model, "detect" some other
+    model, None nothing. run_loop fills in `loaded` (the model files asked
+    for) and `opened` (the camera was opened).
+    """
+
+    def __init__(self, tips, darts, second="pose"):
+        self.tips, self.darts, self.second = tips, darts, second
+        self.loaded = []
+        self.opened = False
+
+
+def stand_in_models(tmp_path, monkeypatch, models, now):
+    """Put `models` where ultralytics would load the two weights files."""
+    import ultralytics
+    from test_two_models import MAPPING, Model
+
+    class Playing(Model):
+        def __init__(self, at, pose):
+            super().__init__(pose=pose)
+            self.at = at
+
+        def predict(self, frame, **kwargs):
+            self.found = self.at(now[0])
+            return super().predict(frame, **kwargs)
+
+    def load(path):
+        name = str(path).rsplit("/", 1)[-1]
+        models.loaded.append(name)
+        if name == "whole.pt":
+            return Playing(models.darts, pose=models.second == "pose")
+        return Playing(models.tips, pose=False)
+
+    monkeypatch.setattr(ultralytics, "YOLO", load)
+    (tmp_path / "w.pt").write_bytes(b"x")
+    if models.second is not None:
+        (tmp_path / "whole.pt").write_bytes(b"x")
+    mapping = board.BoardMapping(MAPPING)
+    monkeypatch.setattr(board, "load_board_mapping", lambda *a: mapping)
+
+
 def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
-             end=END, refresh=0, pixels=None, check=None, hubs=None, browser=None):
+             end=END, refresh=0, pixels=None, check=None, hubs=None, browser=None,
+             models=None):
     """Drive the real scorer.main() with nothing real behind it.
 
     frames(i) lists the detections in frame i, keys maps a frame number to the
@@ -128,7 +174,9 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
     connection, as History does. With `hubs` (a list) the scorer makes its real
     LiveHub, which is appended to it (no server is started), and `check` stands
     in for the picture check (None: --no-picture-check). `browser` (a list, with
-    `hubs`) lets the scorer open the browser and collects the addresses. Returns (the record's rounds, oldest first,
+    `hubs`) lets the scorer open the browser and collects the addresses. With
+    `models` (a StandIns) the real YOLODartDetector runs on its two stand-in
+    models and a board mapping, and `frames` is not used. Returns (the record's rounds, oldest first,
     and the texts drawn on the window).
     """
     keys = {i: ord(k) if isinstance(k, str) else k for i, k in keys.items()}
@@ -141,6 +189,10 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
         record.close()
 
     class Camera:
+        def __init__(self):
+            if models is not None:
+                models.opened = True
+
         def read(self):
             now[0] += 1
             if now[0] >= end:
@@ -177,13 +229,16 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
                         ("FX_REFRESH_SECONDS", refresh),
                         ("ROUND_PICTURE_STILL_SECONDS", 0.0)):
         monkeypatch.setattr(config, name, value)
-    monkeypatch.setattr(board, "load_board_mapping", lambda *a: None)
+    if models is None:
+        monkeypatch.setattr(board, "load_board_mapping", lambda *a: None)
+        monkeypatch.setattr(scorer, "YOLODartDetector", Detector)
+    else:
+        stand_in_models(tmp_path, monkeypatch, models, now)
     monkeypatch.setattr(calibrate, "open_camera", Camera)
     monkeypatch.setattr(calibrate, "load_crop_roi", lambda: None)
     monkeypatch.setattr(calibrate, "load_crop_rotation", lambda: 0)
     monkeypatch.setattr(calibrate, "apply_crop", lambda frame, *a: frame)
     monkeypatch.setattr(yolo_detector, "find_best_weights", lambda: tmp_path / "w.pt")
-    monkeypatch.setattr(scorer, "YOLODartDetector", Detector)
     monkeypatch.setattr(scorer.cv2, "VideoCapture", forbidden)
     monkeypatch.setattr(webapp, "start_in_thread", forbidden)
     monkeypatch.setattr(webbrowser, "open", forbidden)

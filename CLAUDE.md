@@ -206,6 +206,18 @@ Superseded by "Dart labels (0.12.0)" below. What still holds from 0.7.0:
 - Training: `build_tip_dataset.py` splits the owner's frames first, then adds automatic pictures to `train` only, never from a round in `val` or `test` or from the `--holdout-from` day on. `--auto-labels PATH`, `--no-auto`, `--no-covered` (`--no-play` leaves them out too). `tips.json` then holds `sources.frames.auto`, `sources.covered_tips` and the file's hash, and the model card's column is `click / play / auto`. Automatic labels never enter `val` or `test`.
 - Owner's page: `docs/autolabel.md`. Spec (rules were added after it; the code wins): `docs/superpowers/specs/2026-12-24-automatic-labels-design.md`.
 
+## Whole darts (0.20.0)
+
+- `uv run scorer --darts PATH` runs a second model beside the tip model. It finds whole darts, tip to tail, and decides which darts are there, also one whose tip is covered; the tip model says where a tip is, because its point is more exact. Off unless given; without it nothing changes. `--weights` still names the tip model. No command builds, trains or publishes the whole-dart model yet (a pose model, one class `dart`, keypoints tip and tail).
+- A file that is missing or is not such a model, or a main model that is not the tip model, stops the scorer before the camera opens (`ERROR: ...`): it was asked for by name. A failure while running prints one `whole darts: disabled (...)` line and the tip model goes on alone.
+- Joining the answers (`wholedarts.py`, pure): whole darts from `WHOLE_CONF` (0.25, `iou` `WHOLE_NMS_IOU` 0.95). One dart once: tails within `WHOLE_SAME_TAIL_PX` (12), or tips within `WHOLE_TWIN_TIP_PX` (8) and tails within `WHOLE_TWIN_TAIL_PX` (25); the surest stays. A tip belongs to the whole dart whose tip end is nearest, within `WHOLE_PAIR_PX` (15), one to one. A whole dart with no tip is `hidden`: its point is a guess. A tip with no whole dart counts when it is `WHOLE_LONE_TIP_CONF` (0.6) sure and more than `WHOLE_LONE_APART_PX` (12) from every dart; within `WHOLE_GUESS_PX` (30) of a hidden dart's guess it is taken for that dart's tip, because a false dart is worse than a missed one. A hidden dart cut off by the picture's edge beyond the rim is dropped, as for tips.
+- Holding still: 6 pictures, as before. A hidden dart needs `WHOLE_HIDDEN_FRAMES` (30, about a second), so a tip lost for a moment is not guessed at. While waiting, a dart with a tail may be missing from `WHOLE_MISSED_FRAMES` (2) pictures and its tail may move `WHOLE_STILL_TAIL_PX` (8); if its tip turns up, it goes on as an ordinary dart.
+- A scored or removed (`x`) dart is known by its tail as well as its tip, within the match radius, so a covered dart whose guess moves is not scored twice; the tail follows a nudged dart. Where there is no tail to go by and either side is hidden, `WHOLE_GUESS_PX` is the same dart.
+- In the record a hidden dart has `geo_confidence` 0, which already means unsure everywhere (amber, "needs review"). No new column, and the tail is not stored. The session's `model` is `TIP + WHOLE` (both paths); `model_kind` stays `tip`. The scorer prints `tip hidden, place guessed`.
+- `SPACE` takes a whole dart that is not scored yet before a lone tip. A round is empty when neither model reports a dart.
+- Test the loop with `run_loop(..., models=StandIns(tips, darts))`: the real detector on two stand-in models.
+- Spec: `docs/superpowers/specs/2026-12-25-whole-darts-design.md`.
+
 ## Project layout
 
 ```
@@ -220,6 +232,7 @@ src/dartscorer/     Core package (installed via uv)
   train.py          YOLO training wrapper
   scorer.py         Live scoring (YOLO + geometry)
   yolo_detector.py  YOLO inference + dart tracking
+  wholedarts.py     Reads the whole-dart model and joins it with the tip model (pure)
   audio_trigger.py  ML audio dart impact detection
   window_manager.py Sticky OpenCV window sizes
   record.py         SQLite dart record: schema, queries, edits, undo
@@ -306,7 +319,7 @@ uv run weights publish tip --snapshot NAME [--note N]       # Publish the tip mo
 uv run dartboard [--db PATH] [--port N] [--no-browser]      # Browse/edit the dart record without the scorer
 uv run python scripts/compare_homography.py --browse        # Compare homography vs labels
 uv run python scripts/generate_dataset_yaml.py              # Regenerate dataset.yaml
-uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_dartlabels.py test_labelkit.py test_labelpage.py test_build_tip_dataset.py test_conditions.py test_picturecheck.py test_analyze_conditions.py test_storebackends.py test_store.py test_storecli.py test_weights.py test_weightscli.py test_eval_tip.py test_scorer.py test_roundpicture.py test_livepage.py test_roundforms.py test_preview_live.py test_autolabels.py test_autocheck.py test_autolabelcli.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
+uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_dartlabels.py test_labelkit.py test_labelpage.py test_build_tip_dataset.py test_conditions.py test_picturecheck.py test_analyze_conditions.py test_storebackends.py test_store.py test_storecli.py test_weights.py test_weightscli.py test_eval_tip.py test_scorer.py test_roundpicture.py test_livepage.py test_roundforms.py test_preview_live.py test_autolabels.py test_autocheck.py test_autolabelcli.py test_wholedarts.py test_darttracker_tails.py test_two_models.py test_scorer_whole_darts.py test_flag_defaults.py test_weights_scrub.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
 ```
 
 ## Important conventions

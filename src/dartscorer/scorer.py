@@ -12,6 +12,7 @@ Usage:
     python scorer.py --game 301         # Track a 301 game
     python scorer.py --no-debug         # Without the detection details
     python scorer.py --conf 0.3         # Custom confidence threshold
+    python scorer.py --darts PATH       # A second model for whole darts
     python scorer.py --no-web           # No history page and no stream overlay
 """
 
@@ -189,6 +190,8 @@ def main():
                        help=f"YOLO confidence threshold (default: {config.YOLO_DEFAULT_CONF})")
     parser.add_argument("--weights", type=str, default=None,
                        help="Path to YOLO weights file")
+    parser.add_argument("--darts", type=str, default=None, metavar="PATH",
+                       help="Path to a whole-dart model that decides which darts are there")
     parser.add_argument("--undistort", action=argparse.BooleanOptionalAction, default=False,
                        help="Undo the lens distortion with the old checkerboard file "
                             "(off by default; the calibration must use the same setting)")
@@ -254,8 +257,9 @@ def main():
             conf=args.conf,
             homography=homography,
             crop_offset=crop_offset,
+            whole_weights=args.darts,
         )
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError) as e:
         print(f"ERROR: {e}")
         sys.exit(1)
 
@@ -267,6 +271,8 @@ def main():
             print(f"Weights version: {published_weights.describe_local(detector.weights)}")
         except Exception:
             pass
+    if detector.whole_weights is not None:
+        print(f"Whole darts: {detector.whole_weights}")
     if detector.tip_model and homography is None:
         print("ERROR: the tip model needs a board homography to score.")
         sys.exit(1)
@@ -417,9 +423,10 @@ def main():
         if typed:
             print(f">>> DART {ordinal} typed: {label}")
         else:
+            guessed = "  tip hidden, place guessed" if det.get("hidden") else ""
             print(f">>> DART {ordinal}{tag}: {label}"
                   f"  (yolo={det['yolo_confidence']:.0%}"
-                  f", geo={geo_conf:.0%}){conf_marker}")
+                  f", geo={geo_conf:.0%}){conf_marker}{guessed}")
 
         review = {"det": det, "status": ""}
         typing = None
@@ -465,7 +472,10 @@ def main():
     # --- The record: every scored dart is written to it ---
     # Started only now that the camera is open: open_camera() exits the
     # process on failure, which must not leave an open session behind.
-    recorder.start(str(detector.weights), "tip" if detector.tip_model else "segment")
+    model = str(detector.weights)
+    if detector.whole_weights is not None:
+        model += f" + {detector.whole_weights}"
+    recorder.start(model, "tip" if detector.tip_model else "segment")
     if live is not None:
         live.set_session(recorder.session_id)
     if not args.no_web:

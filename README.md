@@ -226,7 +226,12 @@ uv run python scorer.py --game 501
 
 # 301 game with custom confidence
 uv run python scorer.py --game 301 --conf 0.3
+
+# A second model that finds whole darts, tip to tail
+uv run scorer --darts PATH
 ```
+
+With `--darts PATH` a whole-dart model decides which darts are there, so a dart whose tip is covered by another dart's flight is scored too, after about a second. Its place is then a guess: it shows as unsure (amber on the live page, "needs review" on the history page), so look at it once. The tip model still says where a visible tip is. No command trains such a model yet, and without `--darts` nothing changes.
 
 If the scorer misses a dart, press `SPACE` in the scorer window. It looks again at a very low confidence and records the strongest box that is not a dart already scored. If it finds nothing, type the segment (`t20`, `d16`, `s5`, `sb`, `db`, `m`) and press ENTER, or ESC to cancel; the dart is saved as an added dart with its picture and no tip. A round made only of such darts does not end by itself: press `p` when you pull the darts: the round ends once the board looks empty (`r` would also reset a game). A held or double-tapped SPACE records only one dart. `y` and `n` work on a typed dart.
 
