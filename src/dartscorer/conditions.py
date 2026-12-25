@@ -15,7 +15,7 @@ from dartscorer import config
 from dartscorer.board import as_mapping
 from dartscorer.boardfit import _colourfulness, find_ring_edges, lens_center_in_crop, ring_errors
 
-RECALIBRATE = "Empty the board, then: uv run calibrate --auto --no-undistort"
+RECALIBRATE = "Empty the board, then: uv run calibrate --auto"
 LIGHT_FIX = "Check the room light, or recalibrate in this light."
 
 KINDS = ("crop", "size", "moved", "light", "colour", "focus")  # worst first

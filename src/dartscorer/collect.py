@@ -17,7 +17,7 @@ Usage:
     python collect.py                          # Audio trigger (default)
     python collect.py --trigger video          # Video trigger
     python collect.py --trigger manual         # SPACE only
-    python collect.py --no-undistort           # Skip lens undistortion
+    python collect.py collect --undistort      # Undo the lens distortion (off by default)
 """
 
 import argparse
@@ -1185,7 +1185,7 @@ def _mouse_callback(event, x, y, flags, param):
 
 def collect_data(
     outdir=None,
-    use_undistort=True,
+    use_undistort=False,
     box_size=30,
     trigger_mode="audio",
     audio_device=None,
@@ -1977,7 +1977,7 @@ def _run_display_prediction(yolo_model, frame, homography, crop_offset, dart_num
 
 def capture_only(
     outdir=None,
-    use_undistort=True,
+    use_undistort=False,
     trigger_mode="video",
     audio_device=None,
     audio_threshold=0.7,
@@ -2605,7 +2605,8 @@ def main():
     p_collect = sub.add_parser("collect", help="Batch capture + annotate (default)")
     p_collect.add_argument("--outdir", default=None,
                            help=f"Output directory (default: {config.DATASET_DIR})")
-    p_collect.add_argument("--no-undistort", action="store_true")
+    p_collect.add_argument("--undistort", action=argparse.BooleanOptionalAction, default=False,
+                           help="Undo the lens distortion (off by default)")
     p_collect.add_argument("--box-size", type=int, default=30)
     p_collect.add_argument(
         "--trigger", choices=["audio", "video", "manual"], default="audio"
@@ -2622,7 +2623,8 @@ def main():
     # Capture-only: just record frames
     p_capture = sub.add_parser("capture", help="Capture frames only, no labeling")
     p_capture.add_argument("--outdir", default=None)
-    p_capture.add_argument("--no-undistort", action="store_true")
+    p_capture.add_argument("--undistort", action=argparse.BooleanOptionalAction, default=False,
+                           help="Undo the lens distortion (off by default)")
     p_capture.add_argument(
         "--trigger", choices=["audio", "video", "manual"], default="video"
     )
@@ -2643,7 +2645,7 @@ def main():
     if args.mode == "capture":
         capture_only(
             args.outdir,
-            use_undistort=not args.no_undistort,
+            use_undistort=args.undistort,
             trigger_mode=args.trigger,
             audio_device=args.audio_device,
             audio_threshold=args.audio_threshold,
@@ -2661,7 +2663,7 @@ def main():
         else:
             collect_data(
                 args.outdir,
-                use_undistort=not args.no_undistort,
+                use_undistort=args.undistort,
                 box_size=args.box_size,
                 trigger_mode=args.trigger,
                 audio_device=args.audio_device,

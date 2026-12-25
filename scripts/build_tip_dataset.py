@@ -448,7 +448,7 @@ def main():
     frames.update(play)
     if not frames:
         print("No frames with clicked tips yet. Throw some rounds:")
-        print("  uv run collect collect --trigger video --no-undistort")
+        print("  uv run collect collect --trigger video")
         return
     print(f"Usable frames: {len(frames)}  "
           f"({sum(len(r['darts']) for r in frames.values())} darts, "
