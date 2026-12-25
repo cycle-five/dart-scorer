@@ -257,6 +257,10 @@ def shot_plan():
     board("one", [60, 180, 600, 2000])
     for scene in ("spread", "three", "ton", "high", "max", "short"):
         board(scene, [350, 900, 2400])
+    board("one", [350, 900, 2400])
+    board("inline", [60, 350, 900, 2400])
+    for scene in ("three", "spread"):
+        board(scene, [60])
     board("miss", [900])
     if "custom" in SCENES:
         board("custom", [180, 900, 2400])

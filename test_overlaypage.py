@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from dartscorer import config
 from dartscorer.boardfx import tier_for
 from dartscorer.overlaypage import BOARD_PAGE, BOARD_SCRIPT, COMMON_JS, SCORE_PAGE, SCORE_SCRIPT
 
@@ -437,3 +438,307 @@ def test_board_page_sends_on_every_state_and_when_the_connection_goes_down():
     assert "location.origin" in BOARD_SCRIPT
     assert "tellParent(state);" in BOARD_SCRIPT and "tellParent(null);" in BOARD_SCRIPT
     assert "postMessage" not in SCORE_SCRIPT
+
+
+# -- the still picture under the darts ---------------------------------------
+# The whole board script, run against a stand-in document, pictures and timers.
+
+PAGE_HARNESS = r"""
+const log = {images: [], streams: [], timers: new Map(), next: 1, sources: [], reloads: 0};
+class El {
+  constructor(tag, id) {
+    this.tag = tag; this.id = id || ""; this.kids = []; this.parent = null; this.handlers = {};
+    this.attrs = {}; this.dataset = {}; this.textContent = ""; this.clientWidth = 640;
+    const names = new Set(); this.names = names;
+    this.classList = {add: (...c) => c.forEach(n => names.add(n)), remove: (...c) => c.forEach(n => names.delete(n)),
+      contains: n => names.has(n), toggle: (n, on) => { on ? names.add(n) : names.delete(n); }};
+    const style = new Map(); this.styles = style;
+    this.style = {setProperty: (k, v) => style.set(k, v), removeProperty: k => style.delete(k)};
+  }
+  set className(v) { this.names.clear(); v.split(" ").filter(Boolean).forEach(n => this.names.add(n)); }
+  get className() { return Array.from(this.names).join(" "); }
+  get tagName() { return this.tag; }
+  get children() { return this.kids.slice(); }
+  set src(v) { this.attrs.src = v; if (v.indexOf("stream.mjpg") >= 0) log.streams.push(v); }
+  get src() { return this.attrs.src || ""; }
+  setAttribute(k, v) { if (k === "class") this.className = String(v); else this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  appendChild(c) { c.parent = this; this.kids.push(c); return c; }
+  replaceChildren(...c) { this.kids = []; c.forEach(e => this.appendChild(e)); }
+  remove() { if (this.parent) this.parent.kids.splice(this.parent.kids.indexOf(this), 1); this.parent = null; }
+  replaceWith(n) { const p = this.parent; n.parent = p; p.kids[p.kids.indexOf(this)] = n; this.parent = null; }
+  getBoundingClientRect() { return {}; }
+  addEventListener(n, f) { (this.handlers[n] = this.handlers[n] || []).push(f); }
+  fire(n) { const l = this.handlers[n] || []; this.handlers[n] = []; l.forEach(f => f({target: this})); }
+}
+const root = new El("body");
+const ids = {};
+["stage", "plane", "decor", "totals"].forEach(id => { ids[id] = root.appendChild(new El("div", id)); });
+["pic", "empty", "tint", "glow", "top", "cut"].forEach(id => {
+  const e = new El(id === "pic" || id === "empty" || id === "cut" ? "img" : "svg", id);
+  if (id === "pic" || id === "empty" || id === "cut") e.className = "off";
+  ids.plane.appendChild(e);
+});
+function byId(e, id) { if (e.id === id) return e; for (const k of e.kids) { const f = byId(k, id); if (f) return f; } return null; }
+globalThis.location = {search: SEARCH, origin: "http://x", reload: () => { log.reloads += 1; }};
+globalThis.document = {getElementById: id => byId(root, id), createElement: t => new El(t),
+  createElementNS: (ns, t) => new El(t), getAnimations: () => [], documentElement: new El("html")};
+globalThis.window = {addEventListener: () => {}}; window.parent = window;
+globalThis.requestAnimationFrame = f => f();
+globalThis.Image = class extends El {
+  constructor() { super("img"); log.images.push(this); }
+  decode() { return new Promise((ok, no) => { this.ok = ok; this.no = no; }); }
+};
+globalThis.EventSource = function () { this.handlers = {}; this.close = () => {}; log.sources.push(this); };
+EventSource.prototype.addEventListener = function (n, f) { this.handlers[n] = f; };
+globalThis.setTimeout = (f, ms) => { const id = log.next++; log.timers.set(id, {f: f, ms: ms}); return id; };
+globalThis.clearTimeout = id => { log.timers.delete(id); };
+const GEO = {width: 100, height: 100, edge: "M0 0H10V10Z", feather: 1, flat: {size: 640, matrix: [1,0,0,0,1,0,0,0,1]},
+  cells: {"triple:20": "M0 0", "inner_single:20": "M1 1", "inner_single:5": "M2 2"}};
+globalThis.fetch = () => Promise.resolve({ok: true, json: () => Promise.resolve(GEO)});
+"""
+
+PAGE_STEPS = r"""
+const tick = () => new Promise(r => setImmediate(r));
+async function settle() { for (let i = 0; i < 20; i++) await tick(); }
+async function send(state) {
+  log.sources[log.sources.length - 1].handlers.state({data: JSON.stringify(state)}); await settle();
+}
+const image = n => log.images.filter(i => i.src.indexOf(n) >= 0).pop();
+async function load(n) { image(n).ok(); await settle(); }
+async function fail(n) { image(n).no(new Error("no")); await settle(); }
+async function run(ms) {
+  for (const [id, t] of Array.from(log.timers)) if (ms === undefined || t.ms === ms) { log.timers.delete(id); t.f(); }
+  await settle();
+}
+const el = id => document.getElementById(id);
+function seen() {
+  const shown = id => !el(id).classList.contains("off") && !!el(id).getAttribute("src");
+  return {pic: shown("pic"), open: !!el("pic").getAttribute("src"), empty: shown("empty") && el("empty").src,
+    cut: shown("cut") && el("cut").src, lit: Array.from(new Set(el("tint").children.filter(c => !c.classList.contains("out")).map(c => c.dataset.cell))).sort(),
+    rings: el("decor").children.filter(c => c.tag === "circle").length,
+    points: el("decor").children.filter(c => c.tag === "text").length,
+    total: el("totals").children.length};
+}
+const out = [];
+"""
+
+
+def _page(steps: str, search: str = "") -> list:
+    script = ("const SEARCH = " + json.dumps(search) + ";\n" + PAGE_HARNESS + BOARD_SCRIPT + PAGE_STEPS
+              + "(async function () {\nawait settle();\n" + steps + "\nconsole.log(JSON.stringify(out));\n})();")
+    return json.loads(_node(script))
+
+
+def _pics(darts, empty=1, cut=None, of=(), ended=None):
+    s = _s(darts, ended)
+    s["pictures"] = {"empty": empty, "darts": cut, "of": list(of)}
+    return "await send(" + json.dumps(s) + ");"
+
+
+T20a = _d(1, "T20", ["triple:20"], 60)
+S20a = _d(2, "20", ["inner_single:20"], 20)
+S5a = _d(3, "5", ["inner_single:5"], 5)
+TYPED = _d(2, "20", ["inner_single:20"], 20, tip=None)
+STILL_ON = _pics([], empty=1) + 'await load("empty.jpg?v=1");'
+NOTE = "out.push(seen());"
+
+
+def _empty_src(n):
+    return f"/overlay/empty.jpg?v={n}"
+
+
+def _cut_src(n):
+    return f"/overlay/darts.png?v={n}"
+
+
+def test_board_page_lays_the_cut_on_the_lights_and_the_empty_board_under_them():
+    plane = BOARD_PAGE[BOARD_PAGE.index('<div id="plane">'):BOARD_PAGE.index('<svg id="decor">')]
+    order = [plane.index(f'id="{i}"') for i in ("pic", "empty", "tint", "glow", "top", "cut")]
+    assert order == sorted(order)
+    assert 'PARAMS.get("under") === "off"' in BOARD_SCRIPT and "setInterval" not in BOARD_SCRIPT
+    assert f"const CUT_WAIT_MS = {config.OVERLAY_CUT_WAIT_MS};" in BOARD_SCRIPT
+    assert "#empty.off" in BOARD_PAGE and "#cut.off" in BOARD_PAGE
+
+
+@needs_node
+@pytest.mark.parametrize("search", ["?under=off", "?video=off"])
+def test_under_off_and_video_off_ask_for_no_picture(search):
+    r = _page(_pics([T20a], cut=2, of=[1]) + NOTE + "out.push(log.images.length);", search)
+    assert r[0]["pic"] is (search == "?under=off") and not r[0]["empty"] and not r[0]["cut"]
+    assert r[0]["lit"] == ["triple:20"] and r[1] == 0
+
+
+@needs_node
+def test_without_an_empty_picture_the_page_is_todays():
+    r = _page(_pics([], empty=None) + _pics([T20a], empty=None) + NOTE + "out.push(log.images.length);")
+    assert r[0]["pic"] and not r[0]["empty"] and r[0]["lit"] == ["triple:20"] and r[0]["rings"] == 1
+    assert r[1] == 0
+
+
+@needs_node
+def test_the_first_empty_picture_switches_and_closes_the_stream():
+    r = _page(_pics([], empty=None) + _pics([], empty=1) + NOTE + 'await load("empty.jpg?v=1");' + NOTE
+              + "out.push(el('empty').styles.get('mask-image') === el('pic').styles.get('mask-image'),"
+              + " !!el('cut').styles.get('mask-image'));")
+    assert r[0]["pic"] and r[0]["open"] and not r[0]["empty"]          # still live while it loads
+    assert not r[1]["pic"] and not r[1]["open"] and r[1]["empty"] == _empty_src(1)
+    assert r[2] is True and r[3] is True
+
+
+@needs_node
+def test_the_switch_waits_for_the_cut_of_darts_that_stand():
+    r = _page(_pics([T20a], cut=2, of=[1]) + 'await load("empty.jpg?v=1");'
+              + f"await run({config.OVERLAY_CUT_WAIT_MS});" + NOTE + 'await load("darts.png?v=2");' + NOTE)
+    assert r[0]["pic"] and not r[0]["empty"] and r[0]["lit"] == ["triple:20"]
+    assert not r[1]["open"] and r[1]["cut"] == _cut_src(2) and r[1]["empty"]
+    assert r[0]["rings"] == 0                  # joined mid-round: they stand, no landing
+
+
+@needs_node
+def test_a_dart_waits_for_its_cut():
+    r = _page(STILL_ON + _pics([T20a]) + NOTE + _pics([T20a], cut=2, of=[1]) + NOTE
+              + 'await load("darts.png?v=2");' + NOTE)
+    for waiting in r[:2]:
+        assert waiting["lit"] == [] and waiting["rings"] == 0 and waiting["points"] == 0
+    assert r[2]["cut"] == _cut_src(2) and r[2]["lit"] == ["triple:20"] and r[2]["rings"] == 1 and r[2]["points"] == 1
+
+
+@needs_node
+def test_a_late_cut_comes_after_its_light():
+    r = _page(STILL_ON + _pics([T20a]) + f"await run({config.OVERLAY_CUT_WAIT_MS});" + NOTE
+              + _pics([T20a], cut=2, of=[1]) + 'await load("darts.png?v=2");' + NOTE)
+    assert r[0]["lit"] == ["triple:20"] and r[0]["rings"] == 1 and not r[0]["cut"]
+    assert r[1]["cut"] == _cut_src(2) and r[1]["rings"] == 1          # no second landing
+
+
+@needs_node
+def test_darts_that_stand_stay_while_the_next_one_waits():
+    one = STILL_ON + _pics([T20a], cut=2, of=[1]) + 'await load("darts.png?v=2");'
+    r = _page(one + _pics([T20a, S5a], cut=2, of=[1]) + NOTE)
+    assert r[0]["lit"] == ["triple:20"] and r[0]["cut"] == _cut_src(2)
+
+
+@needs_node
+def test_a_typed_dart_is_not_waited_for():
+    r = _page(STILL_ON + _pics([TYPED]) + NOTE)
+    assert r[0]["lit"] == ["inner_single:20"]
+
+
+@needs_node
+def test_the_total_waits_with_the_third_dart():
+    two = STILL_ON + _pics([T20a, S20a], cut=2, of=[1, 2]) + 'await load("darts.png?v=2");'
+    r = _page(two + _pics([T20a, S20a, S5a], cut=2, of=[1, 2]) + NOTE
+              + _pics([T20a, S20a, S5a], cut=3, of=[1, 2, 3]) + 'await load("darts.png?v=3");' + NOTE)
+    assert r[0]["total"] == 0 and "inner_single:5" not in r[0]["lit"]
+    assert r[1]["total"] == 1 and "inner_single:5" in r[1]["lit"]
+
+
+@needs_node
+@pytest.mark.parametrize("after", [_pics([]), _pics([], ended=_ended("pulled", 60, 1))])
+def test_a_waiting_dart_that_goes_never_appears(after):
+    r = _page(STILL_ON + _pics([T20a]) + after + "await run();" + NOTE)
+    assert r[0]["lit"] == [] and r[0]["rings"] == 0 and r[0]["points"] == 0
+
+
+@needs_node
+def test_a_held_total_is_dropped_with_its_round():
+    two = STILL_ON + _pics([T20a, S20a], cut=2, of=[1, 2]) + 'await load("darts.png?v=2");'
+    r = _page(two + _pics([T20a, S20a, S5a], cut=2, of=[1, 2]) + _pics([T20a, S20a], cut=2, of=[1, 2])
+              + "await run();" + NOTE)
+    assert r[0]["total"] == 0 and "inner_single:5" not in r[0]["lit"]
+
+
+@needs_node
+def test_a_dropped_total_does_not_come_back_with_a_later_dart():
+    two = STILL_ON + _pics([T20a, S20a], cut=2, of=[1, 2]) + 'await load("darts.png?v=2");'
+    r = _page(two + _pics([T20a, S20a, S5a], cut=2, of=[1, 2]) + _pics([T20a], cut=2, of=[1, 2])
+              + _pics([T20a, _d(4, "5", ["inner_single:5"], 5)], cut=2, of=[1, 2]) + "await run();" + NOTE)
+    assert r[0]["total"] == 0 and "inner_single:5" in r[0]["lit"]
+
+
+@needs_node
+def test_a_waiting_dart_is_shown_at_once_when_the_still_goes():
+    r = _page(STILL_ON + _pics([T20a]) + NOTE + _pics([T20a], empty=None) + NOTE)
+    assert r[0]["lit"] == [] and r[1]["lit"] == ["triple:20"] and r[1]["rings"] == 1
+
+
+@needs_node
+def test_a_newer_picture_overtakes_an_older_one():
+    r = _page(STILL_ON + _pics([T20a], cut=2, of=[1]) + _pics([T20a, S5a], cut=3, of=[1, 3])
+              + 'await load("darts.png?v=3"); await load("darts.png?v=2");' + NOTE)
+    assert r[0]["cut"] == _cut_src(3)
+
+
+@needs_node
+def test_a_picture_that_fails_leaves_what_is_there_and_is_asked_again():
+    r = _page(STILL_ON + _pics([T20a], cut=2, of=[1]) + 'await load("darts.png?v=2");'
+              + _pics([T20a, S5a], cut=3, of=[1, 3]) + 'await fail("darts.png?v=3");' + NOTE
+              + "out.push(log.images.length);"
+              + _pics([T20a, S5a], cut=3, of=[1, 3]) + "out.push(log.images.length);"
+              + 'await load("darts.png?v=3");' + NOTE)
+    assert r[0]["cut"] == _cut_src(2) and r[2] == r[1] + 1 and r[3]["cut"] == _cut_src(3)
+
+
+@needs_node
+def test_a_failed_empty_picture_stays_live():
+    r = _page(_pics([]) + 'await fail("empty.jpg?v=1");' + NOTE)
+    assert r[0]["pic"] and not r[0]["empty"]
+
+
+@needs_node
+def test_a_cleared_round_fades_the_cut_and_a_new_empty_replaces_the_old_when_loaded():
+    one = STILL_ON + _pics([T20a], cut=2, of=[1]) + 'await load("darts.png?v=2");'
+    r = _page(one + _pics([], ended=_ended("pulled", 60, 1)) + "out.push(el('cut').className);"
+              + "el('cut').fire('animationend');" + NOTE
+              + _pics([], empty=4) + NOTE + 'await load("empty.jpg?v=4");' + NOTE)
+    assert "out" in r[0].split()
+    assert not r[1]["cut"] and r[1]["lit"] == []
+    assert r[2]["empty"] == _empty_src(1) and r[3]["empty"] == _empty_src(4) and not r[3]["open"]
+
+
+@needs_node
+def test_a_removed_last_dart_takes_its_cut_down_at_once():
+    one = STILL_ON + _pics([T20a], cut=2, of=[1]) + 'await load("darts.png?v=2");'
+    r = _page(one + _pics([]) + NOTE)
+    assert not r[0]["cut"]
+
+
+@needs_node
+def test_losing_the_empty_picture_goes_live_without_a_bare_moment():
+    one = STILL_ON + _pics([T20a], cut=2, of=[1]) + 'await load("darts.png?v=2");'
+    r = _page(one + _pics([T20a, S5a], empty=None) + NOTE + "el('pic').fire('load'); await settle();" + NOTE)
+    assert r[0]["open"] and r[0]["empty"] and r[0]["cut"]             # the still until the stream is there
+    assert r[0]["lit"] == ["inner_single:5", "triple:20"]             # no wait without a still
+    assert r[1]["pic"] and not r[1]["empty"] and not r[1]["cut"]
+
+
+@needs_node
+def test_a_still_that_comes_back_while_the_stream_loads_stays():
+    r = _page(STILL_ON + _pics([], empty=None) + _pics([], empty=4) + 'await load("empty.jpg?v=4");'
+              + "el('pic').fire('load'); await run(); " + NOTE)
+    assert not r[0]["open"] and r[0]["empty"] == _empty_src(4)
+
+
+@needs_node
+def test_reconnect_in_the_middle_of_a_round():
+    one = STILL_ON + _pics([T20a], cut=2, of=[1]) + 'await load("darts.png?v=2");'
+    r = _page(one + "log.sources[0].onerror(); await settle();" + NOTE + "await run(1000);"
+              + _pics([T20a], cut=2, of=[1]) + 'await load("empty.jpg?v=1"); await load("darts.png?v=2");' + NOTE)
+    assert not r[0]["open"] and not r[0]["empty"] and not r[0]["cut"]
+    assert r[1]["cut"] == _cut_src(2) and r[1]["lit"] == ["triple:20"] and r[1]["rings"] == 0 and not r[1]["open"]
+
+
+@needs_node
+def test_points_off_holds_in_the_still_too():
+    r = _page(STILL_ON + _pics([T20a]) + 'await run(); ' + NOTE, "?points=off&mask=off&flat=off")
+    assert r[0]["points"] == 0 and r[0]["rings"] == 1 and r[0]["empty"]
+
+
+@needs_node
+def test_a_still_shot_loads_the_pictures_before_the_darts_and_waits_for_none():
+    r = _page(_pics([T20a], cut=2, of=[1]) + NOTE + 'await load("empty.jpg?v=1"); await load("darts.png?v=2");'
+              + NOTE, "?still=900")
+    assert r[0]["lit"] == []                          # not before the pictures
+    assert r[1]["lit"] == ["triple:20"] and r[1]["cut"] == _cut_src(2) and r[1]["rings"] == 1

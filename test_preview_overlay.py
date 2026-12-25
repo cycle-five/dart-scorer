@@ -180,3 +180,10 @@ def test_darts_in_line_lie_along_one_line():
     lx, ly = config.CUT_USUAL_LEAN_MM
     for x, y in ((bx - ax, by - ay), (cx - ax, cy - ay)):
         assert abs(x * ly - y * lx) / (lx * lx + ly * ly) ** 0.5 < 1
+
+
+def test_camera_shots_cover_the_darts_on_the_board():
+    plan = mod.shot_plan()
+    for scene in ("one", "three", "inline", "spread"):
+        for t in (60, 350, 900, 2400):
+            assert (f"board-{scene}-{t:04d}", scene, f"/overlay?still={t}", None) in plan

@@ -607,6 +607,8 @@ class LiveHub:
     @contextmanager
     def viewer(self):
         with self._cond:
+            if self.viewers == 0:       # nothing was encoded without a viewer: what is held is old
+                self._jpeg, self._frame_seq = None, 0
             self.viewers += 1
         try:
             yield

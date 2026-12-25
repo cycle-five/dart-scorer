@@ -356,3 +356,14 @@ def test_dismiss_on_a_closed_hub_or_a_failing_callback_is_false():
     hub.on_dismiss = lambda: calls.append(1)
     hub.close()
     assert hub.dismiss_warnings() is False and calls == []
+
+
+def test_a_new_viewer_after_a_gap_gets_no_old_picture():
+    hub = LiveHub(None, out=lambda *_: None)
+    with hub.viewer():
+        hub.frame(np.zeros((8, 8, 3), np.uint8))
+        assert hub.wait_frame(0, 0)[1] is not None
+    with hub.viewer():
+        assert hub.wait_frame(0, 0) == (0, None)
+        hub.frame(np.zeros((8, 8, 3), np.uint8))
+        assert hub.wait_frame(0, 0)[1] is not None
