@@ -173,3 +173,30 @@ def test_a_second_model_that_cannot_be_used_stops_the_start(tmp_path, monkeypatc
     assert why in error and "whole.pt" in error
     assert not models.opened
     assert not config.RECORD_DB_PATH.exists()
+
+
+def weakly(*places):
+    """Tips under the floor for a tip with no whole dart."""
+    return [tip(*p[0], conf=0.5) for p in places]
+
+
+def test_a_weak_tip_keeps_the_round_open_while_the_whole_dart_is_unseen(tmp_path,
+                                                                       monkeypatch, capsys):
+    gap = range(20, 20 + config.EMPTY_FRAME_REMOVAL_THRESHOLD)
+    rounds, _ = run(tmp_path, monkeypatch, lambda i: weakly(A),
+                    lambda i: [] if i in gap else darts(A))
+    assert [live(r) for r in rounds] == [[(1, segment(A))]]
+    assert "Darts removed" not in capsys.readouterr().out
+
+
+def test_a_weak_tip_alone_is_never_scored(tmp_path, monkeypatch):
+    rounds, _ = run(tmp_path, monkeypatch, lambda i: weakly(A), lambda i: [], end=150)
+    assert rounds == []
+
+
+def test_a_removed_dart_seen_only_weakly_stays_removed(tmp_path, monkeypatch):
+    rounds, _ = run(tmp_path, monkeypatch,
+                    lambda i: tips(A) if i < 22 else weakly(A),
+                    lambda i: darts(A) if i < 22 else [], {20: "x", 21: "1"}, end=150)
+    assert [live(r) for r in rounds] == [[]]
+    assert gone(rounds[0]) == [segment(A)]

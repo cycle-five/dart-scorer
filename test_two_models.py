@@ -152,7 +152,10 @@ def test_the_darts_of_both_models(make):
                    dart((200, 300), (150, 350), 0.5),
                    dart((302, 201), (361, 151), 0.3)]   # the first one again
     tips.found = [tip(303, 202, 0.7), tip(400, 300, 0.9), tip(420, 200, 0.4)]
-    with_tip, hidden, lone = detector.process_frame(FRAME)
+    with_tip, hidden, lone, weak = detector.process_frame(FRAME)
+
+    assert [d["weak"] for d in (with_tip, hidden, lone, weak)] == [False, False, False, True]
+    assert weak["tip"] == (420, 200) and weak["tail"] is None and weak["hidden"] is False
 
     assert with_tip["tip"] == (303, 202) and with_tip["tail"] == (360, 150)
     assert with_tip["hidden"] is False and with_tip["yolo_confidence"] == 0.7
@@ -201,6 +204,7 @@ def test_a_failing_second_model_leaves_the_tips(make, capsys, tmp_path):
         "whole darts: disabled (out of memory); the tip model goes on alone\n")
     assert detector.whole_model is None
     assert detector.whole_weights == tmp_path / "whole.pt"
+    assert "weak" not in det
     for _ in range(10):
         assert len(detector.process_frame(FRAME)) == 1
     assert capsys.readouterr().out == ""
@@ -298,6 +302,15 @@ def test_debug_draws_a_hidden_dart_as_unsure(make):
     detector, _, _ = make()
     assert tuple(scored(detector)[200, 200]) == (0, 255, 0)
     assert tuple(scored(detector, hidden=True)[200, 200]) == (0, 255, 255)
+
+
+def test_debug_draws_no_settling_for_a_weak_tip(make):
+    detector, tips, _ = make()
+    tips.found = [tip(200, 200, 0.4)]
+    detections = detector.process_frame(FRAME)
+    assert [d["weak"] for d in detections] == [True]
+    empty = detector.get_debug_frame(FRAME, [])
+    assert np.array_equal(detector.get_debug_frame(FRAME, detections), empty)
 
 
 def test_debug_draws_a_settling_dart_with_its_tail(make):

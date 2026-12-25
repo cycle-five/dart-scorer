@@ -495,3 +495,55 @@ def test_forced_and_added_darts_have_tail_and_hidden():
     added = t.confirmed[1]
     assert added["tail"] is None and added["hidden"] is False
     assert t.confirmed_for(det((100, 100), TAIL, hidden=True)) is forced
+
+
+# Weak tips: they hold a dart's place but are never a new dart
+
+def weak(tip):
+    return {**det(tip), "weak": True}
+
+
+def test_a_weak_tip_is_never_scored():
+    t = DartTracker()
+    assert play(t, weak((100, 100)), times=100) == []
+    assert t.candidates == []
+
+
+def test_a_weak_tip_neither_continues_nor_completes_a_waiting_dart():
+    t = DartTracker()
+    play(t, det((100, 100)), times=config.SCORER_CONFIRM_FRAMES - 1)
+    assert play(t, weak((100, 100))) == []
+    assert t.candidates == []       # no tail: the wait is over
+    assert play(t, det((100, 100))) == []
+
+    t = DartTracker()
+    hidden = det((100, 100), TAIL, hidden=True)
+    play(t, hidden, times=config.WHOLE_HIDDEN_FRAMES - 1)
+    assert play(t, weak((100, 100))) == []
+    assert t.candidates[0]["missed"] == 1
+    assert len(play(t, hidden)) == 1
+
+
+def test_a_weak_tip_is_a_scored_dart_still_there():
+    t = DartTracker()
+    seen_dart(t)
+    assert t.visible([weak((103, 100))]) == 1
+    assert t.confirmed_for(weak((103, 100))) is not None
+    assert play(t, weak((103, 100)), times=40) == []
+    assert t.confirmed[1]["tail"] == TAIL
+
+
+def test_a_weak_tip_beside_a_dart_does_not_free_its_whole_detection():
+    t = DartTracker()
+    seen_dart(t)
+    both = (weak((100, 100)), det((125, 100), (105.0, 40.0), hidden=True))
+    assert play(t, *both, times=40) == []
+    assert t.candidates == []
+
+
+def test_a_weak_tip_at_a_removed_dart_is_ignored():
+    t = DartTracker()
+    hidden_dart(t)
+    t.remove(1)
+    assert t.ignores(weak((120, 100)))
+    assert play(t, weak((120, 100)), times=100) == []

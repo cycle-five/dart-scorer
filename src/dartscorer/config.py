@@ -310,8 +310,8 @@ WHOLE_LONE_TIP_CONF = 0.6     # a tip with no whole dart must be this sure
 WHOLE_LONE_APART_PX = 12.0    # ... and further than this from every other dart
 WHOLE_HIDDEN_FRAMES = 30      # pictures in a row before a hidden dart is scored
 WHOLE_GUESS_PX = 30.0         # how far off a guessed tip can be
-WHOLE_MISSED_FRAMES = 2         # pictures a waiting dart with a tail may be missing
-WHOLE_STILL_TAIL_PX = 8.0       # ... and how far its tail may move while waiting
+WHOLE_MISSED_FRAMES = 2       # pictures a waiting dart with a tail may be missing
+WHOLE_STILL_TAIL_PX = 8.0     # ... and how far its tail may move while waiting
 
 # BGR color for each dart ordinal (1st, 2nd, 3rd)
 DART_ORDINAL_COLORS = {
