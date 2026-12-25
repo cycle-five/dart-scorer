@@ -173,8 +173,12 @@ def _judged(work: _Round, answers: autocheck.Answers) -> tuple[int, dict[int, di
                                      _covered(work))
     for picture, result in judged.items():
         # the record can withhold a label: such a picture is not counted either
+        held = set(result["open"])
         if autolabels.record_misses(work.round_, picture, result["tips"]):
-            result["open"] = ["record", *result["open"]]
+            held.add("record")
+        if autolabels.record_doubts(work.round_, picture, result["tips"]):
+            held.add("unsure")
+        result["open"] = [r for r in autolabels.REASONS if r in held]
     return missing, judged
 
 

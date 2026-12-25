@@ -134,7 +134,8 @@ model. A picture that was already handled is not done again.
    and is not trained on. Otherwise *open*, with reasons. The dart record can
    withhold a label but never make one: where it has a dart in the picture with no
    tip within 12 px, or more darts than there are tips, the picture is open with
-   the reason "record", it is not counted, and a later run looks at it again.
+   the reason "record", it is not counted, and a later run looks at it again; with
+   more tips than darts, two of them within 12 px, it is open as unsure.
 
 An answer that is refused, cut short or malformed counts as no answer: the spot
 stays open and is asked again on the next run.

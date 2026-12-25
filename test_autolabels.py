@@ -667,3 +667,19 @@ def test_two_spots_ever_proposed_side_by_side_stay_two(distance, first, second):
     out = al.picture_tips([1, 2, 3, 4], [a, b], [SETTLED] * 2, {}, _always)
     for picture in range(second[0], 5):
         assert (len(out[picture]["tips"]), out[picture]["open"]) == (2, []), picture
+
+
+def test_two_close_tips_where_the_record_has_one_dart_are_doubted():
+    one = _at((100, 100), (109, 100))          # picture 1 holds dart 1 only
+    assert al.record_doubts(_round(), 1, one)
+    assert al.record_doubts(_round(), 1, _at((100, 100), (112, 100)))
+    assert not al.record_doubts(_round(), 1, _at((100, 100), (113, 100)))
+    assert not al.record_doubts(_round(), 2, one)        # two recorded darts: no extra tip
+    assert not al.record_doubts(_round(), 3, one)        # fewer tips than darts
+    assert not al.record_doubts(_round(), 1, _at((100, 100), (300, 300), (400, 400)))
+
+
+def test_a_deleted_dart_backs_no_second_tip():
+    false = {**_dart(2, 2), "status": "deleted", "position": None}
+    round_ = _round(_dart(1, 1), false, _dart(3, 2))
+    assert al.record_doubts(round_, 3, _at((100, 100), (300, 300), (309, 300)))
