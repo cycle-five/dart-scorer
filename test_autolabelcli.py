@@ -345,8 +345,12 @@ def test_a_picture_the_record_withholds_is_not_estimated(run):
     assert "0 new pictures" in run.said or "Nothing new to ask about." in run.said
 
 
-def _one_picture(run, tips, recorded):
-    """A record of `recorded` darts whose last picture shows and proposes `tips`."""
+def _one_picture(run, monkeypatch, tips, recorded):
+    """A record of `recorded` darts whose last picture shows and proposes `tips`.
+
+    Every spot is settled: the fake cannot tell two dots a few px apart.
+    """
+    monkeypatch.setattr(autolabels, "read_answer", lambda *a: "yes")
     ids = run.round(tips=tips[:recorded])
     name = run.names()[recorded - 1]
     run.draw(name, [(t, RED) for t in tips])
@@ -355,19 +359,19 @@ def _one_picture(run, tips, recorded):
     return run.lines()[ids[-1]]
 
 
-def test_one_dart_with_two_close_tips_is_left_open_and_not_counted(run):
-    line = _one_picture(run, [(60, 60), (69, 60)], recorded=1)
+def test_one_dart_with_two_close_tips_is_left_open_and_not_counted(run, monkeypatch):
+    line = _one_picture(run, monkeypatch, [(60, 60), (69, 60)], recorded=1)
     assert line["state"] == "open" and line["reasons"] == ["unsure"]
-    assert "count" not in run.client.calls
+    assert len(line["tips"]) == 2 and "count" not in run.client.calls
 
 
-def test_two_close_tips_that_the_record_knows_are_labelled(run):
-    line = _one_picture(run, [(60, 60), (69, 60)], recorded=2)
+def test_two_close_tips_that_the_record_knows_are_labelled(run, monkeypatch):
+    line = _one_picture(run, monkeypatch, [(60, 60), (69, 60)], recorded=2)
     assert line["state"] == "labelled" and len(line["tips"]) == 2
 
 
-def test_darts_the_record_has_not_scored_yet_do_not_hold_a_label_back(run):
-    line = _one_picture(run, TIPS, recorded=1)           # three fast darts, far apart
+def test_darts_the_record_has_not_scored_yet_do_not_hold_a_label_back(run, monkeypatch):
+    line = _one_picture(run, monkeypatch, TIPS, recorded=1)           # three fast darts, far apart
     assert line["state"] == "labelled" and _xy(line) == TIPS
 
 
