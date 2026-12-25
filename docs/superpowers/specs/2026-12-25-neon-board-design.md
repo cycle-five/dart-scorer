@@ -71,11 +71,13 @@ OBS: `obs/neon.html` beside `obs/board.html`, so each look can be its own scene.
    board moves, so it does not hold still for a second; a wrong one lasts until the
    next pull.
 2. **The cut.** When the round's darts change, on a worker thread: where the picture
-   differs from the empty board, near the darts (along tip to tail, and round the
-   flight), softened at the edge. One PNG with transparency for all darts of the
-   round. A dart without a tail takes the changed patch that touches its tip.
+   differs from the empty board: the whole changed patch that a dart's tip (or its
+   line from tip to tail) lies in, as far as 150 px from the tip, softened at the
+   edge. So no flight is cut off when the direction is only guessed. One PNG with
+   transparency for all darts of the round.
 3. **Direction and length** of a dart: its tail when `--darts` is on; else the far end
-   of its changed patch; else the usual lean (down to the right).
+   of its changed patch, looked for only near the usual lean (down to the right);
+   else that lean.
 4. **Colours:** the two strongest hues inside the cut round the flight.
 5. **The state** (`/api/overlay/events`) gains, per dart, `tail`, `colours` and
    `hidden`, and `pictures`: a stamp for the empty board and one for the cut.
