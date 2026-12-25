@@ -1,6 +1,8 @@
 # Automatic labels: design
 
-Date: 2026-12-24. Size: a project. Ships as 0.18.0. Not yet approved by the owner.
+Date: 2026-12-24. Size: a project. Ships as 0.18.0 (the
+command) and 0.19.0 (the list, the dataset, publishing). Approved by the owner
+2026-12-24.
 
 ## Why
 
@@ -229,8 +231,8 @@ Order of work, because the owner's credits are thought to end with the year:
 4. The Label page's list, the builder, the publishing record.
 5. A comparison, two runs each: the owner's labels only; with automatic pictures;
    with automatic pictures but without covered tips. Everything from 24 December
-   (sessions 62 to 69) is kept out of all six, and they are compared on the test
-   rounds and on sessions 66 to 69, judged by eye. Then `tip-v3` is trained the
+   (sessions 62 to 69) is kept out of all six, and they are compared on the
+   owner's labelled pictures of that day and on sessions 66 to 69, judged by eye. Then `tip-v3` is trained the
    winning way on everything, by the ordinary commands, and the owner plays with
    it before publishing it.
 
