@@ -292,6 +292,19 @@ FORCE_DART_COOLDOWN_S = 1.5   # SPACE is ignored this long after the last SPACE 
 # counted.
 BOARD_RIM_RADIUS_MM = 225.5   # outer edge of a standard 451 mm board
 EDGE_BOX_MARGIN_PX = 1.0      # a box this close to the picture's edge is cut off
+
+# --- Whole darts: a second model that finds each dart as a box with its tip
+# and tail (wholedarts.py). Distances are in picture pixels.
+WHOLE_CONF = 0.25             # confidence floor for whole darts
+WHOLE_NMS_IOU = 0.95          # overlap suppression for whole darts
+WHOLE_SAME_TAIL_PX = 12.0     # tails this close are one dart
+WHOLE_TWIN_TIP_PX = 8.0       # tips this close and ...
+WHOLE_TWIN_TAIL_PX = 25.0     # ... tails this close are one dart
+WHOLE_PAIR_PX = 15.0          # a tip this close to a dart's tip end is its tip
+WHOLE_LONE_TIP_CONF = 0.6     # a tip with no whole dart must be this sure
+WHOLE_LONE_APART_PX = 12.0    # ... and further than this from every other dart
+WHOLE_HIDDEN_FRAMES = 30      # pictures in a row before a hidden dart is scored
+WHOLE_GUESS_PX = 30.0         # how far off a guessed tip can be
 # Known limit: the detector itself cannot report two tips closer than about
 # 10 px (7 mm) — its overlap suppression (TIP_NMS_IOU) merges them — so a dart
 # landing on top of another is not seen as a second dart. Measured on 305
