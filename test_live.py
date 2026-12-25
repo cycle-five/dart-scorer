@@ -29,7 +29,8 @@ def test_round_state_fields():
     s = round_state([_dart(7, "T20", 60, xy=(0.0, -103.0), tip=(301.23, 140.77))])
     assert s == {"darts": [{"id": 7, "segment": "T20", "label": "T20", "score": 60,
                             "ring": "triple", "cells": ["triple:20"],
-                            "tip": [301.2, 140.8], "miss": False}],
+                            "tip": [301.2, 140.8], "miss": False,
+                            "tail": None, "colours": None, "hidden": False}],
                  "total": 60, "tier": "good"}
 
 
@@ -95,7 +96,8 @@ def test_initial_state():
     hub = LiveHub(build="b1")
     assert _state(hub) == {"build": "b1", "seq": 1, "session_id": None,
                            "round": {"darts": [], "total": 0, "tier": "low"},
-                           "ended": None, "last_total": None, "warnings": []}
+                           "ended": None, "last_total": None, "warnings": [],
+                           "pictures": {"empty": None, "darts": None, "of": []}}
     assert b"\n" not in hub.wait_state(0, 0)[1]
 
 

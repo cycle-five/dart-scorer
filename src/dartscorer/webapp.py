@@ -264,6 +264,23 @@ class _Handler(BaseHTTPRequestHandler):
     def _overlay_ping(self) -> None:
         self._send(200, _PING_GIF, "image/gif", no_store=True)
 
+    def _overlay_empty(self) -> None:
+        self._overlay_picture(lambda live: live.empty_jpeg(), "image/jpeg")
+
+    def _overlay_darts(self) -> None:
+        self._overlay_picture(lambda live: live.darts_png(), "image/png")
+
+    def _overlay_picture(self, read, ctype: str) -> None:
+        live = self.server.live
+        if live is None:
+            self._error(503, "overlay not running")
+            return
+        picture = read(live)
+        if picture is None:
+            self._error(404, "no picture yet")
+            return
+        self._send(200, picture, ctype, no_store=True)
+
     def _overlay_geometry(self) -> None:
         live = self.server.live
         if live is None:
@@ -653,6 +670,8 @@ _OVERLAY_ROUTES = {
     "/overlay": _Handler._overlay_board,
     "/overlay/score": _Handler._overlay_score,
     "/overlay/ping.gif": _Handler._overlay_ping,
+    "/overlay/empty.jpg": _Handler._overlay_empty,
+    "/overlay/darts.png": _Handler._overlay_darts,
     "/api/overlay/geometry": _Handler._overlay_geometry,
     "/api/overlay/events": _Handler._overlay_events,
     "/overlay/stream.mjpg": _Handler._overlay_stream,

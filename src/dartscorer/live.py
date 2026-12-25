@@ -1,9 +1,14 @@
 """The live hub: what the scorer's camera loop publishes for the stream overlay.
 
-The scorer side (``frame``, ``set_session``, ``set_round``, ``set_warnings``,
-``round_ended``, ``close``) never raises and never blocks on a reader: on the first internal
-failure one ``overlay: disabled (...)`` line is printed and every later
-scorer-side call is a no-op. The reader side (the web server's threads) waits
+The scorer side (``frame``, ``board``, ``set_session``, ``set_round``,
+``set_warnings``, ``round_ended``, ``close``) never raises and never blocks on a reader: on the
+first internal failure one ``overlay: disabled (...)`` line is printed and every later
+scorer-side call is a no-op.
+
+The darts' pictures (``board``, see ``dartcut``) are made on a worker thread,
+started by the first ``board`` call. A failure there prints one
+``overlay: darts disabled (...)`` line and stops only that: the state and the
+lights go on without the pictures and colours. The reader side (the web server's threads) waits
 on the same condition for the next JPEG or the next state line. The one thing
 it can tell the scorer is to drop the picture warnings (``dismiss_warnings``).
 
@@ -24,7 +29,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 import cv2
 import numpy as np
 
-from dartscorer import config
+from dartscorer import config, dartcut
 from dartscorer.board import as_mapping
 from dartscorer.boardfx import RING_BOUNDS_MM, cell_polygon_mm, cells_for, tier_for
 from dartscorer.record import is_segment
@@ -47,8 +52,8 @@ def cell_key(ring: str, number: int | None) -> str:
     return ring if number is None else f"{ring}:{number}"
 
 
-def _tip(d: dict):
-    x, y = d.get("tip_x"), d.get("tip_y")
+def _point(x, y):
+    """[x, y] to one decimal, or None when it is not a place."""
     if x is None or y is None:
         return None
     try:
@@ -60,7 +65,20 @@ def _tip(d: dict):
     return [round(x, 1), round(y, 1)]
 
 
-def round_state(darts: list[dict]) -> dict:
+def _tip(d: dict):
+    return _point(d.get("tip_x"), d.get("tip_y"))
+
+
+def _seen(seen, dart_id):
+    """(tail, hidden) of a dart, as the scorer's tracker has it."""
+    said = (seen or {}).get(dart_id) or {}
+    tail = said.get("tail")
+    return (None if tail is None else _point(*tail)), bool(said.get("hidden"))
+
+
+def round_state(darts: list[dict], seen: dict | None = None) -> dict:
+    """The state of a round. ``seen`` is {dart id: {"tail": (x, y) | None,
+    "hidden": bool}}; colours come later, from the cut-out."""
     out = []
     total = 0
     for d in darts:
@@ -71,6 +89,9 @@ def round_state(darts: list[dict]) -> dict:
         xy = None if bx is None or by is None else (bx, by)
         score = int(d.get("score") or 0)
         total += score
+        tip = _tip(d)
+        # A dart with no place (typed, or added in History) has nothing to draw.
+        tail, hidden = (None, False) if tip is None else _seen(seen, d["id"])
         out.append({
             "id": d["id"],
             "segment": segment,
@@ -78,8 +99,11 @@ def round_state(darts: list[dict]) -> dict:
             "score": score,
             "ring": ring_of(segment),
             "cells": [cell_key(r, n) for r, n in cells_for(segment, xy)],
-            "tip": _tip(d),
+            "tip": tip,
             "miss": segment == "MISS",
+            "tail": tail,
+            "colours": None,
+            "hidden": hidden,
         })
     return {"darts": out, "total": total, "tier": tier_for(total)}
 
@@ -171,6 +195,29 @@ def build_geometry(mapping, width: int, height: int) -> dict:
     return geo
 
 
+def _lean(mapping):
+    """lean(tip) for ``dartcut.cut``: the tail of a dart nothing is known of,
+    so far from the tip on the board. Without a mapping, a pixel is a millimetre."""
+    mapping = None if mapping is None else as_mapping(mapping)
+    dx, dy = config.CUT_USUAL_LEAN_MM
+
+    def lean(tip):
+        if mapping is None:
+            return tip[0] + dx, tip[1] + dy
+        x, y = mapping.to_board(tip)
+        x, y = mapping.to_image((x + dx, y + dy))
+        return float(x), float(y)
+
+    return lean
+
+
+def _encode(extension, picture, params) -> bytes:
+    ok, buf = cv2.imencode(extension, picture, params)
+    if not ok:
+        raise RuntimeError(f"{extension} encode failed")
+    return buf.tobytes()
+
+
 def _default_build() -> str:
     try:
         version = importlib.metadata.version("dartscorer")
@@ -184,7 +231,25 @@ class LiveHub:
         self._mapping = mapping
         self._out = out
         self._build = build if build is not None else _default_build()
-        self._cond = threading.Condition()
+        lock = threading.RLock()
+        self._cond = threading.Condition(lock)     # readers
+        self._wake = threading.Condition(lock)     # the darts' worker, and who waits for it
+        # -- the darts' pictures; all under the lock --
+        self._cuts = True           # off after the worker's first failure
+        self._worker = None
+        self._job = None            # (picture, its number, clear) the worker has in hand
+        self._given = 0             # pictures board() was given
+        self._cut_after = None      # a cut is due, on a picture with a higher number
+        self._key = ()              # (id, tip, tail, hidden) of the darts to cut
+        self._looks = {}            # dart id -> (tail, colours) from the last cut
+        self._base = round_state([])    # the round without the looks
+        self._empty_jpeg = None
+        self._darts_png = None
+        self._picture_n = 0
+        self._pictures = {"empty": None, "darts": None, "of": []}
+        # -- the worker's own --
+        self._empty = dartcut.EmptyBoard()
+        self._shape = None
         self.enabled = True
         self.closed = False
         self.viewers = 0
@@ -219,14 +284,33 @@ class LiveHub:
             with self._cond:
                 self.closed = True
                 self._cond.notify_all()
+                self._wake.notify_all()
         except Exception:  # noqa: BLE001
             pass
+
+    def _darts_fail(self, error):
+        """The darts' pictures stop for good; everything else goes on."""
+        try:
+            with self._cond:
+                if not self._cuts:
+                    return
+                self._cuts = False
+                self._job = self._cut_after = None
+                self._looks = {}
+                self._empty_jpeg = self._darts_png = None
+                self._pictures = {"empty": None, "darts": None, "of": []}
+                self._round = self._base
+                self._publish()
+                self._wake.notify_all()
+            self._out(f"overlay: darts disabled ({error})")
+        except Exception as e:  # noqa: BLE001
+            self._fail(e)
 
     def _publish(self):
         """Bump the state sequence if anything changed. Caller holds the lock."""
         fields = {"build": self._build, "session_id": self._session_id, "round": self._round,
                   "ended": self._ended, "last_total": self._last_total,
-                  "warnings": self._warnings}
+                  "warnings": self._warnings, "pictures": self._pictures}
         if fields == self._fields:
             return
         self._fields = fields
@@ -275,18 +359,97 @@ class LiveHub:
         except Exception as e:  # noqa: BLE001
             self._fail(e)
 
-    def set_round(self, darts) -> None:
+    def board(self, frame, clear: bool) -> None:
+        """One camera picture, after the models have looked at it. ``clear``:
+        they report nothing and no dart is scored.
+
+        It is handed to the worker only when the worker is idle, and dropped
+        otherwise: the camera loop never waits."""
+        if not self.enabled or not self._cuts or self.closed:
+            return
+        try:
+            with self._cond:
+                self._given += 1
+                if self._job is not None:
+                    return
+                number = self._given
+            copy = frame.copy()     # the camera loop uses its buffer again
+            with self._cond:
+                if not self._cuts or self.closed:
+                    return
+                self._job = (copy, number, bool(clear))
+                if self._worker is None:
+                    self._worker = threading.Thread(target=self._work, daemon=True,
+                                                    name="overlay-darts")
+                    self._worker.start()
+                self._wake.notify_all()
+        except Exception as e:  # noqa: BLE001
+            self._darts_fail(e)
+
+    def wait_worker(self, timeout: float) -> bool:
+        """True once the worker has nothing in hand (for tests and previews)."""
+        with self._cond:
+            return self._wake.wait_for(lambda: self._job is None or self.closed, timeout)
+
+    def set_round(self, darts, seen=None) -> None:
+        """``darts`` from the record; ``seen`` what the tracker knows of them
+        (see ``round_state``)."""
         if not self.enabled or darts is None:
             return
         try:
-            state = round_state(darts)
+            darts = list(darts)
             with self._cond:
-                self._round = state
+                try:
+                    state = round_state(darts, seen if seen is None else self._steady(seen))
+                except Exception as e:  # noqa: BLE001 - what the tracker said is extra
+                    state, unread = round_state(darts), e
+                else:
+                    unread = None
+                self._new_round(state)
                 if state["darts"]:
                     self._ended = None
                 self._publish()
+            if unread is not None:
+                self._darts_fail(unread)
         except Exception as e:  # noqa: BLE001
             self._fail(e)
+
+    def _steady(self, seen: dict) -> dict:
+        """``seen`` with a tail that has hardly moved left where it was: the
+        model's tail shakes a little from picture to picture. Caller holds the lock."""
+        held = {dart_id: tail for dart_id, _, tail, _ in self._key if tail is not None}
+        out = {}
+        for dart_id, said in seen.items():
+            tail, old = said.get("tail"), held.get(dart_id)
+            if tail is not None and old is not None and math.dist(tail, old) <= config.CUT_SAME_TAIL_PX:
+                said = {**said, "tail": old}
+            out[dart_id] = said
+        return out
+
+    def _new_round(self, state: dict) -> None:
+        """Take `state` as the round; ask for a new cut when its darts have
+        changed. Caller holds the lock."""
+        key = tuple((d["id"], tuple(d["tip"]), d["tail"] and tuple(d["tail"]), d["hidden"])
+                    for d in state["darts"] if d["tip"] is not None)
+        if key != self._key:
+            same = set(self._key) & set(key)
+            self._looks = {k[0]: self._looks[k[0]] for k in same if k[0] in self._looks}
+            self._key = key
+            self._cut_after = self._given if key else None
+            if not key:
+                self._darts_png = None
+                self._pictures = {**self._pictures, "darts": None, "of": []}
+        self._base = state
+        self._round = self._with_looks(state)
+
+    def _with_looks(self, state: dict) -> dict:
+        darts = []
+        for d in state["darts"]:
+            look = self._looks.get(d["id"])
+            if look is not None:
+                d = {**d, "tail": look[0], "colours": look[1]}
+            darts.append(d)
+        return {**state, "darts": darts}
 
     def set_warnings(self, problems) -> None:
         """``problems`` is what ``PictureCheck.problems()`` returns."""
@@ -312,7 +475,7 @@ class LiveHub:
                                "tier": tier, "darts": len(self._round["darts"])}
                 if flash:
                     self._last_total = total
-                self._round = round_state([])
+                self._new_round(round_state([]))
                 self._publish()
         except Exception as e:  # noqa: BLE001
             self._fail(e)
@@ -322,8 +485,76 @@ class LiveHub:
             with self._cond:
                 self.closed = True
                 self._cond.notify_all()
+                self._wake.notify_all()
+            if self._worker is not None:
+                self._worker.join(1.0)
         except Exception as e:  # noqa: BLE001
             self._fail(e)
+
+    # -- the darts' worker ---------------------------------------------------
+
+    def _work(self):
+        try:
+            while True:
+                with self._cond:
+                    self._wake.wait_for(lambda: self._job is not None or self.closed
+                                        or not self._cuts)
+                    if self.closed or not self._cuts:
+                        return
+                    frame, number, clear = self._job
+                self._keep_empty(frame, clear)
+                self._cut(frame, number)
+                with self._cond:
+                    self._job = None
+                    self._wake.notify_all()
+        except Exception as e:  # noqa: BLE001 - never escapes a thread
+            self._darts_fail(e)
+
+    def _keep_empty(self, frame, clear: bool) -> None:
+        if frame.shape != self._shape:      # pictures of another size fit nothing
+            self._shape = frame.shape
+            with self._cond:
+                self._empty_jpeg = self._darts_png = None
+                self._looks = {}
+                self._pictures = {"empty": None, "darts": None, "of": []}
+                self._round = self._base
+                self._publish()
+        if not self._empty.frame(frame, clear):
+            return
+        jpeg = _encode(".jpg", self._empty.picture,
+                       [cv2.IMWRITE_JPEG_QUALITY, config.OVERLAY_JPEG_QUALITY])
+        with self._cond:
+            if not self._cuts:
+                return
+            self._empty_jpeg = jpeg
+            self._picture_n += 1
+            self._pictures = {**self._pictures, "empty": self._picture_n}
+            self._publish()
+
+    def _cut(self, frame, number: int) -> None:
+        """Cut the round's darts out of `frame`, when that is due."""
+        with self._cond:
+            empty = self._empty.picture
+            if empty is None or self._cut_after is None or number <= self._cut_after:
+                return
+            key = self._key
+        darts = [dartcut.Seen(dart_id, tip, tail, hidden) for dart_id, tip, tail, hidden in key]
+        picture, looks = dartcut.cut(frame, empty, darts, _lean(self._mapping))
+        png = _encode(".png", picture, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+        looks = {dart_id: (_point(*look.tail), list(look.colours))
+                 for dart_id, look in looks.items()}
+        with self._cond:
+            if not self._cuts or key != self._key:    # the round has moved on
+                return
+            if number > self._cut_after:
+                self._cut_after = None
+            self._looks = looks
+            self._darts_png = png
+            self._picture_n += 1
+            self._pictures = {**self._pictures, "darts": self._picture_n,
+                              "of": [d.id for d in darts]}
+            self._round = self._with_looks(self._base)
+            self._publish()
 
     # -- reader side --------------------------------------------------------
 
@@ -364,3 +595,11 @@ class LiveHub:
     def geometry(self) -> dict | None:
         with self._cond:
             return self._geometry
+
+    def empty_jpeg(self) -> bytes | None:
+        with self._cond:
+            return self._empty_jpeg
+
+    def darts_png(self) -> bytes | None:
+        with self._cond:
+            return self._darts_png

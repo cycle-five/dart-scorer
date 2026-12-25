@@ -523,6 +523,8 @@ def main():
 
             # Run YOLO detection + geometry classification
             detections = detector.process_frame(frame)
+            if live is not None:
+                live.board(frame, not detections and detector.round_dart_count == 0)
 
             if state == State.WAITING:
                 new_darts = detector.get_new_darts(detections)
@@ -571,7 +573,10 @@ def main():
                 if fx is not None:
                     fx.set_round(round_darts)
                 if live is not None:
-                    live.set_round(round_darts)
+                    live.set_round(round_darts, {
+                        d["dart_id"]: {"tail": d.get("tail"), "hidden": bool(d.get("hidden"))}
+                        for d in detector.confirmed_darts.values()
+                        if d.get("dart_id") is not None})
                     if check is not None:
                         live.set_warnings(check.problems())
             if detector.round_dart_count == 0:

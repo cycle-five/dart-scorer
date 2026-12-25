@@ -395,6 +395,20 @@ def _read_until(fp, wanted, deadline_s=5.0):
     raise AssertionError(f"no {wanted!r} within {deadline_s}s")
 
 
+@pytest.mark.parametrize("path, name, ctype", [
+    ("/overlay/empty.jpg", "empty_jpeg", "image/jpeg"),
+    ("/overlay/darts.png", "darts_png", "image/png"),
+])
+def test_the_overlay_pictures(live_server, monkeypatch, path, name, ctype):
+    assert get(live_server.base + path) == (404, {"error": "no picture yet"})
+    monkeypatch.setattr(live_server.hub, name, lambda: b"a picture")
+    status, headers, body = _do(urllib.request.Request(live_server.base + path + "?n=3"))
+    assert (status, body) == (200, b"a picture")
+    assert headers["Content-Type"] == ctype and headers["Cache-Control"] == "no-store"
+    status, _ = _raw(live_server, "GET", path, {"Host": "evil.example"})
+    assert status == 403
+
+
 def test_overlay_pages_served_without_a_hub(server):
     for path, word in (("/overlay", "board"), ("/overlay/score", "scoreboard")):
         status, headers, body = _do(urllib.request.Request(server.base + path))
@@ -409,7 +423,8 @@ def test_ping_gif(server):
 
 
 def test_overlay_api_is_503_without_a_hub(server):
-    for path in ("/api/overlay/events", "/api/overlay/geometry", "/overlay/stream.mjpg"):
+    for path in ("/api/overlay/events", "/api/overlay/geometry", "/overlay/stream.mjpg",
+                 "/overlay/empty.jpg", "/overlay/darts.png"):
         assert get(server.base + path) == (503, {"error": "overlay not running"})
 
 
