@@ -298,6 +298,29 @@ EDGE_BOX_MARGIN_PX = 1.0      # a box this close to the picture's edge is cut of
 # clicked darts: one pair that close. Telling such darts apart needs the
 # before/after frame difference, not a smaller radius.
 
+# --- Whole darts: a second model that finds each dart as a box with its tip
+# and tail (wholedarts.py). Distances are in picture pixels.
+WHOLE_CONF = 0.25             # confidence floor for whole darts
+WHOLE_NMS_IOU = 0.95          # overlap suppression for whole darts
+WHOLE_SAME_TAIL_PX = 12.0     # tails this close are one dart
+WHOLE_TWIN_TIP_PX = 8.0       # tips this close and ...
+WHOLE_TWIN_TAIL_PX = 25.0     # ... tails this close are one dart
+WHOLE_PAIR_PX = 15.0          # a tip this close to a dart's tip end is its tip
+WHOLE_LONE_TIP_CONF = 0.6     # a tip with no whole dart must be this sure
+WHOLE_LONE_APART_PX = 12.0    # ... and further than this from every other dart
+WHOLE_HIDDEN_FRAMES = 30      # pictures in a row before a hidden dart is scored
+WHOLE_GUESS_PX = 30.0         # how far off a guessed tip can be
+WHOLE_MISSED_FRAMES = 2       # pictures a waiting dart with a tail may be missing
+WHOLE_STILL_TAIL_PX = 8.0     # ... and how far its tail may move while waiting
+# A dart's tail as seen from its tip: how far, and in which direction
+# (degrees below level, to the right). A lone tip can find its dart by these.
+WHOLE_LENGTH_PX = (60.0, 195.0)
+WHOLE_USUAL_LENGTH_PX = 118.0
+WHOLE_LEAN_DEG = 36.0
+WHOLE_LEAN_WITHIN_DEG = 40.0
+WHOLE_GHOST_PX = 20.0         # a guess this close to a seen tip is no other dart
+WHOLE_JOIN_PX = 60.0          # a tail joins a tip only to a guess this close to it
+
 # BGR color for each dart ordinal (1st, 2nd, 3rd)
 DART_ORDINAL_COLORS = {
     1: (0, 255, 0),  # green
