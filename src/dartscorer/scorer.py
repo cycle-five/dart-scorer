@@ -525,7 +525,16 @@ def main():
             detections = detector.process_frame(frame)
 
             if state == State.WAITING:
-                new_darts = detector.get_new_darts(detections)
+                scored = detector.round_dart_count
+                try:
+                    new_darts = detector.get_new_darts(detections)
+                except Exception as e:  # noqa: BLE001 - scoring must go on
+                    # Only the whole darts are new here; without them a
+                    # failure of the tracker is not expected and not hidden.
+                    if detector.whole_model is None:
+                        raise
+                    detector.tracker_failed(e, scored)
+                    new_darts = []
 
                 for det in new_darts:
                     detector.confirm_dart(det)

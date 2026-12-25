@@ -312,8 +312,9 @@ def test_is_whole_dart_model_reads_the_shape_from_the_yaml():
 
 # --- a tip found at the other end of its dart, and no dart too many ----------
 
-def covered(tail, guess=(900.0, 900.0), conf=0.8):
-    """A whole dart whose guess is nowhere near any tip in the test."""
+def covered(tail, guess=(200.0, 245.0), conf=0.8):
+    """A whole dart whose guess is 45 px below the tip at (200, 200): too far
+    to join by the guess, near enough to join by the tail."""
     return dart(guess, tail=tail, conf=conf)
 
 
@@ -341,6 +342,14 @@ def test_combine_lone_tip_takes_a_dart_by_its_tail(length, angle, joins):
         assert [(f.tip, f.hidden) for f in got] == [(d.tip, True), (start, False)]
 
 
+@pytest.mark.parametrize("off, joins", [(60.0, True), (61.0, False)])
+def test_combine_by_tail_needs_the_guess_within_reach_of_the_tip(off, joins):
+    start = (200.0, 200.0)
+    d = covered(toward(start, 118.0, 36.0), guess=(200.0, 200.0 + off))
+    got = combine([tip(*start)], [d])
+    assert [f.hidden for f in got] == ([False] if joins else [True, False])
+
+
 def test_combine_weak_tip_takes_no_dart_by_its_tail():
     d = covered(toward((200.0, 200.0), 118.0, 36.0))
     got = combine([tip(200.0, 200.0, conf=0.59)], [d])
@@ -350,7 +359,7 @@ def test_combine_weak_tip_takes_no_dart_by_its_tail():
 def test_combine_by_tail_takes_the_usual_length_one_to_one():
     start = (200.0, 200.0)
     short = covered(toward(start, 100.0, 36.0))
-    long = covered(toward(start, 130.0, 36.0), guess=(900.0, 500.0))
+    long = covered(toward(start, 130.0, 36.0), guess=(200.0, 155.0))
     for darts in ([short, long], [long, short]):
         got = combine([tip(*start)], darts)
         assert [f.tail for f in got if not f.hidden] == [long.tail]
@@ -417,6 +426,14 @@ def test_real_two_darts_one_tip_far_from_its_guess():
     got = real([(391, 328, 0.9), (374, 333, 0.88)],
                [((391, 328), (459, 410)), ((410, 345), (477, 426))])
     assert points(got) == [((374, 333), False), ((391, 328), False)]
+
+
+def test_real_third_tip_57_px_from_its_guess():
+    got = real([(345, 178), (305, 238), (315, 218)],
+               [((345, 178), (443, 244)), ((305, 238), (390, 343)),
+                ((334, 272), (414, 378))])
+    assert points(got) == [((305, 238), False), ((315, 218), False),
+                           ((345, 178), False)]
 
 
 def test_real_ghost_across_two_darts():

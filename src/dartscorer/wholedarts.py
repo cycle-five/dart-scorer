@@ -138,7 +138,9 @@ def combine(tips, darts, lone_conf=config.WHOLE_LONE_TIP_CONF) -> list[Found]:
         (off, t, d)
         for t, tip in enumerate(tips) if tip[2] >= lone_conf
         for d, dart in enumerate(darts)
-        if (off := _off_usual(tip[:2], dart.tail)) is not None)
+        # A guess further off is more likely a covered dart of its own.
+        if math.dist(tip[:2], dart.tip) <= config.WHOLE_JOIN_PX
+        and (off := _off_usual(tip[:2], dart.tail)) is not None)
     for _, t, d in by_tail:
         if t not in paired and d not in tip_of and not pinned(t):
             tip_of[d] = t

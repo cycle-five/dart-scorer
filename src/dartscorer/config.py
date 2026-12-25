@@ -319,6 +319,7 @@ WHOLE_USUAL_LENGTH_PX = 118.0
 WHOLE_LEAN_DEG = 36.0
 WHOLE_LEAN_WITHIN_DEG = 40.0
 WHOLE_GHOST_PX = 20.0         # a guess this close to a seen tip is no other dart
+WHOLE_JOIN_PX = 60.0          # a tail joins a tip only to a guess this close to it
 
 # BGR color for each dart ordinal (1st, 2nd, 3rd)
 DART_ORDINAL_COLORS = {

@@ -4,7 +4,7 @@ import pytest
 
 from dartscorer import config
 from dartscorer.wholedarts import WholeDart, combine, one_each
-from dartscorer.yolo_detector import DartTracker
+from dartscorer.yolo_detector import DartTracker, YOLODartDetector
 
 TAIL = (100.0, 40.0)
 
@@ -568,6 +568,37 @@ def test_guess_beside_a_removed_dart_is_that_dart():
     ghost = det((120, 100), (300, 300), hidden=True)
     assert t.ignores(ghost)
     assert play(t, det((100, 100), TAIL), ghost, times=60) == []
+
+
+def test_a_flickering_dart_beside_a_scored_one_is_scored_and_nothing_raises():
+    """15 px off a scored tip, five pictures in and one out: never six in a row."""
+    t = DartTracker()
+    seen_dart(t)
+    a, b = det((100, 100), TAIL), det((115, 100), (215, 175))
+    for i in range(120):
+        play(t, a, *([] if i % 6 == 5 else [b]))
+    assert t.count == 2
+    assert t.confirmed[2]["tip"] == (115, 100) and t.confirmed[2]["hidden"] is True
+
+
+def test_a_candidate_with_no_points_is_never_scored():
+    t = DartTracker()
+    t.candidates = [{"tip": (100, 100), "tail": TAIL, "hits": 40, "missed": 0,
+                     "on_tip": True, "seen": [], "guessed": [], "det": det((100, 100))}]
+    assert play(t) == []
+    assert t.count == 0
+
+
+def test_a_failed_tracker_keeps_the_scored_darts_and_nothing_settling(capsys):
+    detector = YOLODartDetector.__new__(YOLODartDetector)
+    detector.whole_model, detector.tracker = object(), DartTracker()
+    seen_dart(detector.tracker)
+    play(detector.tracker, det((200, 200)))
+    detector.tracker_failed(ValueError("two\nlines"), 1)
+    assert detector.whole_model is None
+    assert detector.tracker.count == 1 and detector.tracker.candidates == []
+    assert capsys.readouterr().out == (
+        "whole darts: disabled (two lines); the tip model goes on alone\n")
 
 
 def test_two_guesses_beside_each_other_are_one_dart():

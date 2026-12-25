@@ -550,16 +550,21 @@ class DartTracker:
                 continue
             if self.count >= self.max_darts:
                 break
-            det = cand["det"]
-            xs, ys = zip(*(cand["seen"] or cand["guessed"]))
+            points = cand["seen"] or cand["guessed"]
+            if not points:
+                continue       # a miss emptied the seen tips: nothing to score
+            xs, ys = zip(*points)
             mean_tip = (sum(xs) / len(xs), sum(ys) / len(ys))
+            tip = (int(round(mean_tip[0])), int(round(mean_tip[1])))
+            # Two guesses side by side: the first scored is the only dart. A
+            # tip that was seen is a dart of its own, however close.
+            if not cand["seen"] and self._ghost({"tip": tip, "hidden": True}):
+                continue
+            det = cand["det"]
             det["tip_f"] = mean_tip
-            det["tip"] = (int(round(mean_tip[0])), int(round(mean_tip[1])))
+            det["tip"] = tip
             det["tail"] = cand["tail"]
             det["hidden"] = hidden
-            # Two guesses side by side: the first scored is the only dart.
-            if self._ghost(det):
-                continue
             if self.score_fn is not None:
                 det.update(self.score_fn(mean_tip))
             if hidden:
@@ -729,10 +734,23 @@ class YOLODartDetector:
             darts = wholedarts.one_each(wholedarts.read(results[0])) if results else []
             return wholedarts.combine(tips, darts, lone_conf=lone_conf)
         except Exception as e:
-            self.whole_model = None
-            why = " ".join(str(e).split())
-            print(f"whole darts: disabled ({why}); the tip model goes on alone")
+            self._drop_whole(e)
             return None
+
+    def _drop_whole(self, error):
+        """Do without the whole-dart model from here on, and say why once."""
+        self.whole_model = None
+        why = " ".join(str(error).split())
+        print(f"whole darts: disabled ({why}); the tip model goes on alone")
+
+    def tracker_failed(self, error, scored):
+        """The tracker raised with the whole-dart model in use: drop that model
+        and what is settling. The first `scored` darts stay; one confirmed in
+        the failed call was never handed on, so it is taken back."""
+        self._drop_whole(error)
+        self.tracker.candidates = []
+        for ordinal in [o for o in self.tracker.confirmed if o > scored]:
+            del self.tracker.confirmed[ordinal]
 
     def force_dart(self, frame):
         """Record the dart the scorer missed: look again at a very low
