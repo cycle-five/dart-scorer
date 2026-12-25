@@ -139,6 +139,11 @@ model. A picture that was already handled is not done again.
    Such a picture is not counted. Edits made later count too: a line the record
    now contradicts is not trained on, and the next run decides the picture again
    from the stored answers.
+   In a round whose record does not hold exactly three live darts no automatic
+   label is used (reason "short", quiet): the scorer missed a dart there, or
+   something else was going on, and a dart hidden from the start would go
+   unnoticed. Its pictures are still counted, and are decided again once the
+   round holds three.
 
 An answer that is refused, cut short or malformed counts as no answer: the spot
 stays open and is asked again on the next run.

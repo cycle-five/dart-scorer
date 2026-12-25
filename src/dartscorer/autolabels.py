@@ -17,11 +17,12 @@ from pathlib import Path
 from . import config
 from . import dartlabels
 from . import playlabels
+from .record import MAX_ROUND_DARTS
 
 CHECK_VERSION = 1  # of the questions and rules that made a line
 STATES = ("labelled", "no_darts", "open")
 BY = ("haiku", "sonnet", "click")  # who settled a tip
-REASONS = ("record", "hidden", "unmarked", "unsure", "unanswered")  # why open, most wanted first
+REASONS = ("record", "hidden", "unmarked", "unsure", "short", "unanswered")  # why open, most wanted first
 ENLARGE = 8  # an answer's x, y are pixels of the spot enlarged this many times
 
 
@@ -191,8 +192,8 @@ def for_the_owner(line: dict) -> bool:
     Yes where the picture is clear and only the record differs, and where a tip was
     never visible, which only a person can teach.
     """
-    return line["state"] == "open" and (line["reasons"] == ["record"]
-                                        or "hidden" in line["reasons"])
+    reasons = [r for r in line["reasons"] if r != "short"]  # which hides nothing
+    return line["state"] == "open" and (reasons == ["record"] or "hidden" in reasons)
 
 
 def _owner_reason(round_: dict, line: dict) -> str | None:
@@ -503,6 +504,8 @@ def record_doubts(round_: dict, picture: int, tips: list[dict]) -> set[str]:
     dart's recorded tip has none of them within `SCORER_MATCH_RADIUS_PX`, one for
     one (a dart added by hand has no point, and only counts). "unsure": two tips
     are that close and the record's points do not back both of them.
+    "short": the round does not hold `MAX_ROUND_DARTS` live darts. The scorer may
+    have missed one there that is hidden, and then nothing else can object.
     """
     holder = next(d for d in round_["darts"] if d["id"] == picture)
     darts = [d for d in round_["darts"]
@@ -511,6 +514,8 @@ def record_doubts(round_: dict, picture: int, tips: list[dict]) -> set[str]:
     points = [(t["x"], t["y"]) for t in tips]
     found = _pairs(recorded, points, config.SCORER_MATCH_RADIUS_PX)
     doubts = set()
+    if sum(d["status"] != "deleted" for d in round_["darts"]) != MAX_ROUND_DARTS:
+        doubts.add("short")
     if len(points) != len(darts) or len(found) < len(recorded):
         doubts.add("record")
     backed = set(found.values())
@@ -524,12 +529,12 @@ def verdict(tips: list[dict], open_reasons: list[str],
             count: dict | None) -> tuple[str, list[str]]:
     """A picture's (state, reasons). `count` is the answer to the last question.
 
-    None means it was not answered, which matters only when nothing else is open:
-    an open picture is not counted.
+    None means it was not answered, which matters only when nothing else is open
+    but "short": an open picture is not counted, and a short round's is.
     """
     reasons = set(open_reasons)
     if count is None:
-        if not reasons:
+        if reasons <= {"short"}:
             reasons.add("unanswered")
     else:
         if not count["every_dart_marked"]:

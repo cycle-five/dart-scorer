@@ -195,6 +195,12 @@ def _stored_count(work: _Round, picture: int, tips: list[dict],
     return None if entry is None else entry["answer"]
 
 
+def _to_count(open_: list[str]) -> bool:
+    """Whether a picture is counted: nothing is open, or only that its round is
+    short, which may be put right in History later."""
+    return set(open_) <= {"short"}
+
+
 def _still_to_ask(work: list[_Round], answers: autocheck.Answers) -> tuple[int, int]:
     """(spots, pictures) that something is still to be asked about."""
     spots = pictures = 0
@@ -204,7 +210,7 @@ def _still_to_ask(work: list[_Round], answers: autocheck.Answers) -> tuple[int, 
         for picture in w.todo:
             open_, tips = judged[picture]["open"], judged[picture]["tips"]
             pictures += ("unanswered" in open_
-                         or not open_ and _stored_count(w, picture, tips, answers) is None)
+                         or _to_count(open_) and _stored_count(w, picture, tips, answers) is None)
     return spots, pictures
 
 
@@ -222,7 +228,7 @@ def _ask(work: list[_Round], asker: autocheck.Asker) -> None:
     for w in work:
         judged = _judged(w, asker.answers)[1]
         counts += [autocheck.CountJob(w.frames[p], w.paths[p], _tip_points(judged[p]["tips"]))
-                   for p in w.order if p in w.todo and not judged[p]["open"]]
+                   for p in w.order if p in w.todo and _to_count(judged[p]["open"])]
     asker.counts(counts)
 
 
@@ -269,7 +275,8 @@ def run_rounds(rounds: list[dict], person: tuple[dict, dict], auto: dict[int, di
             if picture not in w.todo:
                 continue
             tips, open_ = judged[picture]["tips"], judged[picture]["open"]
-            count = None if open_ else _stored_count(w, picture, tips, asker.answers)
+            count = (_stored_count(w, picture, tips, asker.answers)
+                     if _to_count(open_) else None)
             state, reasons = autolabels.verdict(tips, open_, count)
             if "unanswered" in reasons:  # not done yet; an older line stays
                 tally["unanswered"] += 1

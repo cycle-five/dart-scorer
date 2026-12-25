@@ -108,8 +108,10 @@ class Run:
         self.frames.mkdir(parents=True)
         self.rec._db.close()
 
-    def round(self, tips=TIPS, colours=None):
-        """One round; picture i shows darts 0..i. Returns the dart ids."""
+    def round(self, tips=TIPS, colours=None, full=True):
+        """One round; picture i shows darts 0..i. Returns the dart ids.
+
+        `full` makes up the record's three with darts no picture shows."""
         rec = record.Record(self.db)
         rid = rec.start_round(self.session)
         ids = []
@@ -121,6 +123,8 @@ class Run:
             ids.append(rec.add_scored_dart(
                 rid, segment="S20", tip=tip, yolo_confidence=0.9, geo_confidence=1.0,
                 geo_agrees=True, frame_path=f"frames/{self.session}/{name}")["id"])
+        for position in range(len(tips) + 1, 4 if full else 0):
+            rec.add_missed_dart(rid, "s20", position=position)
         rec._db.close()
         return ids
 
@@ -304,6 +308,22 @@ def test_a_dart_said_to_be_gone_leaves_the_later_pictures_open_and_quiet(run):
     assert "worth a look" not in run.said and "count" not in run.client.calls
 
 
+def test_a_short_round_is_counted_but_not_labelled_until_the_dart_is_added(run):
+    ids = run.round(tips=TIPS[:2], full=False)
+    assert run() == 0, run.said
+    assert [(run.lines()[i]["state"], run.lines()[i]["reasons"]) for i in ids] == [
+        ("open", ["short"])] * 2
+    assert run.client.calls.count("count") == 2
+    assert "worth a look" not in run.said
+    rec = record.Record(run.db)
+    rec.add_missed_dart(1, "s20", position=3)          # no picture shows it
+    rec._db.close()
+    run.client.calls.clear()
+    assert run(ask=lambda q: pytest.fail("asked")) == 0, run.said
+    assert [run.lines()[i]["state"] for i in ids] == ["labelled"] * 2
+    assert not run.client.calls
+
+
 def test_the_address_comes_last_also_without_the_sample_sheet(run):
     run.round(tips=TIPS[:2], colours=[BLUE, RED])
     (run.dir / "auto_sample.jpg").mkdir()
@@ -368,6 +388,7 @@ def test_the_record_withholds_a_label_until_its_false_dart_is_deleted(run):
 
     rec = record.Record(run.db)
     rec.delete(ids[2])
+    rec.add_missed_dart(1, "s20", position=3)          # the third throw, on no picture
     rec._db.close()
     run.client.calls.clear()
     assert run() == 0, run.said
@@ -425,6 +446,8 @@ def test_a_label_the_record_later_contradicts_is_decided_again(run):
     ids = run.round(tips=TIPS[:2])
     assert run() == 0 and _usable(run) == ids
     rec = record.Record(run.db)
+    filler = ids[-1] + 1
+    rec.delete(filler)
     missed = rec.add_missed_dart(1, "s20", position=1)["id"]     # both pictures had it
     rec._db.close()
     assert _usable(run) == []
@@ -436,6 +459,7 @@ def test_a_label_the_record_later_contradicts_is_decided_again(run):
 
     rec = record.Record(run.db)
     rec.delete(missed)
+    rec.restore(filler)
     rec._db.close()
     assert run() == 0, run.said
     assert _usable(run) == ids and not run.client.calls

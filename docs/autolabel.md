@@ -33,7 +33,7 @@ about $0.65, limit $5.00. Go ahead? [y/N]
 
 When it is done it says how many pictures it labelled, how many rounds are worth a look, how many pictures it left out and what it spent. It writes `data/auto_sample.jpg`, up to 20 random pictures it labelled, with a green ring on each tip and an orange one on a tip that another dart covers. Look at it now and then.
 
-Left out means not used. That is fine: pictures are cheap, and it would rather leave one out than guess.
+Left out means not used; that includes every picture of a round that does not hold three darts in the record, until you add the missed one in History. That is fine: pictures are cheap, and it would rather leave one out than guess.
 
 | Option | What it does |
 |--------|--------------|

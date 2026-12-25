@@ -779,8 +779,17 @@ def _auto(db, picture, tips=None, state="labelled", size=(8, 6), covered=False, 
     By default the tips are those the record holds for that picture."""
     from dartscorer import autolabels, record
 
-    round_ = next(r for r in record.read_label_rounds(db)
-                  if any(d["id"] == picture for d in r["darts"]))
+    def find():
+        return next(r for r in record.read_label_rounds(db)
+                    if any(d["id"] == picture for d in r["darts"]))
+
+    round_ = find()
+    # automatic labels count only in a round of three: add the darts no picture shows
+    rec = record.Record(db)
+    for position in range(1 + sum(d["status"] != "deleted" for d in round_["darts"]), 4):
+        rec.add_missed_dart(round_["id"], "s20", position=position)
+    rec._db.close()
+    round_ = find()
     if tips is None:
         tips = [(1, 1), (5, 4)][:1 + [d["id"] for d in round_["darts"]].index(picture)]
     tips = [{"x": x, "y": y, "covered": covered, "by": "haiku"} for x, y in tips]

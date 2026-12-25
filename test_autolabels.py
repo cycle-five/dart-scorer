@@ -17,10 +17,14 @@ def _dart(i, pos, frame=None):
             "tip_x": 100.0 * i, "tip_y": 100.0 * i, "segment": "S1", "name": f"d{i}"}
 
 
-def _round(*darts):
+def _round(*darts, full=True):
+    """A round of these darts; `full` makes up the three with darts no picture shows."""
+    darts = list(darts) or [_dart(1, 1), _dart(2, 2), _dart(3, 3)]
+    live = sum(d["status"] != "deleted" for d in darts)
+    for i in range(90, 93 - live if full else 90):
+        darts.append({**_dart(i, i), "frame_path": None, "tip_x": None, "tip_y": None})
     return {"id": 4, "session_id": 7, "number": 1, "started_at": 1.0,
-            "session_started_at": 0.5,
-            "darts": list(darts) or [_dart(1, 1), _dart(2, 2), _dart(3, 3)]}
+            "session_started_at": 0.5, "darts": darts}
 
 
 TIP = {"x": 50.0, "y": 60.0, "covered": False, "by": "haiku"}
@@ -250,7 +254,7 @@ def test_a_dart_gone_by_a_persons_word_leaves_the_pictures_from_there_out(tmp_pa
 
 
 def test_usable_leaves_out_open_and_spoken():
-    round_ = _round(_dart(1, 1), _dart(2, 2), _dart(3, 3), _dart(8, 4))
+    round_ = _round(_dart(1, 1), _dart(2, 2), _dart(3, 3), {**_dart(8, 4), "status": "deleted"})
     one, two = ({**TIP, "x": 100.0, "y": 100.0}, {**TIP, "x": 200.0, "y": 200.0})
     auto = {1: _auto(1, tips=[one]), 2: _auto(2, tips=[one, two]),
             3: _auto(3, state="open", reasons=["hidden"]),
@@ -667,6 +671,43 @@ def test_usable_leaves_out_a_line_the_record_contradicts_now():
     assert _usable(_round(added, _dart(1, 2)), {1: line}) == []
     moved = {**_dart(1, 1), "tip_x": 200.0}
     assert _usable(_round(moved), {1: line}) == []
+
+
+@pytest.mark.parametrize("darts", [1, 2])
+def test_a_round_without_three_darts_is_short(darts):
+    # the scorer may have missed a dart that no picture shows the tip of
+    all_ = [_dart(i, i) for i in range(1, darts + 1)]
+    line = _auto(1, tips=[{**TIP, "x": 100.0, "y": 100.0}])
+    assert al.record_doubts(_round(*all_, full=False), 1, line["tips"]) == {"short"}
+    assert _usable(_round(*all_, full=False), {1: line}) == []
+    assert not al.stands(_round(*all_, full=False), line, {})
+
+
+def test_a_deleted_dart_does_not_make_a_round_full():
+    deleted = {**_dart(3, 3), "status": "deleted"}
+    line = _auto(1, tips=[{**TIP, "x": 100.0, "y": 100.0}])
+    assert al.record_doubts(_round(_dart(1, 1), _dart(2, 2), deleted, full=False), 1,
+                            line["tips"]) == {"short"}
+
+
+@pytest.mark.parametrize("reasons, listed", [
+    (["short"], False),
+    (["record", "short"], True),
+    (["hidden", "short"], True),
+    (["unsure", "short"], False),
+])
+def test_short_hides_nothing_from_the_owner(reasons, listed):
+    assert al.for_the_owner(_auto(state="open", reasons=reasons)) is listed
+
+
+def test_the_list_takes_a_record_case_of_a_short_round_and_not_a_merely_short_one(played):
+    quiet, ids = played.round(2)
+    played.line(quiet, ids[1], tips=2, reasons=["short"])
+    finished, ids = played.round(2)
+    played.line(finished, ids[1], tips=2, state="labelled")
+    record, ids = played.round(2)
+    played.line(record, ids[1], tips=3, reasons=["record", "short"])
+    assert played.listed() == [(record, "record")]
 
 
 def test_record_is_the_first_reason():
