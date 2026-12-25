@@ -10,7 +10,7 @@ Usage:
     python scorer.py                    # Raw detection mode
     python scorer.py --game 501         # Track a 501 game
     python scorer.py --game 301         # Track a 301 game
-    python scorer.py --debug            # Show detection details
+    python scorer.py --no-debug         # Without the detection details
     python scorer.py --conf 0.3         # Custom confidence threshold
     python scorer.py --no-web           # No history page and no stream overlay
 """
@@ -183,14 +183,15 @@ def main():
     parser = argparse.ArgumentParser(description="Live dart scoring: YOLO + geometry")
     parser.add_argument("--game", type=int, choices=config.SUPPORTED_GAMES,
                        help="Game mode (301 or 501)")
-    parser.add_argument("--debug", action="store_true",
-                       help="Show detection details and bboxes")
+    parser.add_argument("--debug", action=argparse.BooleanOptionalAction, default=True,
+                       help="Show detection details and bboxes (on by default; d toggles it)")
     parser.add_argument("--conf", type=float, default=config.YOLO_DEFAULT_CONF,
                        help=f"YOLO confidence threshold (default: {config.YOLO_DEFAULT_CONF})")
     parser.add_argument("--weights", type=str, default=None,
                        help="Path to YOLO weights file")
-    parser.add_argument("--no-undistort", action="store_true",
-                       help="Skip lens undistortion")
+    parser.add_argument("--undistort", action=argparse.BooleanOptionalAction, default=False,
+                       help="Undo the lens distortion with the old checkerboard file "
+                            "(off by default; the calibration must use the same setting)")
     parser.add_argument("--no-web", action="store_true",
                        help="Do not serve the history page or the stream overlay (the record is still written)")
     parser.add_argument("--no-browser", action="store_true",
@@ -210,7 +211,7 @@ def main():
         print(f"Board calibration loaded (lens k1={homography.k1:+.4f}).")
     else:
         print("WARNING: No board calibration found. Scoring will not work.")
-        print("Run: uv run calibrate --board --no-undistort")
+        print("Run: uv run calibrate --auto")
 
     # --- Crop ROI ---
     from dartscorer.calibrate import open_camera, load_crop_roi, load_crop_rotation, apply_crop
@@ -287,7 +288,7 @@ def main():
 
     # --- Optional lens undistortion ---
     lens_params = None
-    if not args.no_undistort and config.LENS_PARAMS_PATH.exists():
+    if args.undistort and config.LENS_PARAMS_PATH.exists():
         from dartscorer.calibrate import load_lens_params, undistort_frame
         lens_params = load_lens_params()
         print("Lens undistortion enabled.")

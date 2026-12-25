@@ -314,7 +314,7 @@ def _mouse_callback(event, x, y, flags, param):
         _click_points.append((x, y))
 
 
-def calibrate_board(cap, debug=False, use_undistort=True):
+def calibrate_board(cap, debug=False, use_undistort=False):
     """Phase 2: Manual 21-point board calibration.
 
     The user clicks 21 known landmarks on the dartboard to establish both
@@ -326,8 +326,8 @@ def calibrate_board(cap, debug=False, use_undistort=True):
           starting from sector 20 at top.
 
     IMPORTANT: The homography must be calibrated in the same coordinate
-    space as the collection pipeline. If collection uses --no-undistort,
-    calibrate with --no-undistort too.
+    space as the collection pipeline. If collection uses --undistort,
+    calibrate with --undistort too.
     """
     global _click_points, _click_frame
 
@@ -620,7 +620,7 @@ def refine_saved_calibration(image_bgr):
 
     path = config.BOARD_HOMOGRAPHY_PATH
     if not path.exists():
-        print("ERROR: No board calibration to refine. Run: uv run calibrate --board --no-undistort")
+        print("ERROR: No board calibration to refine. Run: uv run calibrate --board")
         return False
     data = dict(np.load(str(path), allow_pickle=False))
     if "click_points" not in data:
@@ -677,7 +677,7 @@ def auto_calibrate_board(image_bgr):
     mapping, rep = boardfit.auto_calibrate(image_bgr, center)
     if mapping is None:
         print(f"Automatic calibration failed: {rep['reason']}")
-        print("Fall back to clicking: uv run calibrate --board --no-undistort")
+        print("Fall back to clicking: uv run calibrate --board")
         return False
 
     path = config.BOARD_HOMOGRAPHY_PATH
@@ -787,7 +787,7 @@ def save_crop_roi(roi, rotation=0):
             was = f" ({px}, {py}) {pw}x{ph}" + (f" rotation={prot}°" if prot else "")
         print(f"  Previous crop{was} kept as {backup.name}")
         print("  The board calibration is in cropped pixels: with the board EMPTY, run")
-        print("    uv run calibrate --auto --no-undistort")
+        print("    uv run calibrate --auto")
     return backup
 
 
@@ -979,7 +979,9 @@ def main():
                         help="Refine the saved board calibration from the ring colours (board must be EMPTY)")
     parser.add_argument("--refine-from", type=str, default=None, metavar="IMAGE",
                         help="Like --refine, but from a saved image of the empty board (no camera)")
-    parser.add_argument("--no-undistort", action="store_true", help="Skip lens undistortion (match collection pipeline)")
+    parser.add_argument("--undistort", action=argparse.BooleanOptionalAction, default=False,
+                        help="Undo the lens distortion with the old checkerboard file "
+                             "(off by default; collection and scorer must use the same setting)")
     parser.add_argument("--debug", action="store_true", help="Show debug visualizations")
     args = parser.parse_args()
 
@@ -1009,9 +1011,9 @@ def main():
                 return
         if args.board:
             calibrate_board(cap, debug=args.debug,
-                            use_undistort=not getattr(args, 'no_undistort', False))
+                            use_undistort=args.undistort)
         elif args.refine or args.auto:
-            image = capture_empty_board(cap, use_undistort=not args.no_undistort)
+            image = capture_empty_board(cap, use_undistort=args.undistort)
             if image is None:
                 print("ERROR: Could not read frames from the camera.")
             elif args.auto:

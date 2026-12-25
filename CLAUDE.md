@@ -279,10 +279,10 @@ test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_re
 
 ```bash
 uv run calibrate --crop                                     # Set crop region
-uv run calibrate --auto --no-undistort                      # Board calibration, no clicks (EMPTY board, 20 at top)
-uv run calibrate --board --no-undistort                     # Fallback: 21-click calibration (then auto-refined)
-uv run collect collect --trigger video --no-undistort        # Full collection
-uv run collect capture --trigger video --no-undistort        # Capture-only
+uv run calibrate --auto                                     # Board calibration, no clicks (EMPTY board, 20 at top)
+uv run calibrate --board                                    # Fallback: 21-click calibration (then auto-refined)
+uv run collect collect --trigger video                       # Full collection
+uv run collect capture --trigger video                       # Capture-only
 uv run collect label                                        # Label previously captured frames
 uv run python scripts/build_tip_dataset.py                  # Build tip dataset from clicked and automatically labelled frames
 uv run autolabel [--dry-run] [--limit USD] [--test N]       # Label play pictures with Claude (paid: owner only, scorer closed)
@@ -290,7 +290,7 @@ uv run train --tip --epochs 100                             # Train the tip mode
 uv run python scripts/eval_tip.py                           # Honest accuracy on held-out frames
 uv run train --epochs 100                                   # Train the 62-class segment model
 uv run train --eval                                         # Evaluate
-uv run scorer --debug                                       # Live scoring (serves and opens the live page, plus history and the stream overlay; --no-web, --no-browser, --port 8766; --no-fx drops the board effects; --no-picture-check drops the picture warning)
+uv run scorer                                               # Live scoring (detection details on, --no-debug or `d` hides them; serves and opens the live page, plus history and the stream overlay; --no-web, --no-browser, --port 8766; --no-fx drops the board effects; --no-picture-check drops the picture warning)
 uv run python scripts/preview_live.py --port 8799           # Live page with no camera, a throwaway record
 uv run python scripts/preview_overlay.py --port 8766 --loop # Overlay with no camera (scorer stopped); --scene NAME holds one state
 uv run store check [NAME ...]                               # Try remotes (needs store.toml); never against the real data in tests
@@ -318,10 +318,10 @@ uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_reco
 - `sounddevice` playback is broken (PipeWire routing) — use `paplay` via subprocess
 - Cameras are ephemeral: three are usually present (eMeet C950 = dartboard, Logitech C922 = Discord, OBS Virtual Camera) and `/dev/videoN` numbers reshuffle. The dartboard camera is found by name (`config.CAMERA_NAME`); never hard-code a device path. `DARTSCORER_CAMERA=/dev/videoN` overrides for one run
 - All data lives under `data/` which is gitignored
-- Board homography MUST be calibrated with same undistort setting as collection (both --no-undistort or both without)
+- Board homography MUST be calibrated with same undistort setting as collection and scorer. Since 0.19.1 all three leave the lens alone unless `--undistort` is given; `--no-undistort` is still accepted
 - Board calibration is a `board.BoardMapping` (homography + one lens term), loaded with `board.load_board_mapping()`. Never load `["homography"]` from the npz directly or invert it by hand; use `apply_homography` / `image_from_board`, which accept either form
 - Preferred calibration is `calibrate --auto`: rings give position/tilt/lens, the black/cream sectors give rotation. No clicks, no checkerboard. It needs an empty board with 20 within ~17° of straight up, and refuses otherwise
-- `calibrate --lens` (checkerboard) and `data/lens_params.npz` are legacy: collection runs `--no-undistort` and the board fit estimates the lens term itself
+- `calibrate --lens` (checkerboard) and `data/lens_params.npz` are legacy: nothing reads the file without `--undistort`, and the board fit estimates the lens term itself
 - In the click fallback, the 21 clicks only seed the calibration. `boardfit.py` then fits it to the red/green ring edges of the empty board (ring error 1.7 mm -> 0.4 mm). `calibrate --board` does this automatically; `--refine` redoes it without clicking
 - The calibration is in CROPPED-frame pixels. Tips never get a crop offset added
 - When classes change, run `scripts/generate_dataset_yaml.py` to update dataset.yaml

@@ -437,7 +437,7 @@ def main():
     homography = board.load_board_mapping()
 
     # Crop offset: only needed if homography was calibrated on uncropped frames.
-    # If calibrated with --no-undistort (matching collection pipeline), the
+    # If calibrated without --undistort (matching collection pipeline), the
     # homography is already in cropped space and no offset is needed.
     crop_offset = (0, 0)
     print(f"Crop offset: {crop_offset} (homography in cropped space)")
