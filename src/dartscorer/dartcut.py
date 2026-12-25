@@ -21,7 +21,9 @@ from dartscorer.roundpicture import differs, small
 TIP_TOUCH_PX = 8          # a changed patch this near the tip, or a given line, is the dart's
 TAIL_SHORTEST_PX = 40     # a found tail nearer the tip than this is not a dart's
 TAIL_FAR_SHARE = 0.85     # the pixels this far out, of the farthest, give the tail
-WIRE_PX = 5               # changes thinner than this are not a dart
+WIRE_PX = 5               # changes thinner than this are not a dart, off a dart's line
+SHAFT_LOOK_PX = 70        # what changed this near the tip shows the dart's line
+SHAFT_AXIS_PX = 8         # its middle nearer the tip than this shows no direction
 GAP_PX = 12               # a break this wide (a thin shaft over black) is still one patch
 OTHER_TIP_PX = 12         # another tip this near the line: the patch ran into that dart
 OTHER_TIP_FROM = 0.15     # but not one this little way along it, or behind the tip
@@ -123,7 +125,8 @@ def cut(frame, empty, darts: list[Seen], lean: Callable[[tuple], tuple]) -> tupl
     out = np.zeros((height, width, 4), np.uint8)
     if not darts:
         return out, {}
-    changed = _changed(frame, empty)
+    difference = _difference(frame, empty)
+    changed = _with_shafts(_changed(difference), difference, darts)
     patches = _patches(changed)
     tails = {d.id: _floats(d.tail if d.tail is not None else _tail(patches, d, darts, lean))
              for d in darts}
@@ -151,22 +154,75 @@ def cut(frame, empty, darts: list[Seen], lean: Callable[[tuple], tuple]) -> tupl
     return out, looks
 
 
-def _changed(frame, empty):
-    """255 where the pictures differ, the light and exposure of the whole taken out."""
+def _difference(frame, empty):
+    """How far each pixel is from the empty board, the light of the whole taken out."""
     now = cv2.GaussianBlur(frame, (3, 3), 0)
     then = cv2.GaussianBlur(empty, (3, 3), 0)
     # What the empty board would look like in this light.
     steps = np.arange(256.0)
     table = np.stack([np.clip(np.rint(gain * steps + offset), 0, 255)
                       for gain, offset in _light(now, then)], axis=1).astype(np.uint8)
-    difference = cv2.absdiff(now, cv2.LUT(then, table[:, None, :]))
-    mask = (difference.max(axis=2) > config.CUT_LEVEL).astype(np.uint8) * 255
+    return cv2.absdiff(now, cv2.LUT(then, table[:, None, :])).max(axis=2)
+
+
+def _changed(difference):
+    """255 where the pictures differ, without what is thin."""
+    mask = (difference > config.CUT_LEVEL).astype(np.uint8) * 255
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
     # A pixel of camera movement leaves wires and ring edges as thin lines, and a
     # patch runs along them across the board: keep what is near something thicker.
     core = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (WIRE_PX,) * 2))
     return mask & cv2.dilate(core, np.ones((3, 3), np.uint8))
+
+
+def _with_shafts(changed, difference, darts):
+    """`changed` with each dart's thin shaft put back.
+
+    A shaft is thin and can be nearly the board's own colour, but it runs from
+    the tip along the dart's line: only there, and no farther than something
+    thick lies on that line, are thin and fainter changes taken.
+    """
+    count, pieces = cv2.connectedComponents(changed)
+    rows, columns = np.nonzero(changed)
+    numbers = pieces[rows, columns]
+    corridor = np.zeros_like(changed)
+    half = config.CUT_SHAFT_HALF_PX
+    for d in darts:
+        x, y = columns - d.tip[0], rows - d.tip[1]
+        wanted = np.zeros(count, bool)
+        wanted[_at_tip(pieces, d.tip)] = True
+        mine = wanted[numbers]                     # what changed at this tip
+        for dx, dy in _lines(columns[mine], rows[mine], d):
+            length = math.hypot(dx, dy)
+            along = (x * dx + y * dy) / length
+            on = (np.abs(y * dx - x * dy) / length <= half) & (along >= 0) & (along <= config.CUT_TAIL_REACH_PX)
+            if on.any():
+                end = along[on].max() / length
+                cv2.line(corridor, _pixel(d.tip), _pixel((d.tip[0] + dx * end, d.tip[1] + dy * end)),
+                         255, 2 * half + 1)
+    faint = (difference > config.CUT_SHAFT_LEVEL).astype(np.uint8) * 255
+    shafts = cv2.morphologyEx((faint | changed) & corridor, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    return changed | (shafts & corridor)
+
+
+def _lines(columns, rows, dart):
+    """The ways from a dart's tip its shaft may run, as (dx, dy).
+
+    columns, rows: the changed pixels of what reaches the tip.
+
+    Towards the middle of what changed at the tip, which does not depend on a
+    tail being right, and towards a given tail, for a barrel that hardly shows.
+    """
+    ways = []
+    near = np.hypot(columns - dart.tip[0], rows - dart.tip[1]) <= SHAFT_LOOK_PX
+    if near.any():
+        way = (float(columns[near].mean()) - dart.tip[0], float(rows[near].mean()) - dart.tip[1])
+        if math.hypot(*way) > SHAFT_AXIS_PX:
+            ways.append(way)
+    if dart.tail is not None and dart.tail != dart.tip:
+        ways.append((dart.tail[0] - dart.tip[0], dart.tail[1] - dart.tip[1]))
+    return ways
 
 
 def _light(now, then):

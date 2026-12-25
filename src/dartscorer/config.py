@@ -384,6 +384,8 @@ ROUND_PICTURE_POINTS = 20  # this many changed points make a different picture
 # ---------------------------------------------------------------------------
 
 CUT_LEVEL = 20  # a pixel differs from the empty board by more than this in some channel
+CUT_SHAFT_LEVEL = 10  # the level along a dart's own line, where its thin shaft lies
+CUT_SHAFT_HALF_PX = 6  # half the width of that corridor
 CUT_REACH_PX = 150  # a changed patch at a dart is shown this far from its tip
 CUT_TAIL_REACH_PX = 140  # a tail is looked for only this near the tip
 CUT_TAIL_CONE_DEG = 35  # and only this far off the usual lean

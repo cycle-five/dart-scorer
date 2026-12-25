@@ -253,7 +253,7 @@ def test_the_edge_is_soft():
 
 def test_small_holes_are_closed():
     frame = add_dart(board(), TIP, TAIL)
-    flight = (135, 118)
+    flight = (125, 127)                    # well off the dart's own line
     before = frame[flight[1], flight[0]].copy()
     frame[flight[1] - 2:flight[1] + 2, flight[0] - 2:flight[0] + 2] = board()[flight[1], flight[0]]
     assert not np.array_equal(before, frame[flight[1], flight[0]])
@@ -363,6 +363,89 @@ def test_no_darts_give_an_all_clear_picture():
 def test_pictures_of_different_size_raise():
     with pytest.raises(ValueError):
         cut(board(), board(300, 260), [], lean)
+
+
+# -- the thin shaft --------------------------------------------------------------
+
+def dim():
+    return np.full((320, 360, 3), 60, np.uint8)
+
+
+def thin_dart(picture, tip, tail, shaft=(86, 86, 86), barrel=(130, 120, 110)):
+    """A thick barrel, a shaft three pixels wide, and the flight."""
+    point = lambda along, off=0: beside(tip, tail, along, off)
+    if barrel is not None:
+        cv2.line(picture, point(0), point(0.4), barrel, 9)
+    cv2.line(picture, point(0.4), point(0.75), shaft, 3)
+    for side, colour in ((8, RED), (-8, GREEN)):
+        cv2.circle(picture, point(0.84, side), 9, colour, -1)
+    return picture
+
+
+def shaft_is_shown(out, tip, tail, shares=(0.48, 0.56, 0.64)):
+    return all(alpha_at(out, beside(tip, tail, share, 0)) > 128 for share in shares)
+
+
+@pytest.mark.parametrize("tail", [TAIL, (105.0, 160.0), (80.0, 170.0), (175.0, 80.0)])
+def test_a_thin_shaft_is_kept_whatever_the_darts_direction(tail):
+    out, _ = cut(thin_dart(dim(), TIP, tail), dim(), [dart(1, TIP)], lean)
+    assert shaft_is_shown(out, TIP, tail)
+
+
+def test_a_thin_shaft_is_kept_when_the_given_tail_is_off():
+    frame = thin_dart(dim(), TIP, TAIL)
+    out, _ = cut(frame, dim(), [dart(1, TIP, (100.0, 165.0))], lean)
+    assert shaft_is_shown(out, TIP, TAIL)
+
+
+def test_a_given_tail_keeps_the_shaft_of_a_dart_whose_barrel_hardly_shows():
+    frame = thin_dart(dim(), TIP, TAIL, barrel=None)
+    cv2.line(frame, beside(TIP, TAIL, 0, 0), beside(TIP, TAIL, 0.4, 0), (86, 86, 86), 3)
+    out, _ = cut(frame, dim(), [dart(1, TIP, TAIL)], lean)
+    assert shaft_is_shown(out, TIP, TAIL, (0.2, 0.5, 0.64))
+
+
+@pytest.mark.parametrize("more,shown", [(14, True), (6, False)])
+def test_a_shaft_that_hardly_differs_is_kept_down_to_its_own_level(more, shown):
+    frame = thin_dart(dim(), TIP, TAIL, shaft=(60 + more,) * 3)
+    assert config.CUT_SHAFT_LEVEL < 14 < config.CUT_LEVEL
+    out, _ = cut(frame, dim(), [dart(1, TIP, TAIL)], lean)
+    assert shaft_is_shown(out, TIP, TAIL) is shown
+
+
+def test_a_ring_wire_across_the_shaft_stays_away():
+    frame = thin_dart(dim(), TIP, TAIL)
+    cv2.line(frame, beside(TIP, TAIL, 0.55, -90), beside(TIP, TAIL, 0.55, 90), (235, 235, 235), 1)
+    out, _ = cut(frame, dim(), [dart(1, TIP)], lean)
+    for off in (-70, -40, -14, 14, 40, 70):
+        assert alpha_at(out, beside(TIP, TAIL, 0.55, off)) == 0
+
+
+def test_a_thin_line_past_the_end_of_the_dart_stays_away():
+    frame = thin_dart(dim(), TIP, TAIL)
+    cv2.line(frame, beside(TIP, TAIL, 0.9, 0), beside(TIP, TAIL, 1.7, 0), (140, 140, 140), 1)
+    out, _ = cut(frame, dim(), [dart(1, TIP, TAIL)], lean)
+    assert alpha_at(out, beside(TIP, TAIL, 1.3, 0)) == 0
+    assert alpha_at(out, beside(TIP, TAIL, 1.6, 0)) == 0
+
+
+def test_a_shaft_is_not_looked_for_beyond_a_darts_length():
+    # A hairline on to another thick thing, farther than a dart is long.
+    frame = thin_dart(dim(), TIP, TAIL)
+    far = (60.0 + 0.79 * 230, 60.0 + 0.61 * 230)
+    cv2.line(frame, (150, 130), (int(far[0]), int(far[1])), (140, 140, 140), 1)
+    cv2.circle(frame, (int(far[0]), int(far[1])), 10, RED, -1)
+    out, _ = cut(frame, dim(), [dart(1, TIP, TAIL)], lean)
+    assert alpha_at(out, (60 + 0.79 * 135, 60 + 0.61 * 135)) == 0
+
+
+def test_a_faint_shaft_that_breaks_up_is_one_piece():
+    frame = thin_dart(dim(), TIP, TAIL, shaft=(60,) * 3)
+    for step in range(4):                     # dashes with five pixels between
+        start = 0.42 + step * 0.08
+        cv2.line(frame, beside(TIP, TAIL, start, 0), beside(TIP, TAIL, start + 0.035, 0), (80,) * 3, 3)
+    out, _ = cut(frame, dim(), [dart(1, TIP, TAIL)], lean)
+    assert all(alpha_at(out, beside(TIP, TAIL, share / 100, 0)) > 128 for share in range(45, 71))
 
 
 # -- the light of the whole picture --------------------------------------------
