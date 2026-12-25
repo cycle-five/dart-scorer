@@ -14,7 +14,8 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
-from dartscorer import autocheck, autolabelcli as cli, autolabels, config, dartlabels, record  # noqa: E402
+from dartscorer import autocheck, autolabelcli as cli, autolabels, autolabeltest, config  # noqa: E402
+from dartscorer import dartlabels, record  # noqa: E402
 
 WIDTH, HEIGHT = 200, 160
 TIPS = [(40, 40), (90, 60), (140, 80)]
@@ -594,3 +595,182 @@ def test_scorer_running(status, body, running):
         server.server_close()
     assert paths == ["/api/overlay/geometry"]
     assert cli._scorer_running(server.server_address[1]) is False
+
+
+# -- measuring itself ---------------------------------------------------------
+
+def _line(picture, tips, state="labelled", covered=()):
+    return {"picture": picture, "round_id": 7, "session_id": 3, "state": state,
+            "tips": [{"x": x, "y": y, "covered": i in covered, "by": "haiku"}
+                     for i, (x, y) in enumerate(tips)],
+            "reasons": ["unsure"] if state == "open" else []}
+
+
+def test_score_counts_exact_missed_extra_and_far():
+    truth = {1: [(40, 40), (90, 60)], 2: [(40, 40), (90, 60)], 3: [(40, 40)],
+             4: [(40, 40)], 5: [(40, 40)]}
+    lines = [_line(1, [(91, 60), (40, 43)], covered=(0, 1)),  # exact
+             _line(2, [(40, 40)], covered=(0,)),  # one missed
+             _line(3, [(40, 40), (140, 80)], covered=(1,)),  # one extra
+             _line(4, [(47, 40)], covered=(0,)),  # too far
+             _line(5, [], state="open")]
+    result = autolabeltest.score(lines, truth, {7: 11})
+    assert (result["pictures"], result["labelled"], result["exact"]) == (5, 4, 1)
+    assert (result["covered"], result["covered_exact"]) == (5, 3)
+    assert sorted(result["errors_px"]) == [0, 0, 1, 3]
+    assert result["wrong"] == [(3, 11, 2), (3, 11, 3), (3, 11, 4)]
+
+
+def test_two_tips_on_one_click_are_not_both_right():
+    result = autolabeltest.score([_line(1, [(40, 40), (41, 40)], covered=(0, 1))],
+                                 {1: [(40, 40)]}, {7: 1})
+    assert result["exact"] == 0 and result["covered_exact"] == 1 and result["errors_px"] == [0]
+
+
+def _label(run, ids, tips=TIPS, seen=True):
+    """The owner labels every picture of a round: dart i on its own picture."""
+    for i, dart in enumerate(ids):
+        run.click(dart, dart, tips[i], seen)
+
+
+def _files(run):
+    return {p.name: p.read_bytes() for p in run.dir.iterdir() if p.is_file()}
+
+
+def test_test_mode_writes_no_labels_but_keeps_the_answers(run):
+    _label(run, run.round())
+    before = _files(run)
+    assert run("--test", "3") == 0, run.said
+    after = _files(run)
+    assert after.pop("auto_answers.jsonl")
+    assert after == before  # no labels file, no sheet, the record and the clicks as they were
+    assert len(run.answers()) == 6
+    assert "3 pictures from 1 round you have labelled, as if nobody had" in run.said
+    assert "(the tip model may have been trained on these pictures)" in run.said
+    assert "labelled automatically: 3 of 3" in run.said
+    assert "exactly right: 3 of 3 (100.0%)" in run.said
+    assert "covered tips: 0" in run.said
+    assert "distance from your click: middle " in run.said
+    assert "left open: 0\n" in run.said
+    assert "wrong:" not in run.said
+    assert run.said.endswith(" spent")
+
+
+def test_test_mode_does_not_see_the_owners_clicks(run):
+    ids = run.round()
+    _label(run, ids)
+    run.proposals = {}  # the tip model finds nothing
+    assert run("--test", "3") == 0, run.said
+    assert run.proposed == [run.names()]
+    assert "tip" not in run.client.calls
+    assert "labelled automatically: 0 of 3" in run.said
+    assert "exactly right: 0 of 0\n" in run.said
+    assert "no darts found: 3" in run.said
+    assert "distance from your click" not in run.said
+
+
+def test_test_mode_reports_each_wrong_picture_and_why_others_stayed_open(run):
+    ids = run.round()
+    _label(run, ids)
+    # the model puts dart 1 far from the click from the second picture on, and
+    # the third round of looks finds a blue (hidden) dot
+    moved = (90, 75)
+    run.draw(run.names()[1], [(TIPS[0], RED), (moved, RED)])
+    run.proposals[run.names()[1]] = [(*TIPS[0], 0.9), (*moved, 0.9)]
+    run.draw(run.names()[2], [(TIPS[0], RED), (TIPS[1], RED), (TIPS[2], BLUE)])
+    assert run("--test", "3") == 0, run.said
+    assert "labelled automatically: 2 of 3" in run.said
+    assert "exactly right: 1 of 2 (50.0%)" in run.said
+    assert "left open: 1 (hidden 1)" in run.said
+    assert ("wrong: session 1 round 1, picture 2 of 3, /?label=1: 2 tips, you clicked 2; "
+            "1 missing, 1 extra, largest distance 15.0 px") in run.said
+
+
+def test_test_mode_uses_only_rounds_whose_every_picture_is_labelled(run):
+    whole = run.round()
+    _label(run, whole)
+    part = run.round()
+    _label(run, part[:2])
+    guessed = run.round()
+    _label(run, guessed[:2])
+    run.click(guessed[2], guessed[2], TIPS[2], seen=False)
+    run.round()  # nothing clicked
+    assert run("--test", "100") == 0, run.said
+    assert run.proposed == [run.names(1)]
+    assert "3 pictures from 1 round you have labelled" in run.said
+
+
+def test_test_mode_takes_rounds_with_a_covered_tip_first(run):
+    for _ in range(6):
+        _label(run, run.round())
+    ids = run.round()
+    name = run.names(7)[2]
+    run.draw(name, [(TIPS[1], RED), (TIPS[2], RED)], over=[TIPS[0]])
+    run.proposals[name] = [(*TIPS[1], 0.9), (*TIPS[2], 0.9)]
+    _label(run, ids)
+    assert run("--test", "6") == 0, run.said
+    assert len(run.proposed[0]) == 6 and set(run.names(7)) <= set(run.proposed[0])
+    assert "covered tips: 1, right: 1" in run.said
+
+
+def test_test_mode_takes_covered_rounds_for_half_only(run):
+    for _ in range(4):
+        ids = run.round()
+        name = run.names(ids[0] // 3 + 1)[2]
+        run.draw(name, [(TIPS[1], RED), (TIPS[2], RED)], over=[TIPS[0]])
+        _label(run, ids)
+    plain = run.round()
+    _label(run, plain)
+    assert run("--test", "6", "--dry-run") == 0, run.said
+    assert set(run.names(5)) <= set(run.proposed[0]) and len(run.proposed[0]) == 6
+
+
+def test_test_mode_fills_up_with_covered_rounds_when_there_is_nothing_else(run):
+    for round_id in (1, 2):
+        ids = run.round()
+        name = run.names(round_id)[2]
+        run.draw(name, [(TIPS[1], RED), (TIPS[2], RED)], over=[TIPS[0]])
+        _label(run, ids)
+    assert run("--test", "6", "--dry-run") == 0, run.said
+    assert len(run.proposed[0]) == 6
+
+
+def test_test_mode_asks_before_spending_and_keeps_to_the_limit(run):
+    _label(run, run.round())
+    asked = []
+    assert run("--test", "3", "--limit", "2", ask=lambda q: asked.append(q) or "n") == 0
+    assert asked == ["about $0.01, limit $2.00. Go ahead? [y/N] "] and not run.client.calls
+    assert "exactly right" not in run.said
+    assert run("--test", "3", "--limit", "0.0038") == 1, run.said
+    assert "spending limit" in run.said
+    assert "labelled automatically: 0 of 0" in run.said
+    assert "3 pictures got no answer and are not counted" in run.said
+
+
+def test_test_mode_counts_a_picture_that_cannot_be_read(run):
+    ids = run.round()
+    _label(run, ids)
+    (run.frames / run.names()[0]).write_bytes(b"broken")
+    assert run("--test", "3") == 0, run.said
+    assert "labelled automatically: 2 of 2" in run.said
+    assert "1 picture could not be read and is not counted" in run.said
+
+
+def test_test_mode_with_nothing_labelled(run):
+    run.round()
+    assert run("--test", "3") == 0
+    assert "No round has every picture labelled by you" in run.said
+    assert not run.client.calls and not run.proposed
+
+
+def test_test_and_session_do_not_go_together(run):
+    run.round()
+    assert run("--test", "3", "--session", str(run.session)) == 2
+    assert run.text == ["--test cannot be used together with --session."]
+    assert not run.proposed
+
+
+@pytest.mark.parametrize("n", ["0", "-1", "two"])
+def test_test_needs_at_least_one_picture(run, n):
+    assert run("--test", n) == 2
+    assert not run.proposed

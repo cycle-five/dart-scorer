@@ -2,7 +2,9 @@
 
 The tip model proposes points, Claude checks them within a spending limit, the
 rules in `autolabels` decide, and the result goes into `auto_labels.jsonl`. The
-dart record and the owner's label files are only read.
+dart record and the owner's label files are only read. `--test N` does the same
+on pictures the owner has clicked, as if nobody had, writes no labels and says
+how often it was right (`autolabeltest` chooses the pictures and compares).
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import random
 import sqlite3
 import threading
@@ -23,7 +26,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from . import autocheck  # first: it sets the Qt platform before cv2 is imported
-from . import autolabels, config, dartlabels, playlabels, record
+from . import autolabels, autolabeltest, config, dartlabels, playlabels, record
 from .weights import WeightsError, file_sha256
 
 import cv2
@@ -287,6 +290,46 @@ def _write_sheet(path: Path, lines: list[dict], rounds: list[dict], db_dir: Path
     return len(tiles) if cv2.imwrite(str(path), sheet) else 0
 
 
+# -- measuring itself ---------------------------------------------------------
+
+def _report_test(lines: list[dict], rounds: list[dict], truth: dict, tally: Counter,
+                 spent: float, out) -> None:
+    result = autolabeltest.score(lines, truth, {r["id"]: r["number"] for r in rounds})
+    out(f"{_n(len(truth), 'picture')} from {_n(len(rounds), 'round')} you have labelled, "
+        "as if nobody had")
+    out("(the tip model may have been trained on these pictures)")
+    labelled, exact = result["labelled"], result["exact"]
+    out(f"labelled automatically: {labelled} of {result['pictures']}")
+    share = f" ({exact / labelled:.1%})" if labelled else ""
+    out(f"exactly right: {exact} of {labelled}{share}")
+    right = f", right: {result['covered_exact']}" if result["covered"] else ""
+    out(f"covered tips: {result['covered']}{right}")
+    if result["errors_px"]:
+        middle, most = np.percentile(result["errors_px"], [50, 90])
+        out(f"distance from your click: middle {middle:.1f} px, 9 in 10 within {most:.1f} px")
+    # an open picture is counted under its first reason
+    why = Counter(line["reasons"][0] for line in lines if line["state"] == "open")
+    listed = ", ".join(f"{r} {why[r]}" for r in autolabels.REASONS if why[r])
+    out(f"left open: {why.total()}" + (f" ({listed})" if listed else ""))
+    nothing = sum(line["state"] == "no_darts" for line in lines)
+    if nothing:
+        out(f"no darts found: {nothing}")
+    for count, what in ((tally["unreadable"], "could not be read"),
+                        (tally["unanswered"], "got no answer")):
+        if count:
+            out(f"{_n(count, 'picture')} {what} and {'is' if count == 1 else 'are'} not counted")
+    by_picture = {line["picture"]: line for line in lines}
+    order = {r["id"]: [p["picture"] for p in dartlabels.pictures(r)] for r in rounds}
+    for session, number, picture in result["wrong"]:
+        line = by_picture[picture]
+        pictures = order[line["round_id"]]
+        out(f"wrong: session {session} round {number}, "
+            f"picture {pictures.index(picture) + 1} of {len(pictures)}, "
+            f"/?label={line['round_id']}: "
+            f"{autolabeltest.differences(line, truth[picture])}")
+    out(f"{_money(spent)} spent")
+
+
 # -- the command --------------------------------------------------------------
 
 def _scorer_running(port: int) -> bool:
@@ -325,6 +368,13 @@ def _limit(text: str) -> float:
     return value
 
 
+def _pictures(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="autolabel",
@@ -338,6 +388,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true", help="do not ask before spending")
     p.add_argument("--dry-run", action="store_true", help="only estimate; write nothing")
     p.add_argument("--session", type=int, metavar="ID", help="only this session")
+    p.add_argument("--test", type=_pictures, metavar="N",
+                   help="measure on about N pictures you have labelled, as if you had not; "
+                        "writes no labels")
     return p
 
 
@@ -397,6 +450,9 @@ def main(argv: Sequence[str] | None = None, *, client=None, propose=None,
         args = _parser().parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
+    if args.test is not None and args.session is not None:
+        out("--test cannot be used together with --session.")
+        return 2
     db = Path(args.db or config.RECORD_DB_PATH)
     weights = [Path(w) for w in args.weights or [config.TIP_WEIGHTS_PATH]]
     for path in weights:
@@ -424,7 +480,16 @@ def main(argv: Sequence[str] | None = None, *, client=None, propose=None,
         person = (dartlabels.read(dartlabels.labels_path_for(db)),
                   playlabels.read_labels(playlabels.labels_path_for(db)))
         labels_path = autolabels.labels_path_for(db)
-        auto = autolabels.read(labels_path)
+        if args.test is None:
+            auto = autolabels.read(labels_path)
+        else:
+            rounds, truth = autolabeltest.choose(rounds, person, db.parent, args.test)
+            if not rounds:
+                out("No round has every picture labelled by you, without a guessed tip: "
+                    "nothing to measure on.")
+                return 0
+            # as if nobody had labelled anything, by hand or by this command
+            person, auto = (dartlabels.read(os.devnull), {}), {}
         asker = autocheck.Asker(client or _Client(),
                                 autocheck.Answers(autolabels.answers_path_for(db)), args.limit)
         tally: Counter = Counter()
@@ -433,8 +498,11 @@ def main(argv: Sequence[str] | None = None, *, client=None, propose=None,
                            partial(_confirm, args, out, ask), tally=tally)
         if lines is None:
             return 0
-        autolabels.append(labels_path, lines, auto)
-        _report(lines, rounds, db.parent, tally, asker, out)
+        if args.test is None:
+            autolabels.append(labels_path, lines, auto)
+            _report(lines, rounds, db.parent, tally, asker, out)
+        else:
+            _report_test(lines, rounds, truth, tally, asker.spent, out)
         if asker.stopped:
             out(asker.stopped)
             return 1
