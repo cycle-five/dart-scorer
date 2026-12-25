@@ -307,12 +307,38 @@ def _write_sheet(path: Path, lines: list[dict], rounds: list[dict], db_dir: Path
 
 # -- measuring itself ---------------------------------------------------------
 
-def _report_test(lines: list[dict], rounds: list[dict], truth: dict, tally: Counter,
+def _left_out(left_out: Counter, out) -> None:
+    if left_out:
+        why = ", ".join(f"{reason} {left_out[reason]}"
+                        for _, reason in autolabeltest.LEFT_OUT if left_out[reason])
+        out(f"rounds with your clicks left out: {left_out.total()} ({why})")
+
+
+def _report_test(lines: list[dict], choice: autolabeltest.Choice, tally: Counter,
                  asker: autocheck.Asker, out) -> None:
-    result = autolabeltest.score(lines, truth, {r["id"]: r["number"] for r in rounds})
+    rounds, truth = choice.rounds, choice.truth
+    result = autolabeltest.score(lines, truth, {r["id"]: r["number"] for r in rounds},
+                                 choice.guessed.keys())
+    by_picture = {line["picture"]: line for line in lines}
+    order = {r["id"]: [p["picture"] for p in dartlabels.pictures(r)] for r in rounds}
+
+    def describe(place) -> str:
+        session, number, picture = place
+        line = by_picture[picture]
+        pictures = order[line["round_id"]]
+        return (f"session {session} round {number}, "
+                f"picture {pictures.index(picture) + 1} of {len(pictures)}, "
+                f"/?label={line['round_id']}: "
+                f"{autolabeltest.differences(line, truth[picture])}")
+
     out(f"{_n(len(truth), 'picture')} from {_n(len(rounds), 'round')} you have labelled, "
         "as if nobody had")
     out("(the tip model may have been trained on these pictures)")
+    out("(rounds with a covered tip were picked on purpose, up to half, so this is not the "
+        "rate to expect over all pictures)")
+    _left_out(choice.left_out, out)
+    if asker.stopped:
+        out("The run stopped early: these figures are partial.")
     labelled, exact = result["labelled"], result["exact"]
     out(f"labelled automatically: {labelled} of {result['pictures']}")
     share = f" ({exact / labelled:.1%})" if labelled else ""
@@ -322,28 +348,30 @@ def _report_test(lines: list[dict], rounds: list[dict], truth: dict, tally: Coun
     if result["errors_px"]:
         middle, most = np.percentile(result["errors_px"], [50, 90])
         out(f"distance from your click: middle {middle:.1f} px, 9 in 10 within {most:.1f} px")
-    # an open picture is counted under its first reason
-    why = Counter(line["reasons"][0] for line in lines if line["state"] == "open")
+    why = result["open"]
     listed = ", ".join(f"{r} {why[r]}" for r in autolabels.REASONS if why[r])
     out(f"left open: {why.total()}" + (f" ({listed})" if listed else ""))
-    nothing = sum(line["state"] == "no_darts" for line in lines)
-    if nothing:
-        out(f"no darts found: {nothing}")
+    if result["no_darts"]:
+        wrong = result["no_darts_wrong"]
+        out(f"no darts found: {result['no_darts']}"
+            + (f", wrong where you clicked darts: {wrong}" if wrong else ""))
     for count, what in ((tally["unreadable"], "could not be read"),
                         (tally["unanswered"], "got no answer")):
         if count:
             out(f"{_n(count, 'picture')} {what} and {'is' if count == 1 else 'are'} not counted")
     if tally["unanswered"] and not asker.stopped:
         out(_why(asker))
-    by_picture = {line["picture"]: line for line in lines}
-    order = {r["id"]: [p["picture"] for p in dartlabels.pictures(r)] for r in rounds}
-    for session, number, picture in result["wrong"]:
-        line = by_picture[picture]
-        pictures = order[line["round_id"]]
-        out(f"wrong: session {session} round {number}, "
-            f"picture {pictures.index(picture) + 1} of {len(pictures)}, "
-            f"/?label={line['round_id']}: "
-            f"{autolabeltest.differences(line, truth[picture])}")
+    for place in result["wrong"]:
+        out(f"wrong: {describe(place)}")
+    hidden = result["hidden"]
+    if hidden["pictures"]:
+        nothing = hidden["no_darts"]
+        out(f"tips that were never visible: {_n(hidden['pictures'], 'picture')}; "
+            f"left open (right): {hidden['open']}; labelled anyway: {len(hidden['labelled'])}"
+            + (f"; said no darts: {len(nothing)}" if nothing else ""))
+        for place in hidden["labelled"] + nothing:
+            points = " ".join(f"({x:.0f}, {y:.0f})" for x, y in choice.guessed[place[2]])
+            out(f"  {describe(place)}; you guessed {points}")
     out(f"{_money(asker.spent)} spent")
 
 
@@ -516,10 +544,11 @@ def main(argv: Sequence[str] | None = None, *, client=None, propose=None,
         if args.test is None:
             auto = autolabels.read(labels_path)
         else:
-            rounds, truth = autolabeltest.choose(rounds, person, db.parent, args.test)
+            choice = autolabeltest.choose(rounds, person, db.parent, args.test)
+            rounds = choice.rounds
             if not rounds:
-                out("No round has every picture labelled by you, without a guessed tip: "
-                    "nothing to measure on.")
+                _left_out(choice.left_out, out)
+                out("No round has every picture labelled by you: nothing to measure on.")
                 return 0
             # as if nobody had labelled anything, by hand or by this command
             person, auto = (dartlabels.read(os.devnull), {}), {}
@@ -536,7 +565,7 @@ def main(argv: Sequence[str] | None = None, *, client=None, propose=None,
             autolabels.append(labels_path, lines, auto)
             _report(lines, rounds, db.parent, tally, asker, out)
         else:
-            _report_test(lines, rounds, truth, tally, asker, out)
+            _report_test(lines, choice, tally, asker, out)
         if asker.stopped:
             out(asker.stopped)
             return 1

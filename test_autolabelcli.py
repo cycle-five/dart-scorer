@@ -756,6 +756,31 @@ def test_score_counts_exact_missed_extra_and_far():
     assert (result["covered"], result["covered_exact"]) == (5, 3)
     assert sorted(result["errors_px"]) == [0, 0, 1, 3]
     assert result["wrong"] == [(3, 11, 2), (3, 11, 3), (3, 11, 4)]
+    assert result["open"] == {"unsure": 1}
+
+
+def test_score_keeps_hidden_tips_out_of_the_figures():
+    truth = {i: [(40, 40)] for i in range(1, 6)} | {6: []}
+    lines = [_line(1, [(40, 40)]), _line(2, [(40, 40)], covered=(0,)),
+             _line(3, [], state="open"), _line(4, [], state="no_darts"),
+             _line(5, [], state="no_darts"), _line(6, [], state="no_darts")]
+    result = autolabeltest.score(lines, truth, {7: 11}, {2, 3, 4})
+    assert (result["pictures"], result["labelled"], result["exact"]) == (3, 1, 1)
+    assert result["covered"] == 0 and result["errors_px"] == [0] and result["open"] == {}
+    # no darts where the owner clicked one is wrong; where they clicked none it is not
+    assert (result["no_darts"], result["no_darts_wrong"]) == (2, 1)
+    assert result["wrong"] == [(3, 11, 5)]
+    assert result["hidden"] == {"pictures": 3, "open": 1, "labelled": [(3, 11, 2)],
+                                "no_darts": [(3, 11, 4)]}
+
+
+def test_differences_name_the_points_and_mark_the_covered_ones():
+    line = _line(1, [(40, 40), (90, 75), (141, 80)], covered=(1,))
+    assert autolabeltest.differences(line, [(40, 40), (90, 60)]) == (
+        "3 tips, you clicked 2; 1 missing (90, 60), 2 extra (90, 75) covered (141, 80), "
+        "largest distance 15.0 px")
+    assert autolabeltest.differences(_line(1, []), [(40.4, 39.6)]) == (
+        "0 tips, you clicked 1; 1 missing (40, 40), 0 extra")
 
 
 def test_two_tips_on_one_click_are_not_both_right():
@@ -802,7 +827,9 @@ def test_test_mode_does_not_see_the_owners_clicks(run):
     assert "tip" not in run.client.calls
     assert "labelled automatically: 0 of 3" in run.said
     assert "exactly right: 0 of 0\n" in run.said
-    assert "no darts found: 3" in run.said
+    assert "no darts found: 3, wrong where you clicked darts: 3\n" in run.said
+    assert ("wrong: session 1 round 1, picture 1 of 3, /?label=1: 0 tips, you clicked 1; "
+            "1 missing (40, 40), 0 extra") in run.said
     assert "distance from your click" not in run.said
 
 
@@ -820,7 +847,7 @@ def test_test_mode_reports_each_wrong_picture_and_why_others_stayed_open(run):
     assert "exactly right: 1 of 2 (50.0%)" in run.said
     assert "left open: 1 (hidden 1)" in run.said
     assert ("wrong: session 1 round 1, picture 2 of 3, /?label=1: 2 tips, you clicked 2; "
-            "1 missing, 1 extra, largest distance 15.0 px") in run.said
+            "1 missing (90, 60), 1 extra (90, 75), largest distance 15.0 px") in run.said
 
 
 def test_test_mode_uses_only_rounds_whose_every_picture_is_labelled(run):
@@ -833,8 +860,9 @@ def test_test_mode_uses_only_rounds_whose_every_picture_is_labelled(run):
     run.click(guessed[2], guessed[2], TIPS[2], seen=False)
     run.round()  # nothing clicked
     assert run("--test", "100") == 0, run.said
-    assert run.proposed == [run.names(1)]
-    assert "3 pictures from 1 round you have labelled" in run.said
+    assert run.proposed == [run.names(3) + run.names(1)]  # not the part or the unclicked one
+    assert "6 pictures from 2 rounds you have labelled" in run.said
+    assert "rounds with your clicks left out: 1 (a picture not labelled 1)\n" in run.said
 
 
 def test_test_mode_takes_rounds_with_a_covered_tip_first(run):
@@ -882,6 +910,88 @@ def test_test_mode_asks_before_spending_and_keeps_to_the_limit(run):
     assert "spending limit" in run.said
     assert "labelled automatically: 0 of 0" in run.said
     assert "3 pictures got no answer and are not counted" in run.said
+
+
+def _guessed_round(run, colour):
+    """A labelled round whose third tip the owner could only guess; `colour` is its dot."""
+    ids = run.round(colours=[RED, RED, colour])
+    for i, dart in enumerate(ids):
+        run.draw(run.names(ids[0] // 3 + 1)[i], list(zip(TIPS[:i + 1], [RED, RED, colour])))
+    _label(run, ids[:2])
+    run.click(ids[2], ids[2], TIPS[2], seen=False)
+    return ids
+
+
+def test_test_mode_runs_guessed_rounds_on_top_and_reports_them_apart(run):
+    _label(run, run.round())
+    _label(run, run.round())
+    _guessed_round(run, BLUE)
+    assert run("--test", "1") == 0, run.said
+    assert len(run.proposed[0]) == 6 and set(run.names(3)) <= set(run.proposed[0])
+    assert "6 pictures from 2 rounds you have labelled" in run.said
+    # the guessed round's two earlier pictures are ordinary ones
+    assert "labelled automatically: 5 of 5" in run.said
+    assert "exactly right: 5 of 5 (100.0%)" in run.said
+    assert "left open: 0\n" in run.said
+    assert ("tips that were never visible: 1 picture; left open (right): 1; "
+            "labelled anyway: 0\n") in run.said
+    assert "wrong:" not in run.said
+    assert "rounds with your clicks left out" not in run.said
+
+
+def test_test_mode_lists_a_hidden_tip_labelled_anyway(run):
+    _guessed_round(run, RED)  # the fake Claude takes it for visible
+    assert run("--test", "3") == 0, run.said
+    assert "labelled automatically: 2 of 2" in run.said
+    assert ("tips that were never visible: 1 picture; left open (right): 0; "
+            "labelled anyway: 1\n"
+            "  session 1 round 1, picture 3 of 3, /?label=1: 3 tips, you clicked 3; "
+            "0 missing, 0 extra, largest distance ") in run.said
+    assert "; you guessed (140, 80)\n" in run.said
+
+
+def test_test_mode_says_why_rounds_were_left_out(run):
+    skipped = run.round()
+    _label(run, skipped)
+    round_ = record.read_label_rounds(run.db)[-1]
+    dartlabels.save(run.dir / "dart_labels.jsonl", round_, skipped[1],
+                    {"width": WIDTH, "height": HEIGHT, "darts": [], "picture": "excluded"})
+    part = run.round()
+    _label(run, part[:1])
+    run.round()  # nothing clicked: not a round with clicks
+    assert run("--test", "3") == 0, run.said
+    assert ("rounds with your clicks left out: 2 (a picture not labelled 1, "
+            "a picture skipped 1)") in run.said
+    assert "nothing to measure on" in run.said and not run.proposed
+
+
+def test_test_mode_says_the_figures_are_partial_after_a_stop(run):
+    _label(run, run.round())
+    assert run("--test", "3", "--limit", "0.0038") == 1, run.said
+    assert "these figures are partial" in run.said
+    assert run("--test", "3") == 0, run.said
+    assert "partial" not in run.said
+
+
+def test_test_mode_says_covered_rounds_were_picked(run):
+    _label(run, run.round())
+    assert run("--test", "3") == 0, run.said
+    assert "rounds with a covered tip were picked on purpose, up to half" in run.said
+    assert "not the rate to expect over all pictures" in run.said
+
+
+def test_test_mode_measures_pictures_that_already_have_an_automatic_label(run):
+    _label(run, run.round())
+    ids = run.round()
+    assert run() == 0, run.said  # labels the unclicked round
+    _label(run, ids)
+    before = run.lines()
+    assert set(before) == set(ids)
+    run.proposed.clear()
+    assert run("--test", "100") == 0, run.said
+    assert run.proposed == [run.names(2) + run.names(1)]
+    assert "labelled automatically: 6 of 6" in run.said
+    assert run.lines() == before
 
 
 def test_test_mode_counts_a_picture_that_cannot_be_read(run):
