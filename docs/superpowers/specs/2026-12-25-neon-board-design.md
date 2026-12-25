@@ -1,6 +1,6 @@
 # The neon board, and the light under the dart: design
 
-Date: 2026-12-25. Version 0.21.0, after `--darts` (0.20.0). Waits for the owner's approval.
+Date: 2026-12-25. Version 0.21.0, after `--darts` (0.20.0). Approved by the owner on 2026-12-25.
 
 ## Why
 
