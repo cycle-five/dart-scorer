@@ -1161,3 +1161,15 @@ def test_hfhub_commit_passes_the_parent(tmp_path):
     assert api_kwargs["parent_commit"] == "abc123"
     hub.commit({"a": b"1"}, "m", None)
     assert api_kwargs["parent_commit"] is None
+
+
+def test_train_tip_counts_jpeg_pictures_too(tmp_path, monkeypatch, capsys):
+    data = _tip_dataset(tmp_path, monkeypatch)
+    _stub_ultralytics(monkeypatch)
+    for split, names in (("train", ("a.png", "b.jpg", "c.jpg")), ("val", ("d.jpg",))):
+        (data / split / "images").mkdir(parents=True)
+        for name in names:
+            (data / split / "images" / name).write_bytes(b"x")
+    monkeypatch.setattr(weights, "write_trained_on", lambda *a, **k: None)
+    train.train_tip(epochs=1)
+    assert "Tip dataset: 3 train / 1 val frames" in capsys.readouterr().out
