@@ -85,6 +85,22 @@ saved picture can test. The rule was also chosen on these same pictures.
 
    A `hidden` dart whose box is cut off by the picture's edge and whose tip lies
    beyond the board's rim is dropped, as for tips today.
+   **No dart too many** (added 2026-12-25, after the model for play was tried on
+   sessions 71 and 72). Where two darts lie close together the whole-dart model can
+   see a third across them: the flight of one, with a guessed tip on the barrel of
+   the other. It holds as still as a real dart. In 1 picture of 20 that would have
+   been a false dart. So:
+   - a sure lone tip also takes a `hidden` dart whose tail could be its own: 60 to
+     195 px away and within 40 degrees of the usual lean (36 degrees below level, to
+     the right); of several the one nearest to the usual length, 118 px;
+   - what is still `hidden` after that and has its guess within 20 px of another
+     dart's seen tip is dropped. The tracker, too, takes a hidden dart within 20 px
+     of a scored dart's tip for that dart.
+
+   With both rules none was left in sessions 71 and 72 (177 pictures, 10 before) and
+   two in 66 to 69 (338 pictures); missed tips stayed at 1 and 1 against 4 and 1 for
+   the tip model alone.
+
 5. **Holding still.** 6 pictures, as today. A `hidden` dart needs 30, so that
    a tip lost for a moment, or a dart just landing, is not guessed at. A dart with a
    tail may be missing from two pictures in a row without starting again, and its
