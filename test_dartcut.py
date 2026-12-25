@@ -208,14 +208,78 @@ def test_small_holes_are_closed():
     assert alpha_at(out, flight) == 255
 
 
-def test_a_change_beside_the_shaft_is_left_out():
+def beside(tip, tail, along, off):
+    """A point `along` the way from tip to tail and `off` pixels to the lower left."""
+    t, q = np.array(tip, float), np.array(tail, float)
+    d = q - t
+    side = np.array([-d[1], d[0]]) / np.linalg.norm(d)
+    return tuple(int(v) for v in t + d * along + side * off)
+
+
+def test_a_patch_that_belongs_to_no_dart_is_not_shown():
     frame = add_dart(board(), TIP, TAIL)
-    mid = np.array(TIP) + (np.array(TAIL) - np.array(TIP)) * 0.3
-    side = np.array([-70.0, 90.0]) / math.hypot(70, 90)
-    far = tuple(int(v) for v in mid + side * (config.CUT_NEAR_SHAFT_PX + 14))
+    far = beside(TIP, TAIL, 0.3, 34)       # a 24 px gap: more than is bridged
     cv2.circle(frame, far, 6, RED, -1)
     out, _ = cut(frame, board(), [dart(1, TIP, TAIL)], lean)
     assert alpha_at(out, far) == 0
+
+
+def test_the_whole_patch_is_shown_however_far_from_the_line():
+    frame = add_dart(board(), TIP, TAIL)
+    end = beside(TIP, TAIL, 0.3, 60)
+    cv2.line(frame, beside(TIP, TAIL, 0.3, 0), end, RED, 5)
+    out, _ = cut(frame, board(), [dart(1, TIP, TAIL)], lean)
+    assert alpha_at(out, beside(TIP, TAIL, 0.3, 55)) == 255
+
+
+def test_a_flight_is_not_cut_off_when_the_direction_is_only_guessed():
+    steep = (70.0, 170.0)                   # 51 degrees off the usual lean
+    frame = add_dart(board(), TIP, steep)
+    out, looks = cut(frame, board(), [dart(1, TIP)], lean)
+    assert looks[1].tail == lean(TIP)
+    t, q = np.array(TIP), np.array(steep)
+    assert alpha_at(out, beside(TIP, steep, 0.84, 12)) == 255
+    assert alpha_at(out, t + (q - t) * 0.98) == 255
+
+
+def test_thin_lines_from_a_shifted_board_are_not_part_of_the_patch():
+    # A pixel of camera movement leaves the wires as lines that run into the dart.
+    frame = add_dart(board(), TIP, TAIL)
+    start, end = beside(TIP, TAIL, 0.4, 0), beside(TIP, TAIL, 0.4, 80)
+    cv2.line(frame, start, end, (230, 230, 230), 1)
+    out, _ = cut(frame, board(), [dart(1, TIP, TAIL)], lean)
+    assert alpha_at(out, beside(TIP, TAIL, 0.4, 40)) == 0
+    assert alpha_at(out, beside(TIP, TAIL, 0.4, 0)) == 255
+
+
+def test_a_break_in_the_patch_is_shown_past():
+    frame = add_dart(board(), TIP, TAIL)
+    gap = np.zeros(frame.shape[:2], np.uint8)
+    cv2.line(gap, beside(TIP, TAIL, 0.45, 20), beside(TIP, TAIL, 0.45, -20), 255, 9)
+    frame[gap > 0] = board()[gap > 0]
+    out, _ = cut(frame, board(), [dart(1, TIP)], lean)
+    assert alpha_at(out, beside(TIP, TAIL, 0.84, 8)) == 255
+    assert alpha_at(out, beside(TIP, TAIL, 0.45, 0)) == 0      # the break itself stays clear
+
+
+def test_the_patch_ends_at_the_reach_from_the_tip():
+    frame = board()
+    far = (60.0 + 0.8 * 250, 60.0 + 0.6 * 250)
+    cv2.line(frame, (60, 60), (int(far[0]), int(far[1])), (130, 120, 110), 7)
+    out, _ = cut(frame, board(), [dart(1, TIP)], lean)
+    reach = config.CUT_REACH_PX
+    assert alpha_at(out, (60 + 0.8 * (reach - 4), 60 + 0.6 * (reach - 4))) == 255
+    assert alpha_at(out, (60 + 0.8 * (reach + 5), 60 + 0.6 * (reach + 5))) == 0
+
+
+def test_a_given_tail_shows_a_patch_on_its_line_that_misses_the_tip():
+    frame = board()
+    middle = beside(TIP, TAIL, 0.7, 0)
+    cv2.circle(frame, middle, 9, RED, -1)
+    out, _ = cut(frame, board(), [dart(1, TIP, TAIL)], lean)
+    assert alpha_at(out, middle) == 255
+    out, _ = cut(frame, board(), [dart(1, TIP)], lean)
+    assert not out.any()
 
 
 def test_a_brightness_shift_of_the_whole_picture_is_nothing():
@@ -258,9 +322,9 @@ def test_the_given_tail_is_used():
 
 
 def test_the_tail_is_found_from_the_changed_patch():
-    frame = add_dart(board(), TIP, (80.0, 170.0))   # not the usual lean
+    frame = add_dart(board(), TIP, (105.0, 160.0))   # 32 degrees off the usual lean
     _, looks = cut(frame, board(), [dart(1, TIP)], lean)
-    assert math.dist(looks[1].tail, (80.0, 170.0)) < 14
+    assert math.dist(looks[1].tail, (105.0, 160.0)) < 14
 
 
 def test_a_patch_a_few_pixels_from_the_tip_still_counts():
@@ -306,12 +370,26 @@ def test_the_usual_lean_when_nothing_touches_the_tip():
     assert looks[1].tail == lean((40.0, 40.0))
 
 
-@pytest.mark.parametrize("tail", [(84.0, 72.0), (260.0, 220.0)])   # about 27 px, 256 px
-def test_the_usual_lean_when_the_patch_is_too_short_or_too_long(tail):
+def test_the_usual_lean_when_the_patch_is_too_short():
     frame = board()
-    cv2.line(frame, (60, 60), (int(tail[0]), int(tail[1])), (130, 120, 110), 6)
+    cv2.line(frame, (60, 60), (84, 72), (130, 120, 110), 6)    # about 27 px
     _, looks = cut(frame, board(), [dart(1, TIP)], lean)
     assert looks[1].tail == lean(TIP)
+
+
+def test_the_far_end_is_looked_for_only_within_the_tails_reach():
+    frame = board()
+    cv2.line(frame, (60, 60), (260, 210), (130, 120, 110), 6)  # 250 px
+    _, looks = cut(frame, board(), [dart(1, TIP)], lean)
+    reach = config.CUT_TAIL_REACH_PX
+    assert reach * 0.85 <= math.dist(TIP, looks[1].tail) <= reach
+
+
+def test_a_change_off_the_usual_lean_does_not_pull_the_tail():
+    frame = add_dart(board(), TIP, TAIL)
+    cv2.line(frame, (60, 60), (50, 190), (130, 120, 110), 7)   # joined, and farther out
+    _, looks = cut(frame, board(), [dart(1, TIP)], lean)
+    assert math.dist(looks[1].tail, TAIL) < 14
 
 
 def test_a_found_tail_past_another_darts_tip_is_not_used():

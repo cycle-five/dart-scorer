@@ -18,10 +18,11 @@ import numpy as np
 from dartscorer import config
 from dartscorer.roundpicture import differs, small
 
-TIP_TOUCH_PX = 8          # a changed patch this near the tip is the dart's
-TAIL_LENGTH_PX = (40, 200)  # a found tail outside this is not one dart
+TIP_TOUCH_PX = 8          # a changed patch this near the tip, or a given line, is the dart's
+TAIL_SHORTEST_PX = 40     # a found tail nearer the tip than this is not a dart's
 TAIL_FAR_SHARE = 0.85     # the pixels this far out, of the farthest, give the tail
-TAIL_GAP_PX = 12          # a break this wide (a thin shaft over black) is still one patch
+WIRE_PX = 5               # changes thinner than this are not a dart
+GAP_PX = 12               # a break this wide (a thin shaft over black) is still one patch
 OTHER_TIP_PX = 12         # another tip this near the line: the patch ran into that dart
 
 HUE_APART_DEG = 36
@@ -102,19 +103,28 @@ def cut(frame, empty, darts: list[Seen], lean: Callable[[tuple], tuple]) -> tupl
     if not darts:
         return out, {}
     changed = _changed(frame, empty)
-    tails = {d.id: d.tail if d.tail is not None else _tail(changed, d, darts, lean) for d in darts}
+    patches = _patches(changed)
+    tails = {d.id: d.tail if d.tail is not None else _tail(patches, d, darts, lean) for d in darts}
     flights = {d.id: _along(d.tip, tails[d.id], config.CUT_FLIGHT_AT) for d in darts}
 
-    near = np.zeros((height, width), np.uint8)
+    # The whole patch, not a shape round the direction: a guessed one cuts flights off.
+    own = np.zeros((height, width), np.uint8)
+    reach = np.empty_like(own)
     for d in darts:
-        cv2.line(near, _pixel(d.tip), _pixel(tails[d.id]), 255, 2 * config.CUT_NEAR_SHAFT_PX)
-        cv2.circle(near, _pixel(flights[d.id]), config.CUT_NEAR_FLIGHT_PX, 255, -1)
-    alpha = cv2.GaussianBlur(changed & near, (3, 3), 0)
+        labels = _at_tip(patches, d.tip)
+        if d.tail is not None:
+            line = np.zeros_like(own)
+            cv2.line(line, _pixel(d.tip), _pixel(d.tail), 255, 2 * TIP_TOUCH_PX + 1)
+            labels = np.union1d(labels, patches[line > 0])
+        reach[:] = 0
+        cv2.circle(reach, _pixel(d.tip), config.CUT_REACH_PX, 255, -1)
+        own |= reach & _pixels_of(patches, labels)
+    alpha = cv2.GaussianBlur(own, (3, 3), 0)
     shown = alpha > 0
     out[shown, :3] = frame[shown]
     out[:, :, 3] = alpha
 
-    solid = (changed & near) > 0
+    solid = own > 0
     looks = {d.id: Look(tails[d.id], _colours(frame, solid, d.id, flights)) for d in darts}
     return out, looks
 
@@ -128,41 +138,64 @@ def _changed(frame, empty):
     difference -= np.rint(shift).astype(np.int16)
     mask = (np.abs(difference).max(axis=2) > config.CUT_LEVEL).astype(np.uint8) * 255
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-    return cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    # A pixel of camera movement leaves wires and ring edges as thin lines, and a
+    # patch runs along them across the board: keep what is near something thicker.
+    core = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (WIRE_PX,) * 2))
+    return mask & cv2.dilate(core, np.ones((3, 3), np.uint8))
 
 
-def _tail(changed, dart, darts, lean):
-    """The far end of the changed patch at the tip, else the usual lean."""
-    found = _far_end(changed, dart.tip)
-    if found is not None:
-        shortest, longest = TAIL_LENGTH_PX
-        if (shortest <= math.dist(dart.tip, found) <= longest
-                and not any(_from_line(other.tip, dart.tip, found) <= OTHER_TIP_PX
-                            for other in darts if other.id != dart.id)):
-            return found
-    return lean(dart.tip)
-
-
-def _far_end(changed, tip):
-    """The far end of what changed at the tip, or None when nothing did."""
-    bridged = cv2.dilate(changed, np.ones((TAIL_GAP_PX + 1,) * 2, np.uint8))
-    count, labels = cv2.connectedComponents(bridged)
+def _patches(changed):
+    """The changed pixels numbered by patch, breaks of GAP_PX bridged; 0 elsewhere."""
+    bridged = cv2.dilate(changed, np.ones((GAP_PX + 1,) * 2, np.uint8))
+    _, labels = cv2.connectedComponents(bridged)
     labels[changed == 0] = 0      # joined through the bridge, measured without it
+    return labels
+
+
+def _at_tip(patches, tip):
+    """The numbers of the patches with a changed pixel at the tip."""
+    height, width = patches.shape
     x, y = _pixel(tip)
     r = TIP_TOUCH_PX
     top, left = max(0, y - r), max(0, x - r)
-    window = labels[top:max(0, y + r + 1), left:max(0, x + r + 1)]
+    window = patches[top:max(0, y + r + 1), left:max(0, x + r + 1)]
     rows, columns = np.nonzero(window)
     near = (columns + left - tip[0]) ** 2 + (rows + top - tip[1]) ** 2 <= r * r
-    touching = np.unique(window[rows[near], columns[near]])
-    if not len(touching):
+    return np.unique(window[rows[near], columns[near]])
+
+
+def _pixels_of(patches, labels):
+    """255 on the pixels of these patches."""
+    wanted = np.zeros(int(patches.max()) + 1, np.uint8)
+    wanted[labels] = 255
+    wanted[0] = 0
+    return wanted[patches]
+
+
+def _tail(patches, dart, darts, lean):
+    """The far end of what changed at the tip, else the usual lean."""
+    usual = lean(dart.tip)
+    found = _far_end(patches, dart.tip, usual)
+    if (found is not None and math.dist(dart.tip, found) >= TAIL_SHORTEST_PX
+            and not any(_from_line(other.tip, dart.tip, found) <= OTHER_TIP_PX
+                        for other in darts if other.id != dart.id)):
+        return found
+    return usual
+
+
+def _far_end(patches, tip, usual):
+    """The far end of the patches at the tip, near the direction of `usual`."""
+    rows, columns = np.nonzero(_pixels_of(patches, _at_tip(patches, tip)))
+    dx, dy = columns - tip[0], rows - tip[1]
+    distance = np.hypot(dx, dy)
+    off = np.degrees(np.arctan2(dy, dx)) - math.degrees(math.atan2(usual[1] - tip[1], usual[0] - tip[0]))
+    # A shadow or a neighbour's patch lies off the lean or farther than a dart is long.
+    near = (distance <= config.CUT_TAIL_REACH_PX) & (np.abs((off + 180) % 360 - 180) <= config.CUT_TAIL_CONE_DEG)
+    if not near.any():
         return None
-    wanted = np.zeros(count, bool)
-    wanted[touching] = True
-    rows, columns = np.nonzero(wanted[labels])
-    distance = np.hypot(columns - tip[0], rows - tip[1])
     # The middle of the far end, not its outermost pixel: that is a flight corner.
-    far = distance >= distance.max() * TAIL_FAR_SHARE
+    far = near & (distance >= distance[near].max() * TAIL_FAR_SHARE)
     return float(columns[far].mean()), float(rows[far].mean())
 
 
