@@ -199,15 +199,148 @@ def test_the_same_round_is_not_cut_again(hub, cutting):
     assert state(hub)["round"]["darts"][0]["tail"] == [TAIL[0] + 12, TAIL[1]]
 
 
-def test_a_dart_that_moved_loses_its_old_look_at_once(hub):
+@pytest.fixture
+def numbered(monkeypatch):
+    """Every cut says something new of every dart: the nth one, tails at x = n
+    for a dart with none given, and colours "#00000n"."""
+    original, made = dartcut.cut, []
+
+    def cut(frame, empty, darts, lean):
+        made.append(darts)
+        n = len(made)
+        picture, _ = original(frame, empty, darts, lean)
+        return picture, {d.id: dartcut.Look(d.tail or (float(n), 0.0), (f"#00000{n}",) * 2)
+                         for d in darts}
+
+    monkeypatch.setattr(dartcut, "cut", cut)
+    return made
+
+
+def looks(hub):
+    """(tail, the number of the cut the colours are from) of each dart."""
+    return [(d["tail"], d["colours"] and int(d["colours"][0][-1]))
+            for d in state(hub)["round"]["darts"]]
+
+
+def round_of(hub, *darts):
+    """Set the round to darts of (id, tip, the scorer's tail) and let it be cut."""
+    hub.set_round([row(n, tip) for n, tip, _ in darts],
+                  {n: seen_as(tail) for n, _, tail in darts})
+    show(hub, board_picture())
+
+
+FIRST, SECOND = (1, TIP, None), (2, TIP2, None)
+NUDGED = (TAIL[0] + 20, TAIL[1])
+
+
+def test_a_standing_dart_keeps_what_was_first_seen_of_it(hub, numbered):
     keep_empty(hub)
-    hub.set_round([row(1), row(2, TIP2)], {1: seen_as(), 2: seen_as(TAIL2)})
-    show(hub, board_picture((TIP, TAIL), (TIP2, TAIL2)))
-    before = state(hub)["round"]["darts"]
-    hub.set_round([row(1), row(2, TIP2)], {1: seen_as((150.0, 260.0)), 2: seen_as(TAIL2)})
-    moved, stayed = state(hub)["round"]["darts"]
-    assert (moved["tail"], moved["colours"]) == ([150.0, 260.0], None)
-    assert stayed == before[1]
+    round_of(hub, FIRST)
+    assert looks(hub) == [([1.0, 0.0], 1)]
+    pictures = state(hub)["pictures"]["darts"]
+    hub.set_round([row(1), row(2, TIP2)])
+    assert looks(hub) == [([1.0, 0.0], 1), (None, None)]
+    show(hub, board_picture())
+    assert looks(hub) == [([1.0, 0.0], 1), ([2.0, 0.0], 2)]
+    assert state(hub)["pictures"]["darts"] > pictures          # the picture is new
+    round_of(hub, FIRST, SECOND, (3, (100.0, 300.0), None))
+    assert looks(hub) == [([1.0, 0.0], 1), ([2.0, 0.0], 2), ([3.0, 0.0], 3)]
+
+
+def test_a_covered_tip_does_not_change_the_look(hub, numbered):
+    keep_empty(hub)
+    round_of(hub, FIRST)
+    hub.set_round([row(1)], {1: seen_as(None, True)})
+    show(hub, board_picture())
+    assert len(numbered) == 2 and looks(hub) == [([1.0, 0.0], 1)]
+
+
+def test_the_scorers_tail_is_followed_and_the_colours_stay(hub, numbered):
+    keep_empty(hub)
+    round_of(hub, (1, TIP, TAIL))
+    hub.set_round([row(1)], {1: seen_as(NUDGED)})
+    assert looks(hub) == [(list(NUDGED), 1)]                   # at once, colours and all
+    show(hub, board_picture())
+    assert len(numbered) == 2 and looks(hub) == [(list(NUDGED), 1)]
+    round_of(hub, (1, TIP, NUDGED), SECOND)
+    assert looks(hub)[0] == (list(NUDGED), 1)
+
+
+def test_a_tail_from_the_model_replaces_one_from_the_picture(hub, numbered):
+    keep_empty(hub)
+    round_of(hub, FIRST)
+    hub.set_round([row(1)], {1: seen_as(TAIL)})
+    assert looks(hub) == [(list(TAIL), 1)]                     # until the cut is there
+    show(hub, board_picture())
+    assert looks(hub) == [(list(TAIL), 2)]                     # colours taken anew, once
+    round_of(hub, (1, TIP, NUDGED))
+    assert looks(hub) == [(list(NUDGED), 2)]
+
+
+def test_a_tail_the_scorer_stops_giving_stays(hub, numbered):
+    keep_empty(hub)
+    round_of(hub, (1, TIP, TAIL))
+    round_of(hub, (1, TIP, NUDGED))
+    round_of(hub, FIRST)
+    assert len(numbered) == 3 and looks(hub) == [(list(NUDGED), 1)]
+
+
+def moved_tip(hub):
+    round_of(hub, (1, (210.0, 150.0), None))
+
+
+def removed_and_restored(hub):
+    round_of(hub, SECOND)
+    round_of(hub, FIRST, SECOND)
+
+
+def round_over(hub):
+    hub.round_ended()
+    round_of(hub, FIRST)
+
+
+def new_session(hub):
+    hub.set_session(8)
+    assert looks(hub) == [(None, None)] and hub.darts_png() is None
+    assert state(hub)["pictures"]["of"] == []
+    round_of(hub, FIRST)
+
+
+def new_size(hub):
+    for _ in range(2):
+        show(hub, board_picture(size=(400, 600)), clear=True)
+    hub.set_round([])
+    hub.set_round([row(1)])
+    show(hub, board_picture(size=(400, 600)))
+
+
+@pytest.mark.parametrize("forget", [moved_tip, removed_and_restored, round_over,
+                                    new_session, new_size])
+def test_a_dart_is_looked_at_afresh(hub, numbered, forget):
+    hub.set_session(7)
+    keep_empty(hub)
+    round_of(hub, FIRST)
+    forget(hub)
+    last = len(numbered)
+    assert last > 1 and looks(hub)[0] == ([float(last), 0.0], last)
+
+
+def test_a_new_picture_size_forgets_at_once(hub, numbered):
+    keep_empty(hub)
+    round_of(hub, FIRST)
+    show(hub, board_picture(size=(400, 600)))
+    assert looks(hub) == [(None, None)]
+    hub.set_round([row(1)])                      # the scorer's next read
+    assert looks(hub) == [(None, None)]
+
+
+def test_the_same_session_again_forgets_nothing(hub, numbered):
+    hub.set_session(7)
+    keep_empty(hub)
+    round_of(hub, FIRST)
+    before = state(hub)
+    hub.set_session(7)
+    assert state(hub) == before
 
 
 def test_a_correction_moves_the_light_and_leaves_the_cut(hub, cutting):

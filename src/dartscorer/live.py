@@ -23,6 +23,7 @@ import os
 import threading
 import time
 from contextlib import contextmanager
+from typing import NamedTuple
 
 os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 
@@ -218,6 +219,16 @@ def _encode(extension, picture, params) -> bytes:
     return buf.tobytes()
 
 
+class _Held(NamedTuple):
+    """What a standing dart looks like, held so that it neither turns nor
+    changes colour when another lands."""
+
+    tip: tuple
+    tail: list                  # the scorer's last, else the first cut's
+    colours: list
+    from_picture: bool          # the tail these colours were read by was the cut's own
+
+
 def _default_build() -> str:
     try:
         version = importlib.metadata.version("dartscorer")
@@ -241,7 +252,7 @@ class LiveHub:
         self._given = 0             # pictures board() was given
         self._cut_after = None      # a cut is due, on a picture with a higher number
         self._key = ()              # (id, tip, tail, hidden) of the darts to cut
-        self._looks = {}            # dart id -> (tail, colours) from the last cut
+        self._looks = {}            # dart id -> _Held
         self._base = round_state([])    # the round without the looks
         self._empty_jpeg = None
         self._darts_png = None
@@ -354,6 +365,12 @@ class LiveHub:
             return
         try:
             with self._cond:
+                if session_id != self._session_id:
+                    # Forget the darts' looks and cut; the next set_round asks again.
+                    self._looks = {}
+                    self._key, self._cut_after = (), None
+                    self._drop_cut()
+                    self._round = self._base
                 self._session_id = session_id
                 self._publish()
         except Exception as e:  # noqa: BLE001
@@ -432,22 +449,26 @@ class LiveHub:
         key = tuple((d["id"], tuple(d["tip"]), d["tail"] and tuple(d["tail"]), d["hidden"])
                     for d in state["darts"] if d["tip"] is not None)
         if key != self._key:
-            same = set(self._key) & set(key)
-            self._looks = {k[0]: self._looks[k[0]] for k in same if k[0] in self._looks}
+            self._looks = {dart_id: self._looks[dart_id] for dart_id, tip, _, _ in key
+                           if dart_id in self._looks and self._looks[dart_id].tip == tip}
             self._key = key
             self._cut_after = self._given if key else None
             if not key:
-                self._darts_png = None
-                self._pictures = {**self._pictures, "darts": None, "of": []}
+                self._drop_cut()
         self._base = state
         self._round = self._with_looks(state)
+
+    def _drop_cut(self) -> None:
+        self._darts_png = None
+        self._pictures = {**self._pictures, "darts": None, "of": []}
 
     def _with_looks(self, state: dict) -> dict:
         darts = []
         for d in state["darts"]:
-            look = self._looks.get(d["id"])
-            if look is not None:
-                d = {**d, "tail": look[0], "colours": look[1]}
+            held = self._looks.get(d["id"])
+            if held is not None:
+                # A tail from the scorer is the newer one.
+                d = {**d, "tail": d["tail"] or held.tail, "colours": held.colours}
             darts.append(d)
         return {**state, "darts": darts}
 
@@ -531,6 +552,18 @@ class LiveHub:
             self._pictures = {**self._pictures, "empty": self._picture_n}
             self._publish()
 
+    def _hold(self, key: tuple, looks: dict) -> None:
+        """Take from a cut's looks what is not held yet: the first look of a
+        dart, and new colours when the scorer's tail replaces one from the
+        picture. Caller holds the lock."""
+        for dart_id, tip, given, _ in key:
+            held, look = self._looks.get(dart_id), looks[dart_id]
+            if given is not None:
+                colours = list(look.colours) if held is None or held.from_picture else held.colours
+                self._looks[dart_id] = _Held(tip, list(given), colours, False)
+            elif held is None:
+                self._looks[dart_id] = _Held(tip, _point(*look.tail), list(look.colours), True)
+
     def _cut(self, frame, number: int) -> None:
         """Cut the round's darts out of `frame`, when that is due."""
         with self._cond:
@@ -541,14 +574,12 @@ class LiveHub:
         darts = [dartcut.Seen(dart_id, tip, tail, hidden) for dart_id, tip, tail, hidden in key]
         picture, looks = dartcut.cut(frame, empty, darts, _lean(self._mapping))
         png = _encode(".png", picture, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-        looks = {dart_id: (_point(*look.tail), list(look.colours))
-                 for dart_id, look in looks.items()}
         with self._cond:
             if not self._cuts or key != self._key:    # the round has moved on
                 return
             if number > self._cut_after:
                 self._cut_after = None
-            self._looks = looks
+            self._hold(key, looks)
             self._darts_png = png
             self._picture_n += 1
             self._pictures = {**self._pictures, "darts": self._picture_n,
