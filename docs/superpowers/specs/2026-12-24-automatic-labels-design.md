@@ -38,7 +38,7 @@ One command after playing:
 
 The Label page gets one more filter, with its count:
 
-    Everything  Reviewed  ...  Unlabelled  [Needs you 9]
+    Everything  Reviewed  ...  Unlabelled  [Worth a look 9]
 
     round 18                 0 / 3
     a hidden tip

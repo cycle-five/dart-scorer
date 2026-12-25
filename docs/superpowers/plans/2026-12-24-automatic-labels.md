@@ -293,18 +293,18 @@ def test_test_mode_takes_rounds_with_a_covered_tip_first(run):
 - Test: `test_autolabels.py`, `test_webapp.py`, `test_labelpage.py`
 
 **Interfaces:**
-- Produces: `record_disagrees(round_, line) -> bool`; `needs_you(rounds, label_store, auto: dict) -> dict` in the shape of `dartlabels.queue`, each round with `reason` (`record`, `hidden`, `unmarked`, `unsure`), plus `more: int`. `GET /api/label/rounds` answers `counts.needs_you` for every filter (what the list would hold for that session, at most 30). `/label?filter=<name>` opens with that filter.
-- `record_disagrees`, for the round's last `labelled` picture: a dart that the containment rule puts in it (`dartlabels._contains`) has a tip in the record and no automatic tip within 12 px; or fewer tips than such darts; or, when it is also the round's last picture, more tips than live darts.
+- Consumes: `autolabels.for_the_owner(line)`, `record_doubts(round_, picture, tips)`, `stands`, `current`, `spoken_for`.
+- Produces: `needs_you(rounds, label_store, auto: dict) -> dict` in the shape of `dartlabels.queue`, each round with `reason` (`record` or `hidden`; nothing else is listed), plus `more: int`. `GET /api/label/rounds` answers `counts.needs_you` for every filter (what the list would hold for that session, at most 30). `/label?filter=<name>` opens with that filter.
+- A round is listed when one of its pictures that no person has spoken for has a current line that is for the owner. `record` is worked out again from the record as it is now: an open `["record"]` line whose doubts are gone is not listed, and a `labelled` line that no longer stands is listed as `record`.
 
 - [ ] **Step 1: Write the failing tests:**
 
 ```python
 def test_a_false_dart_in_the_record_is_found_and_deleting_it_takes_the_round_off():
 def test_a_dart_the_scorer_missed_is_found():
-def test_a_dart_added_by_hand_without_a_point_is_no_disagreement():
-def test_three_fast_darts_on_the_first_picture_are_no_disagreement():      # 3 tips on picture 1, later pictures follow
-def test_order_is_reason_then_newest(): assert [r["reason"] for r in got["rounds"]] == ["record", "hidden", "hidden", "unmarked", "unsure"]
-def test_an_unanswered_picture_is_not_listed():
+def test_a_label_the_record_later_contradicts_is_listed():
+def test_unsure_and_unmarked_pictures_are_never_listed():
+def test_order_is_reason_then_newest(): assert [r["reason"] for r in got["rounds"]] == ["record", "record", "hidden", "hidden"]
 def test_a_round_leaves_when_labelled_or_its_open_pictures_are_skipped():
 def test_the_list_stops_at_30_and_says_how_many_more():
 def test_queue_route_needs_you(server):                                     # reasons in rows, counts.needs_you also with filter=all
@@ -313,7 +313,7 @@ def test_page_reads_the_filter_from_the_address(): ...                      # no
 ```
 
 - [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement.** Only rounds with an automatic line are looked at. Words in the queue row: `record` "the record and the picture differ", `hidden` "a hidden tip", `unmarked` "a dart without a mark", `unsure` "not sure about a spot". The chip reads "Needs you 9", or "Needs you" at 0. After the last row: "and 41 more". With this filter, "Open in History" stays as it is: that is where a record mistake is fixed.
+- [ ] **Step 3: Implement.** Only rounds with an automatic line are looked at. Words in the queue row: `record` "the record does not match the picture", `hidden` "a hidden tip". The chip reads "Worth a look 9", or "Worth a look" at 0. The command's summary is followed by the address of this list when there is something on it. After the last row: "and 41 more". With this filter, "Open in History" stays as it is: that is where a record mistake is fixed.
 - [ ] **Step 4: Run, expect PASS,** and time `filter=all` on 2,000 rounds with 5,000 automatic lines: at most 1.3 times the time without the file.
 - [ ] **Step 5: Commit** `Label page: the rounds that need you`.
 
