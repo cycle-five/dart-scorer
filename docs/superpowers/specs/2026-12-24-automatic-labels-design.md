@@ -142,8 +142,10 @@ model. A picture that was already handled is not done again.
    In a round whose record does not hold exactly three live darts no automatic
    label is used (reason "short", quiet): the scorer missed a dart there, or
    something else was going on, and a dart hidden from the start would go
-   unnoticed. Its pictures are still counted, and are decided again once the
-   round holds three.
+   unnoticed. So too a picture that a dart added by hand is placed after: it may
+   already be on it. Such pictures are still counted. Once the missed dart is
+   added, the pictures from its place on are decided again; earlier ones stay
+   left out.
 
 An answer that is refused, cut short or malformed counts as no answer: the spot
 stays open and is asked again on the next run.

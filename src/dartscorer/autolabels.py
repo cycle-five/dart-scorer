@@ -533,8 +533,9 @@ def record_doubts(round_: dict, picture: int, tips: list[dict]) -> set[str]:
     dart's recorded tip has none of them within `SCORER_MATCH_RADIUS_PX`, one for
     one (a dart added by hand has no point, and only counts). "unsure": two tips
     are that close and the record's points do not back both of them.
-    "short": the round does not hold `MAX_ROUND_DARTS` live darts. The scorer may
-    have missed one there that is hidden, and then nothing else can object.
+    "short": the round does not hold `MAX_ROUND_DARTS` live darts, or one added by
+    hand (no point) is placed after this picture. A dart the scorer missed may be
+    on the picture and hidden, and then nothing else can object.
     """
     holder = next(d for d in round_["darts"] if d["id"] == picture)
     darts = [d for d in round_["darts"]
@@ -543,7 +544,9 @@ def record_doubts(round_: dict, picture: int, tips: list[dict]) -> set[str]:
     points = [(t["x"], t["y"]) for t in tips]
     found = _pairs(recorded, points, config.SCORER_MATCH_RADIUS_PX)
     doubts = set()
-    if sum(d["status"] != "deleted" for d in round_["darts"]) != MAX_ROUND_DARTS:
+    live = [d for d in round_["darts"] if d["status"] != "deleted"]
+    if len(live) != MAX_ROUND_DARTS or any(
+            d["tip_x"] is None and not dartlabels._contains(holder, d) for d in live):
         doubts.add("short")
     if len(points) != len(darts) or len(found) < len(recorded):
         doubts.add("record")

@@ -784,10 +784,11 @@ def _auto(db, picture, tips=None, state="labelled", size=(8, 6), covered=False, 
                     if any(d["id"] == picture for d in r["darts"]))
 
     round_ = find()
-    # automatic labels count only in a round of three: add the darts no picture shows
+    # automatic labels count only in a round of three: record the darts no picture shows
     rec = record.Record(db)
-    for position in range(1 + sum(d["status"] != "deleted" for d in round_["darts"]), 4):
-        rec.add_missed_dart(round_["id"], "s20", position=position)
+    for _ in range(sum(d["status"] != "deleted" for d in round_["darts"]), 3):
+        rec.add_scored_dart(round_["id"], segment="S20", tip=(7, 0), yolo_confidence=0.9,
+                            geo_confidence=1.0, geo_agrees=True, frame_path=None)
     rec._db.close()
     round_ = find()
     if tips is None:

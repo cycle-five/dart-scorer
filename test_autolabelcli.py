@@ -90,6 +90,12 @@ class FakeClient:
         return autocheck.Reply(json.dumps(answer), "end_turn", 1000, 100)
 
 
+def _unpictured(rec, rid):
+    """A recorded dart that no picture shows."""
+    rec.add_scored_dart(rid, segment="S20", tip=(5, 5), yolo_confidence=0.9,
+                        geo_confidence=1.0, geo_agrees=True, frame_path=None)
+
+
 class Run:
     """A record in `tmp_path` with drawn pictures, and `main` on it."""
 
@@ -111,7 +117,8 @@ class Run:
     def round(self, tips=TIPS, colours=None, full=True):
         """One round; picture i shows darts 0..i. Returns the dart ids.
 
-        `full` makes up the record's three with darts no picture shows."""
+        `full` makes up the record's three with darts no picture shows, recorded
+        ones thrown after the others."""
         rec = record.Record(self.db)
         rid = rec.start_round(self.session)
         ids = []
@@ -123,8 +130,8 @@ class Run:
             ids.append(rec.add_scored_dart(
                 rid, segment="S20", tip=tip, yolo_confidence=0.9, geo_confidence=1.0,
                 geo_agrees=True, frame_path=f"frames/{self.session}/{name}")["id"])
-        for position in range(len(tips) + 1, 4 if full else 0):
-            rec.add_missed_dart(rid, "s20", position=position)
+        for _ in range(len(tips), 3 if full else 0):
+            _unpictured(rec, rid)
         rec._db.close()
         return ids
 
@@ -316,11 +323,13 @@ def test_a_short_round_is_counted_but_not_labelled_until_the_dart_is_added(run):
     assert run.client.calls.count("count") == 2
     assert "worth a look" not in run.said
     rec = record.Record(run.db)
-    rec.add_missed_dart(1, "s20", position=3)          # no picture shows it
+    rec.add_missed_dart(1, "s20", position=2)          # thrown between the two
     rec._db.close()
     run.client.calls.clear()
     assert run(ask=lambda q: pytest.fail("asked")) == 0, run.said
-    assert [run.lines()[i]["state"] for i in ids] == ["labelled"] * 2
+    # the first picture was taken before it; the second expects it and shows two tips
+    assert [(run.lines()[i]["state"], run.lines()[i]["reasons"]) for i in ids] == [
+        ("open", ["short"]), ("open", ["record"])]
     assert not run.client.calls
 
 
@@ -388,7 +397,7 @@ def test_the_record_withholds_a_label_until_its_false_dart_is_deleted(run):
 
     rec = record.Record(run.db)
     rec.delete(ids[2])
-    rec.add_missed_dart(1, "s20", position=3)          # the third throw, on no picture
+    _unpictured(rec, 1)                                # the third throw
     rec._db.close()
     run.client.calls.clear()
     assert run() == 0, run.said

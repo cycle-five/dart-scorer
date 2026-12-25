@@ -18,11 +18,12 @@ def _dart(i, pos, frame=None):
 
 
 def _round(*darts, full=True):
-    """A round of these darts; `full` makes up the three with darts no picture shows."""
+    """A round of these darts; `full` makes up the three with darts no picture shows,
+    recorded ones thrown after the others."""
     darts = list(darts) or [_dart(1, 1), _dart(2, 2), _dart(3, 3)]
     live = sum(d["status"] != "deleted" for d in darts)
     for i in range(90, 93 - live if full else 90):
-        darts.append({**_dart(i, i), "frame_path": None, "tip_x": None, "tip_y": None})
+        darts.append({**_dart(i, i), "frame_path": None})
     return {"id": 4, "session_id": 7, "number": 1, "started_at": 1.0,
             "session_started_at": 0.5, "darts": darts}
 
@@ -688,6 +689,25 @@ def test_a_deleted_dart_does_not_make_a_round_full():
     line = _auto(1, tips=[{**TIP, "x": 100.0, "y": 100.0}])
     assert al.record_doubts(_round(_dart(1, 1), _dart(2, 2), deleted, full=False), 1,
                             line["tips"]) == {"short"}
+
+
+@pytest.mark.parametrize("place, short", [(3, [1, 2]), (2, [1])],
+                         ids=["placed last", "placed where it was thrown"])
+def test_a_dart_added_by_hand_after_a_picture_leaves_it_short(place, short):
+    # it may already be on that picture, hidden, and nothing else would notice
+    places = [p for p in (1, 2, 3) if p != place]
+    by_hand = {**_dart(3, place), "frame_path": None, "tip_x": None, "tip_y": None}
+    round_ = _round(_dart(1, places[0]), _dart(2, places[1]), by_hand, full=False)
+    tips = [{**TIP, "x": 100.0, "y": 100.0}]
+    got = [p["picture"] for p in dl.pictures(round_)
+           if "short" in al.record_doubts(round_, p["picture"], tips)]
+    assert got == short
+
+
+def test_an_added_dart_that_is_deleted_again_leaves_nothing_short():
+    gone = {**_dart(9, 9), "frame_path": None, "tip_x": None, "status": "deleted"}
+    round_ = _round(_dart(1, 1), _dart(2, 2), _dart(3, 3), gone)
+    assert al.record_doubts(round_, 1, [{**TIP, "x": 100.0, "y": 100.0}]) == set()
 
 
 @pytest.mark.parametrize("reasons, listed", [
