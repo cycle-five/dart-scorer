@@ -168,7 +168,7 @@ body { display: grid; place-items: center; }
 /* head-on: the plane is the picture at its own size, carried by one matrix onto the square stage */
 #stage.flat { overflow: hidden; }
 #stage.flat #plane { transform-origin: 0 0; }
-#pic.off { visibility: hidden; }
+#pic.off, #empty.off, #cut.off { visibility: hidden; }
 #tint { mix-blend-mode: multiply; }
 #glow { mix-blend-mode: screen; }
 svg { overflow: hidden; pointer-events: none; }
@@ -249,6 +249,8 @@ const NO_POINTS = PARAMS.get("points") === "off";
 const NO_VIDEO = PARAMS.get("video") === "off";
 const NO_MASK = PARAMS.get("mask") === "off";
 const NO_FLAT = PARAMS.get("flat") === "off";
+const NO_UNDER = PARAMS.get("under") === "off";
+const CUT_WAIT_MS = @@WAIT@@;
 const stage = document.getElementById("stage");
 const plane = document.getElementById("plane");
 const decor = document.getElementById("decor");
@@ -268,6 +270,17 @@ let session = 0;
 let chain = Promise.resolve();
 const lights = new Map();   // dart id -> cell keys
 const cells = new Map();    // cell key -> {level, els}
+// the still picture under the darts: the empty board below the lights, the darts cut out above them.
+// Each is the element on the page, the number it shows and the number last asked for.
+const pictures = {empty: {el: document.getElementById("empty"), shown: null, want: null, done: null},
+                  cut: {el: document.getElementById("cut"), shown: null, want: null, done: null, of: []}};
+let still = false;          // the still is what is seen, and the stream is closed
+let wantStill = false;
+let last = null;            // the newest state's `pictures`
+let era = 0;                // a picture asked for before a reset is not used
+let maskUrl = null;
+const waiting = new Map();  // dart id -> {dart, timer}: landed, its cut not there yet
+let heldTotal = null;       // the round total, when the third dart is waiting
 
 function svgEl(name, cls) {
   const e = document.createElementNS(SVGNS, name);
@@ -391,29 +404,190 @@ function showTotal(a) {
   totals.appendChild(box);
 }
 
+function show(dart, landing) {
+  const cs = dart.miss ? [] : dart.cells;
+  lights.set(dart.id, cs);
+  sync(landing ? cs : null);
+  if (landing) landDecor(dart);
+}
+
+function release(id) {
+  const w = waiting.get(id);
+  if (!w) return;
+  waiting.delete(id);
+  clearTimeout(w.timer);
+  show(w.dart, true);
+  if (waiting.size === 0 && heldTotal) { showTotal(heldTotal); heldTotal = null; }
+}
+
+function forget(id) {
+  const w = waiting.get(id);
+  if (w) clearTimeout(w.timer);
+  waiting.delete(id);
+}
+
+function stillWanted(p) { return !NO_UNDER && !NO_VIDEO && p.empty !== null; }
+
 function apply(state, first) {
   const actions = diffState(prev, state, {first: first, still: STILL !== null});
   prev = state;
+  const p = state.pictures || {empty: null, darts: null, of: []};
+  wantStill = stillWanted(p);
+  let cleared = false;
   actions.forEach(function (a) {
     if (a.kind === "land" || a.kind === "steady") {
-      const cs = a.dart.miss ? [] : a.dart.cells;
-      lights.set(a.dart.id, cs);
-      sync(a.kind === "land" ? cs : null);
-      if (a.kind === "land") landDecor(a.dart);
+      const d = a.dart;
+      // a new dart is on the still only once its cut is here; one without a tip never is
+      if (a.kind === "land" && STILL === null && still && wantStill && d.tip &&
+          pictures.cut.of.indexOf(d.id) < 0) {
+        waiting.set(d.id, {dart: d, timer: setTimeout(function () { release(d.id); }, CUT_WAIT_MS)});
+      } else {
+        show(d, a.kind === "land");
+      }
     } else if (a.kind === "move") {
+      if (waiting.has(a.dart.id)) { waiting.get(a.dart.id).dart = a.dart; return; }
       const cs = a.dart.miss ? [] : a.dart.cells;
       lights.set(a.dart.id, cs);
       sync(cs);
     } else if (a.kind === "gone") {
+      forget(a.id);
       lights.delete(a.id);
       sync(null);
     } else if (a.kind === "clear") {
+      cleared = true;
+      Array.from(waiting.keys()).forEach(forget);
+      heldTotal = null;
       lights.clear();
       sync(null);
     } else if (a.kind === "total") {
-      showTotal(a);
+      if (waiting.size > 0) heldTotal = a;
+      else showTotal(a);
     }
   });
+  if (state.round.darts.length < 3) heldTotal = null;
+  takePictures(p, cleared);
+}
+
+function applyMask(el) {
+  const props = ["mask-image", "-webkit-mask-image", "mask-size", "-webkit-mask-size",
+                 "mask-repeat", "-webkit-mask-repeat"];
+  const values = [maskUrl, maskUrl, "100% 100%", "100% 100%", "no-repeat", "no-repeat"];
+  props.forEach(function (p, i) {
+    if (maskUrl === null) el.style.removeProperty(p);
+    else el.style.setProperty(p, values[i]);
+  });
+}
+
+function dropPicture(kind) {
+  const k = pictures[kind];
+  k.shown = k.want = k.done = null;
+  if (kind === "cut") k.of = [];
+  k.el.removeAttribute("src");
+  k.el.classList.remove("out");
+  k.el.classList.add("off");
+}
+
+function fadeCut() {
+  const k = pictures.cut, el = k.el;
+  k.shown = k.want = k.done = null;
+  k.of = [];
+  el.classList.add("out");
+  el.addEventListener("animationend", function () {
+    if (k.el === el && k.shown === null) { el.removeAttribute("src"); el.classList.remove("out"); }
+  }, {once: true});
+}
+
+// Asks for picture `n`; it takes the old one's place only when it is loaded and decoded.
+function ask(kind, n, of) {
+  const k = pictures[kind];
+  if (n === k.want) return k.done;
+  k.want = n;
+  if (n === k.shown) return (k.done = Promise.resolve());
+  const img = new Image();
+  img.src = "/overlay/" + (kind === "empty" ? "empty.jpg" : "darts.png") + "?v=" + n;
+  const mine = era;
+  return (k.done = img.decode().then(function () {
+    if (mine !== era || k.want !== n) return;      // overtaken by a newer one
+    img.id = kind;
+    img.alt = "";
+    img.className = still ? "" : "off";
+    applyMask(img);
+    k.el.replaceWith(img);
+    k.el = img;
+    k.shown = n;
+    if (kind === "cut") k.of = of;
+    goStill();
+    if (still) Array.from(waiting.keys()).forEach(function (id) {
+      if (pictures.cut.of.indexOf(id) >= 0) release(id);
+    });
+  }, function () {
+    if (mine === era && k.want === n) k.want = null;   // asked again with the next state
+  }).catch(function (e) { failed("picture", e); }));
+}
+
+function goStill() {
+  // not before the darts that stand are on it too: they would vanish for a moment
+  if (still || !wantStill || pictures.empty.shown === null) return;
+  if (last.darts !== null && pictures.cut.shown === null) return;
+  still = true;
+  pictures.empty.el.classList.remove("off");
+  pictures.cut.el.classList.remove("off");
+  pic.classList.add("off");
+  // a still shot waits for the stream's first frame before it is taken: left open there
+  if (STILL === null) pic.removeAttribute("src");
+}
+
+function goLive() {
+  Array.from(waiting.keys()).forEach(release);
+  if (!still) { dropPicture("empty"); dropPicture("cut"); return; }
+  still = false;
+  // the still stays on top until the stream has a picture to show
+  const k = pictures;
+  k.empty.shown = k.empty.want = k.cut.shown = k.cut.want = null;
+  k.cut.of = [];
+  const mine = era;
+  let over = false;
+  const down = function () {
+    if (over || mine !== era) return;
+    over = true;
+    // a still may be wanted again by now: only the old pictures go, a load under way goes on
+    ["empty", "cut"].forEach(function (kind) {
+      const k = pictures[kind];
+      if (k.shown !== null) return;      // a new one, hidden until the still is whole
+      k.el.removeAttribute("src");
+      k.el.classList.remove("out");
+      k.el.classList.add("off");
+    });
+  };
+  pic.addEventListener("load", down, {once: true});
+  setTimeout(down, 2000);        // should the stream never say it has loaded
+  pic.classList.remove("off");
+  pic.src = "/overlay/stream.mjpg?c=" + Date.now();
+}
+
+function takePictures(p, cleared) {
+  last = p;
+  wantStill = stillWanted(p);
+  if (!wantStill) {
+    if (still || pictures.empty.want !== null) goLive();
+    return Promise.resolve();
+  }
+  const loads = [ask("empty", p.empty)];
+  if (p.darts !== null) loads.push(ask("cut", p.darts, p.of));
+  else if (pictures.cut.shown !== null || pictures.cut.want !== null) {
+    if (cleared && still) fadeCut();
+    else dropPicture("cut");
+  }
+  goStill();
+  return Promise.all(loads);
+}
+
+function firstPictures(state) {
+  // darts that already stand come with their cut; a still shot waits for it, a live page not for long
+  if (!state.pictures) return Promise.resolve();
+  const loaded = takePictures(state.pictures, false);
+  if (STILL !== null) return loaded;
+  return Promise.race([loaded, new Promise(function (res) { setTimeout(res, CUT_WAIT_MS); })]);
 }
 
 function clearAll() {
@@ -424,7 +598,17 @@ function clearAll() {
   });
   decor.replaceChildren();
   totals.replaceChildren();
+  Array.from(waiting.keys()).forEach(forget);
+  heldTotal = null;
   prev = null;
+}
+
+function clearPictures() {
+  era += 1;
+  still = wantStill = false;
+  last = null;
+  dropPicture("empty");
+  dropPicture("cut");
 }
 
 function loadGeometry(mine) {
@@ -442,10 +626,10 @@ function loadGeometry(mine) {
 function maskPicture(g) {
   // cut the picture to the board's rim: an SVG mask built here, as a data: URL, scaling with the page.
   // The path may run past the picture, so the frame's own edge is never faded.
-  const props = ["mask-image", "-webkit-mask-image", "mask-size", "-webkit-mask-size",
-                 "mask-repeat", "-webkit-mask-repeat"];
+  const all = [pic, pictures.empty.el, pictures.cut.el];
   if (NO_MASK || !g.edge) {
-    props.forEach(function (p) { pic.style.removeProperty(p); });
+    maskUrl = null;
+    all.forEach(applyMask);
     return;
   }
   const sigma = Math.max(0.01, (g.feather || 0) / 4);
@@ -453,13 +637,8 @@ function maskPicture(g) {
     '" width="' + g.width + '" height="' + g.height + '"><defs>' +
     '<filter id="f" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="' + sigma + '"/></filter>' +
     '</defs><path d="' + g.edge + '" fill="#fff" filter="url(#f)"/></svg>';
-  const url = 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '")';
-  pic.style.setProperty("mask-image", url);
-  pic.style.setProperty("-webkit-mask-image", url);
-  pic.style.setProperty("mask-size", "100% 100%");
-  pic.style.setProperty("-webkit-mask-size", "100% 100%");
-  pic.style.setProperty("mask-repeat", "no-repeat");
-  pic.style.setProperty("-webkit-mask-repeat", "no-repeat");
+  maskUrl = 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '")';
+  all.forEach(applyMask);
 }
 
 function setUp(g) {
@@ -480,7 +659,7 @@ function setUp(g) {
   plane.style.transform = "";
   fitPlane();
   stage.classList.add("ready");
-  if (!NO_VIDEO) {
+  if (!NO_VIDEO && !still) {
     pic.classList.remove("off");
     if (!pic.getAttribute("src")) pic.src = "/overlay/stream.mjpg?c=" + Date.now();
   }
@@ -497,7 +676,7 @@ let broken = false;
 function failed(where, e) {
   console.error("overlay: " + where + " failed: " + (e && e.message ? e.message : e));
   broken = true;
-  try { clearAll(); } catch (e2) { /* nothing more to do */ }
+  try { clearAll(); clearPictures(); if (geo) setUp(geo); } catch (e2) { /* nothing more to do */ }
 }
 
 function tellParent(state) {
@@ -514,6 +693,7 @@ connect(function (state, first) {
     session += 1;
     const mine = session;
     clearAll();
+    clearPictures();
     broken = false;
     chain = loadGeometry(mine).then(function (g) {
       if (mine === session && g) setUp(g);
@@ -521,6 +701,9 @@ connect(function (state, first) {
   }
   const mine = session;
   chain = chain.then(function () {
+    if (mine !== session || !geo) return;
+    return first ? firstPictures(state) : undefined;
+  }).then(function () {
     if (mine !== session || !geo) return;
     let asFirst = first;
     if (broken) { clearAll(); broken = false; asFirst = true; }
@@ -531,6 +714,7 @@ connect(function (state, first) {
   if (!quiet) tellParent(null);
   session += 1;
   clearAll();
+  clearPictures();
   geo = null;
   pic.classList.add("off");
   pic.removeAttribute("src");
@@ -538,7 +722,8 @@ connect(function (state, first) {
 });
 """
 
-BOARD_SCRIPT = COMMON_JS + BOARD_JS.replace("@@ORDER@@", json.dumps(list(config.SECTOR_ORDER)))
+BOARD_SCRIPT = COMMON_JS + (BOARD_JS.replace("@@ORDER@@", json.dumps(list(config.SECTOR_ORDER)))
+                            .replace("@@WAIT@@", str(config.OVERLAY_CUT_WAIT_MS)))
 
 BOARD_HTML = """<!doctype html>
 <html lang="en">
@@ -552,9 +737,11 @@ BOARD_HTML = """<!doctype html>
 <div id="stage">
 <div id="plane">
 <img id="pic" class="off" alt="">
+<img id="empty" class="off" alt="">
 <svg id="tint"></svg>
 <svg id="glow"><defs><radialGradient id="g-cold" cx="50%" cy="50%" r="75%"><stop offset="0" style="stop-color:var(--cold)"/><stop offset="1" style="stop-color:var(--cold);stop-opacity:0.5"/></radialGradient><radialGradient id="g-hot" cx="50%" cy="50%" r="75%"><stop offset="0" style="stop-color:var(--hot)"/><stop offset="1" style="stop-color:var(--hot);stop-opacity:0.5"/></radialGradient></defs></svg>
 <svg id="top"></svg>
+<img id="cut" class="off" alt="">
 </div>
 <svg id="decor"></svg>
 <div id="totals"></div>

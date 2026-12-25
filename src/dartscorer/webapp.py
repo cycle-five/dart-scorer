@@ -25,6 +25,7 @@ from .board import load_board_mapping
 from .labelkit import KIT_PAGE
 from .labelpage import LABEL_PAGE
 from .livepage import LIVE_PAGE
+from .neonpage import NEON_PAGE
 from .overlaypage import BOARD_PAGE, SCORE_PAGE
 from .record import NotFound, Record, RecordError, round_picture_path, segment_name
 from .webpage import PAGE
@@ -258,11 +259,31 @@ class _Handler(BaseHTTPRequestHandler):
     def _overlay_board(self) -> None:
         self._send(200, BOARD_PAGE.encode("utf-8"), "text/html; charset=utf-8")
 
+    def _overlay_neon(self) -> None:
+        self._send(200, NEON_PAGE.encode("utf-8"), "text/html; charset=utf-8")
+
     def _overlay_score(self) -> None:
         self._send(200, SCORE_PAGE.encode("utf-8"), "text/html; charset=utf-8")
 
     def _overlay_ping(self) -> None:
         self._send(200, _PING_GIF, "image/gif", no_store=True)
+
+    def _overlay_empty(self) -> None:
+        self._overlay_picture(lambda live: live.empty_jpeg(), "image/jpeg")
+
+    def _overlay_darts(self) -> None:
+        self._overlay_picture(lambda live: live.darts_png(), "image/png")
+
+    def _overlay_picture(self, read, ctype: str) -> None:
+        live = self.server.live
+        if live is None:
+            self._error(503, "overlay not running")
+            return
+        picture = read(live)
+        if picture is None:
+            self._error(404, "no picture yet")
+            return
+        self._send(200, picture, ctype, no_store=True)
 
     def _overlay_geometry(self) -> None:
         live = self.server.live
@@ -651,8 +672,11 @@ class _Handler(BaseHTTPRequestHandler):
 
 _OVERLAY_ROUTES = {
     "/overlay": _Handler._overlay_board,
+    "/overlay/neon": _Handler._overlay_neon,
     "/overlay/score": _Handler._overlay_score,
     "/overlay/ping.gif": _Handler._overlay_ping,
+    "/overlay/empty.jpg": _Handler._overlay_empty,
+    "/overlay/darts.png": _Handler._overlay_darts,
     "/api/overlay/geometry": _Handler._overlay_geometry,
     "/api/overlay/events": _Handler._overlay_events,
     "/overlay/stream.mjpg": _Handler._overlay_stream,

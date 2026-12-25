@@ -29,7 +29,8 @@ def test_round_state_fields():
     s = round_state([_dart(7, "T20", 60, xy=(0.0, -103.0), tip=(301.23, 140.77))])
     assert s == {"darts": [{"id": 7, "segment": "T20", "label": "T20", "score": 60,
                             "ring": "triple", "cells": ["triple:20"],
-                            "tip": [301.2, 140.8], "miss": False}],
+                            "tip": [301.2, 140.8], "miss": False,
+                            "tail": None, "colours": None, "hidden": False}],
                  "total": 60, "tier": "good"}
 
 
@@ -95,7 +96,8 @@ def test_initial_state():
     hub = LiveHub(build="b1")
     assert _state(hub) == {"build": "b1", "seq": 1, "session_id": None,
                            "round": {"darts": [], "total": 0, "tier": "low"},
-                           "ended": None, "last_total": None, "warnings": []}
+                           "ended": None, "last_total": None, "warnings": [],
+                           "pictures": {"empty": None, "darts": None, "of": []}}
     assert b"\n" not in hub.wait_state(0, 0)[1]
 
 
@@ -354,3 +356,14 @@ def test_dismiss_on_a_closed_hub_or_a_failing_callback_is_false():
     hub.on_dismiss = lambda: calls.append(1)
     hub.close()
     assert hub.dismiss_warnings() is False and calls == []
+
+
+def test_a_new_viewer_after_a_gap_gets_no_old_picture():
+    hub = LiveHub(None, out=lambda *_: None)
+    with hub.viewer():
+        hub.frame(np.zeros((8, 8, 3), np.uint8))
+        assert hub.wait_frame(0, 0)[1] is not None
+    with hub.viewer():
+        assert hub.wait_frame(0, 0) == (0, None)
+        hub.frame(np.zeros((8, 8, 3), np.uint8))
+        assert hub.wait_frame(0, 0)[1] is not None

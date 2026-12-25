@@ -132,3 +132,17 @@ def test_stop_stops_serving(tmp_path):
     s.stop()
     with pytest.raises(OSError):
         urllib.request.urlopen(s.url + "api/version", timeout=2)
+
+
+def test_the_board_of_the_new_look_is_there(stage):
+    assert state(stage)["pictures"]["empty"] is not None      # before the first dart
+    stage.throw("t20")
+    stage.throw("s5")
+    ids = [d["id"] for d in state(stage)["round"]["darts"]]
+    wait_for(lambda: state(stage)["pictures"]["of"] == ids, timeout=10)
+    assert all(d["colours"] for d in state(stage)["round"]["darts"])
+    assert urllib.request.urlopen(stage.url + "overlay/darts.png").status == 200
+    stage.pull()
+    assert state(stage)["pictures"]["of"] == [] and state(stage)["pictures"]["empty"] is not None
+    stage.restart()
+    assert state(stage)["pictures"]["empty"] is not None

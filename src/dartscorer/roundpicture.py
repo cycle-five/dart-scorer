@@ -18,7 +18,7 @@ import numpy as np
 from dartscorer import config
 
 
-def _small(frame):
+def small(frame):
     """The frame as it is compared: grey and narrow, the same shape."""
     height, width = frame.shape[:2]
     size = (config.ROUND_PICTURE_WIDTH,
@@ -27,7 +27,7 @@ def _small(frame):
                       interpolation=cv2.INTER_AREA)
 
 
-def _differs(a, b):
+def differs(a, b):
     """True when two (frame shape, small picture) pairs do not show the same."""
     if a[0] != b[0]:
         return True
@@ -60,7 +60,7 @@ class RoundPicture:
             return
         self._started = True
         try:
-            self._keep(frame, (frame.shape, _small(frame)), seen)
+            self._keep(frame, (frame.shape, small(frame)), seen)
         except Exception as e:  # noqa: BLE001 - scoring must go on
             self._disable(e)
 
@@ -69,18 +69,18 @@ class RoundPicture:
         if self._disabled or not self._started:
             return
         try:
-            picture = (frame.shape, _small(frame))
+            picture = (frame.shape, small(frame))
             now = self._clock()
             # Against where the stillness began, not the frame before: slow
             # movement would pass that one frame at a time.
-            if self._still is None or _differs(self._still, picture):
+            if self._still is None or differs(self._still, picture):
                 self._still, self._still_since = picture, now
             # A dart undetected in the frame that was kept must not lower the bar for good.
-            if self._kept is not None and not _differs(self._kept, picture):
+            if self._kept is not None and not differs(self._kept, picture):
                 self._kept_seen = max(self._kept_seen, seen)
             if (now - self._still_since >= config.ROUND_PICTURE_STILL_SECONDS
                     and seen >= 1 and seen >= min(self._kept_seen, placed)
-                    and (self._kept is None or _differs(self._kept, picture))):
+                    and (self._kept is None or differs(self._kept, picture))):
                 self._keep(frame, picture, seen)
         except Exception as e:  # noqa: BLE001
             self._disable(e)

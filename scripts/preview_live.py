@@ -14,6 +14,7 @@ pull, warn, restart, stop.
 
 import argparse
 import itertools
+import json
 import math
 import os
 import queue
@@ -71,7 +72,7 @@ class Stage:
         self.hub = None
         self._thread = threading.Thread(target=self._work, name="preview-live", daemon=True)
         self._thread.start()
-        self._call(self._up)
+        self._start()
 
     @property
     def url(self):
@@ -100,13 +101,24 @@ class Stage:
     def restart(self):
         """Stop the scorer and start it again: a new session, the same record and address."""
         self._call(self._down)
-        self._call(self._up)
+        self._start()
 
     def stop(self):
         if self._thread.is_alive():
             self._call(self._down)
             self._jobs.put(None)
             self._thread.join()
+
+    def _start(self):
+        """Start the scorer, and wait until it has its picture of the empty board,
+        as at the oche: no dart is thrown in the first second."""
+        self._call(self._up)
+        end = time.monotonic() + 10
+        while json.loads(self.hub.wait_state(0, 0)[1])["pictures"]["empty"] is None:
+            if time.monotonic() > end:
+                print("preview: no picture of the empty board", file=sys.stderr)
+                return
+            time.sleep(0.05)
 
     # -- the stage's thread -------------------------------------------------
 
@@ -133,6 +145,7 @@ class Stage:
             if self.hub is None:
                 continue
             self.hub.frame(self._picture)
+            self.hub.board(self._picture, not self._up_darts)     # for the new look
             if time.monotonic() - followed >= FOLLOW_SECONDS:
                 followed = time.monotonic()
                 self._follow()
