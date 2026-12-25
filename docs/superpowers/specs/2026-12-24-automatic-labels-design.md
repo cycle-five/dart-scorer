@@ -121,9 +121,10 @@ model. A picture that was already handled is not done again.
    unsettled spot within 20 px of a covered tip is taken to be that dart guessed
    again a little further along, and is dropped; the count in step 6 is the guard
    against a second dart there. A carried tip within 6 px of a settled tip the
-   later picture proposed itself is the same dart and is dropped; one further off
-   but within 12 px cannot be told from a second dart, so the picture is open as
-   unsure.
+   later picture proposed itself, or of another carried one that began later, is
+   the same dart and is dropped; two further apart but within 12 px cannot be told
+   from two darts, so the picture is open as unsure. Spots that any picture of the
+   round proposed side by side are two darts, however close.
 6. **Count.** Haiku sees the whole picture with numbered rings on all its tips and
    says whether every dart has a ring and every ring has a dart. A dart that was
    knocked away or pulled shows up here.

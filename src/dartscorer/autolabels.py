@@ -320,6 +320,34 @@ def _answered(carried: list, clicked: list, known: dict) -> set[int]:
     return out
 
 
+def _one_dart_once(here: list, carried: list, place: dict) -> tuple[list[dict], bool]:
+    """The settled tips of a picture, a dart that is two spots counted once.
+
+    `here` and `carried` are (point, result, tip, spot), by whether the picture
+    proposed the spot. Returns the tips, and whether two of them cannot be told
+    apart. Spots that any picture of the round proposed side by side are two darts.
+    Of the others, within `AUTO_SAME_DART_PX` and one for one, a carried tip gives
+    way to a carried one that began later, then to one the picture proposed; two
+    left within `SCORER_MATCH_RADIUS_PX`, one of them carried, cannot be told.
+    """
+    def may_be_one(a, b):
+        return a[3].at.keys().isdisjoint(b[3].at)
+
+    def drop_those_in(others, group, allowed):
+        same = _pairs([c[0] for c in group], [c[0] for c in others],
+                      config.AUTO_SAME_DART_PX, allowed)
+        return [c for i, c in enumerate(group) if i not in same]
+
+    own = [c for c in here if c[2] is not None]
+    old = [c for c in carried if c[2] is not None]
+    old = drop_those_in(old, old, lambda i, j: may_be_one(old[i], old[j])
+                        and place[old[i][3].picture] < place[old[j][3].picture])
+    old = drop_those_in(own, old, lambda i, j: may_be_one(old[i], own[j]))
+    doubt = any(may_be_one(a, b) and math.dist(a[0], b[0]) <= config.SCORER_MATCH_RADIUS_PX
+                for i, a in enumerate(old) for b in old[i + 1:] + own)
+    return [c[2] for c in own + old], doubt
+
+
 def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, str]],
                  known: dict[int, list[tuple]], covered) -> dict[int, dict]:
     """Per picture, its tips and why it is open.
@@ -332,11 +360,7 @@ def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, 
     or not (a settled one first), that the picture did not propose beside the click
     and that was not beside the same click where the spot began.
 
-    One dart can be two spots, a little apart. A settled tip carried to a picture
-    that proposed its own settled tip `AUTO_SAME_DART_PX` from it is that dart and
-    is dropped, one for one. A carried tip that stays within
-    `SCORER_MATCH_RADIUS_PX` of one the picture proposed cannot be told: "unsure".
-    Two tips the picture proposed are two darts.
+    One dart can be two spots, a little apart (`_one_dart_once`).
     """
     place = {picture: i for i, picture in enumerate(order)}
     out: dict[int, dict] = {}
@@ -362,19 +386,16 @@ def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, 
         # click already there where the spot began was judged another dart by it
         answered = _answered(carried, clicked, known)
         carried = [c for i, c in enumerate(carried) if i not in answered]
-        own = [c[0] for c in here if c[2] is not None]
-        old = [c for c in carried if c[2] is not None]
-        same = _pairs([c[0] for c in old], own, config.AUTO_SAME_DART_PX)
-        old = [c for i, c in enumerate(old) if i not in same]
         undecided = [(point, result) for point, result, tip, _ in here + carried if tip is None]
-        tips += [c[2] for c in here if c[2] is not None] + [c[2] for c in old]
+        settled, doubt = _one_dart_once(here, carried, place)
+        tips += settled
         # near a covered tip, an unsettled spot is that dart guessed again; one
         # without an answer is kept, for no label may rest on a missing answer
         under = [(t["x"], t["y"]) for t in tips if t["covered"]]
         reasons = {result for point, result in undecided
                    if result == "unanswered"
                    or not _near(point, under, config.AUTO_COVERED_DROP_PX)}
-        if any(_near(c[0], own, config.SCORER_MATCH_RADIUS_PX) for c in old):
+        if doubt:
             reasons.add("unsure")
         out[picture] = {"tips": tips, "open": [r for r in REASONS if r in reasons]}
     return out

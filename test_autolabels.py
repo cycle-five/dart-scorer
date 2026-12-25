@@ -616,3 +616,54 @@ def test_record_is_the_first_reason():
     t = _at((50, 50))
     assert al.verdict(t, ["record"], None) == ("open", ["record"])
     assert al.verdict(t, ["hidden", "record"], None) == ("open", ["record", "hidden"])
+
+
+def _two_carried(distance, verdicts=(SETTLED, SETTLED)):
+    """Picture 3 proposes neither of two spots, begun on pictures 1 and 2."""
+    spots = [spot(), spot(picture=2, x=50.0 + distance)]
+    return al.picture_tips([1, 2, 3], spots, list(verdicts), {}, _always)[3]
+
+
+@pytest.mark.parametrize("distance", [3.6, 6.0])
+def test_of_two_carried_tips_within_6_px_the_later_begun_one_stays(distance):
+    out = _two_carried(distance)
+    assert [t["x"] for t in out["tips"]] == [50 + distance] and out["open"] == []
+
+
+@pytest.mark.parametrize("distance", [6.5, 12.0])
+def test_two_carried_tips_6_to_12_px_apart_cannot_be_told(distance):
+    out = _two_carried(distance)
+    assert [t["x"] for t in out["tips"]] == [50, 50 + distance] and out["open"] == ["unsure"]
+
+
+def test_two_carried_tips_over_12_px_apart_are_two_darts():
+    out = _two_carried(12.5)
+    assert len(out["tips"]) == 2 and out["open"] == []
+
+
+def test_a_dart_that_was_three_spots_gets_one_tip():
+    spots = [spot(), spot(picture=2, x=54.0), spot(picture=3, x=58.0)]
+    out = al.picture_tips([1, 2, 3, 4], spots, [SETTLED] * 3, {}, _always)
+    assert [(t["x"], out[4]["open"]) for t in out[4]["tips"]] == [(58, [])]
+
+
+def test_one_later_carried_tip_stands_for_one_earlier_one():
+    spots = [spot(x=45.0), spot(x=54.0), spot(picture=2, x=50.0)]
+    out = al.picture_tips([1, 2, 3], spots, [SETTLED] * 3, {}, _always)
+    assert [t["x"] for t in out[3]["tips"]] == [45, 50] and out[3]["open"] == ["unsure"]
+
+
+@pytest.mark.parametrize("distance", [5.0, 10.0])
+@pytest.mark.parametrize("first, second", [
+    ((1,), (1,)),            # side by side on the first picture, neither proposed again
+    ((1,), (1, 2)),          # later pictures propose only one
+    ((1, 2), (2,)),          # side by side first on picture 2
+    ((1, 3), (2, 3)),        # side by side only after the pictures looked at
+])
+def test_two_spots_ever_proposed_side_by_side_stay_two(distance, first, second):
+    a = spot(picture=first[0], at={p: (50.0, 50.0) for p in first})
+    b = spot(picture=second[0], x=50.0 + distance,
+             at={p: (50.0 + distance, 50.0) for p in second})
+    out = al.picture_tips([1, 2, 3, 4], [a, b], [SETTLED] * 2, {}, _always)
+    for picture in range(second[0], 5):
+        assert (len(out[picture]["tips"]), out[picture]["open"]) == (2, []), picture
