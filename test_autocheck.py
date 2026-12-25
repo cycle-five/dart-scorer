@@ -358,6 +358,62 @@ def test_an_error_in_storing_is_raised_and_stops(tmp_path, picture_path, monkeyp
     assert len(client.calls) == 1
 
 
+def test_an_answers_file_that_cannot_be_written_stops_before_anything_is_asked(
+        tmp_path, picture_path):
+    path = tmp_path / "answers.jsonl"
+    path.write_text("")
+    path.chmod(0o444)
+    if os.access(path, os.W_OK):
+        pytest.skip("this user can write a read-only file")
+    client = FakeClient()
+    asker, _ = make(tmp_path, client)
+    with pytest.raises(OSError):
+        asker.tips(tip_jobs(picture_path, 3), M)
+    with pytest.raises(OSError):
+        asker.counts([autocheck.CountJob(F, picture_path, ())])
+    assert client.calls == [] and asker.spent == 0
+
+
+def test_the_answers_directory_is_made_only_when_something_is_asked(tmp_path, picture_path):
+    path = tmp_path / "new" / "answers.jsonl"
+    client = FakeClient()
+    asker = autocheck.Asker(client, autocheck.Answers(path), 5.0)
+    asker.tips([], M)
+    asker.counts([])
+    assert not path.parent.exists()
+    on_disk = []
+    client.script = lambda call: on_disk.append(path.exists()) or reply()
+    asker.tips(tip_jobs(picture_path), M)
+    assert on_disk == [True]
+
+
+def test_the_same_question_twice_in_one_list_is_asked_once(tmp_path, picture_path):
+    client = FakeClient()
+    asker, answers = make(tmp_path, client)
+    jobs = [autocheck.TipJob(F, picture_path, 5.0, 5.0), autocheck.TipJob(F, picture_path, 6.0, 5.5),
+            autocheck.TipJob("other", picture_path, 5.0, 5.0),
+            autocheck.TipJob(F, picture_path, 8.0, 5.0)]
+    asker.tips(jobs, M)
+    assert len(client.calls) == 3
+    assert answers.tip(F, 6.0, 5.5, M) is not None
+
+
+def test_the_same_count_twice_in_one_list_is_asked_once(tmp_path, picture_path):
+    client = FakeClient([reply(COUNT_ANSWER)])
+    asker, _ = make(tmp_path, client)
+    asker.counts([autocheck.CountJob(F, picture_path, ((10.0, 20.0), (50.0, 60.0))),
+                  autocheck.CountJob(F, picture_path, ((50.0, 61.0), (10.0, 20.0))),
+                  autocheck.CountJob(F, picture_path, ((10.0, 20.0),))])
+    assert len(client.calls) == 2
+
+
+def test_a_limit_that_is_not_a_number_allows_nothing(tmp_path, picture_path):
+    client = FakeClient()
+    asker, _ = make(tmp_path, client, limit=float("nan"))
+    asker.tips(tip_jobs(picture_path, 3), M)
+    assert client.calls == [] and "limit" in asker.stopped
+
+
 def test_ctrl_c_finishes_what_is_in_flight_and_starts_no_more(tmp_path, picture_path, monkeypatch):
     monkeypatch.setattr(config, "AUTO_PARALLEL", 2)
     release = threading.Event()

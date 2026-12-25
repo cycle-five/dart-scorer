@@ -318,6 +318,12 @@ class Answers:
             key = (entry["q"], entry["model"], entry["frame"])
             self._found.setdefault(key, []).append(entry)
 
+    def check_writable(self) -> None:
+        """Raise `OSError` now if an answer could not be stored; creates the file."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.path, "ab"):
+            pass
+
     def add(self, entry: dict) -> None:
         with self._lock:
             playlabels.append_labels(self.path, [entry])
@@ -354,6 +360,18 @@ class CountJob(NamedTuple):
     frame: str
     path: Path
     tips: tuple[tuple[float, float], ...]
+
+
+def _once(jobs: list, same) -> list:
+    """`jobs` without those that ask what an earlier one asks: its answer serves both."""
+    kept: dict[str, list] = {}  # by picture
+    out = []
+    for job in jobs:
+        earlier = kept.setdefault(job.frame, [])
+        if not any(same(job, k) for k in earlier):
+            earlier.append(job)
+            out.append(job)
+    return out
 
 
 def _image(data: bytes) -> dict:
@@ -413,15 +431,19 @@ class Asker:
         self._crash: BaseException | None = None
 
     def tips(self, jobs, model: str) -> None:
-        todo = [j for j in jobs if self.answers.tip(j.frame, j.x, j.y, model) is None]
+        todo = _once([j for j in jobs if self.answers.tip(j.frame, j.x, j.y, model) is None],
+                     lambda a, b: math.dist((a.x, a.y), (b.x, b.y)) <= _SAME_QUESTION_PX)
         self._run(todo, "tip", TIP_VERSION, model, TIP_SCHEMA, _tip_question)
 
     def counts(self, jobs) -> None:
         model = config.AUTO_FIRST_MODEL
-        todo = [j for j in jobs if self.answers.count(j.frame, j.tips, model) is None]
+        todo = _once([j for j in jobs if self.answers.count(j.frame, j.tips, model) is None],
+                     lambda a, b: _apart(a.tips, b.tips) is not None)
         self._run(todo, "count", COUNT_VERSION, model, COUNT_SCHEMA, _count_question)
 
     def _run(self, jobs, q: str, version: int, model: str, schema: dict, question) -> None:
+        if jobs:
+            self.answers.check_writable()  # before paying for what could not be kept
         worst = _price(model, _WORST_TOKENS_IN, _MAX_TOKENS[model])
         done: queue.Queue = queue.Queue()
         running: set[threading.Thread] = set()
@@ -454,7 +476,8 @@ class Asker:
 
     def _reserve(self, worst: float) -> bool:
         with self._lock:
-            if self.stopped is not None or self.spent + self._reserved + worst > self.limit:
+            # "not <=", so that a limit that is no number allows nothing
+            if self.stopped is not None or not self.spent + self._reserved + worst <= self.limit:
                 return False
             self._reserved += worst
             return True
