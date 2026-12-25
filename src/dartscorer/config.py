@@ -368,6 +368,7 @@ OVERLAY_ARC_STEP_DEG = 1.5  # arc resolution of the cell outlines sent to the pa
 # of wall shows more than a few mm of black border lost. Raise it to cut looser, lower it to cut tighter.
 OVERLAY_BOARD_EDGE_MM = 219.0
 OVERLAY_EDGE_FEATHER_MM = 2.0  # width of the soft edge of the picture's mask
+OVERLAY_CUT_WAIT_MS = 300  # how long a page waits for a new dart's cut-out or colours
 
 # ---------------------------------------------------------------------------
 # The picture kept of each round (roundpicture.py)
@@ -377,6 +378,17 @@ ROUND_PICTURE_STILL_SECONDS = 1.0  # unchanged this long before it may be kept
 ROUND_PICTURE_WIDTH = 150  # pictures are compared in grey, this wide
 ROUND_PICTURE_LEVEL = 20  # a point has changed when it differs by more than this
 ROUND_PICTURE_POINTS = 20  # this many changed points make a different picture
+
+# ---------------------------------------------------------------------------
+# The darts cut out of the picture (dartcut.py); pixels of the cropped picture
+# ---------------------------------------------------------------------------
+
+CUT_LEVEL = 20  # a pixel differs from the empty board by more than this in some channel
+CUT_NEAR_SHAFT_PX = 17  # kept within this of the line from tip to tail
+CUT_NEAR_FLIGHT_PX = 34  # and within this of the flight point
+CUT_FLIGHT_AT = 0.84  # where the flight is, from tip (0) to tail (1)
+CUT_USUAL_LEAN_MM = (95.0, 70.0)  # tip to tail of a dart nothing is known of: x right, y down
+EMPTY_BOARD_STILL_SECONDS = 1.0  # no dart and unchanged this long: the empty board
 
 # ---------------------------------------------------------------------------
 # Video trigger
