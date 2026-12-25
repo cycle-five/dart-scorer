@@ -159,9 +159,11 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
             self.tracker = yolo_detector.DartTracker()
             self.tip_model = False
             self.weights = tmp_path / "w.pt"
+            self.homography = self.board_center = None    # for the debug drawing
 
         def process_frame(self, frame):
-            return [dict(d) for d in frames(now[0])]
+            return [{"bbox": (d["tip"][0] - 5, d["tip"][1] - 5, d["tip"][0] + 5, d["tip"][1] + 5), **d}
+                    for d in frames(now[0])]
 
         def force_dart(self, frame):
             return None
@@ -206,7 +208,7 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
     else:
         monkeypatch.setattr(conditions, "load_baseline", lambda *a: None)
         monkeypatch.setattr(picturecheck, "PictureCheck", lambda *a, **k: check)
-    monkeypatch.setattr(sys, "argv", ["scorer", *web, "--no-fx", "--no-undistort", *extra_args])
+    monkeypatch.setattr(sys, "argv", ["scorer", *web, "--no-fx", *extra_args])
     for path in (config.RECORD_DB_PATH, config.RECORD_FRAMES_DIR, config.LOG_FILE):
         assert path.is_relative_to(tmp_path)
 

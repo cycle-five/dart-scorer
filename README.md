@@ -33,30 +33,30 @@ uv sync
 uv run python calibrate.py --crop
 
 # 2. Calibrate board homography (for annotation guessing + confidence checks)
-uv run python calibrate.py --board --no-undistort
+uv run python calibrate.py --board
 
 # 3. Collect training data (throw darts, click tips, labels auto-guessed)
-uv run python collect.py collect --trigger video --no-undistort
+uv run python collect.py collect --trigger video
 
 # 4. Train the model
 uv run python train.py --epochs 100
 
 # 5. Score!
-uv run python scorer.py --debug
+uv run python scorer.py
 ```
 
 ## Calibration
 
 ```bash
-# Lens distortion (optional — skip if using --no-undistort everywhere)
+# Lens distortion (optional — only used with --undistort)
 uv run python calibrate.py --lens
 
 # Crop to dartboard region (required)
 uv run python calibrate.py --crop
 
 # Board homography (21-point click calibration)
-# MUST match undistort setting used in collection
-uv run python calibrate.py --board --no-undistort
+# Without lens undistortion, like collection and scorer (--undistort on all three changes that)
+uv run python calibrate.py --board
 
 # Audio trigger training (optional — alternative to video trigger)
 uv run python audio_trigger.py --record     # collect dart/noise samples
@@ -68,10 +68,10 @@ uv run python audio_trigger.py --test       # verify live
 
 ```bash
 # Full collection: capture + annotate (recommended)
-uv run python collect.py collect --trigger video --no-undistort
+uv run python collect.py collect --trigger video
 
 # Capture only (label later)
-uv run python collect.py capture --trigger video --no-undistort
+uv run python collect.py capture --trigger video
 
 # Label previously captured frames
 uv run python collect.py label
@@ -218,8 +218,8 @@ Checking sends pictures of your board (crops and the whole cropped picture, and 
 ## Live Scoring
 
 ```bash
-# Raw detection (no game tracking)
-uv run python scorer.py --debug
+# Raw detection (no game tracking); --no-debug hides the detection details
+uv run python scorer.py
 
 # 501 game
 uv run python scorer.py --game 501
@@ -257,7 +257,7 @@ The scorer compares its live picture with what the board calibration was made on
 
 `W` hides the warnings showing until the scorer restarts; a warning also clears by itself when the picture recovers. `--no-picture-check` turns the check off. The band is never drawn on saved frames or the stream overlay.
 
-The lighting, colour and focus checks need a calibration made with this version: with the board empty, run `uv run calibrate --auto --no-undistort`. The tolerances are the `PICTURE_*` values in `config.py`.
+The lighting, colour and focus checks need a calibration made with this version: with the board empty, run `uv run calibrate --auto`. The tolerances are the `PICTURE_*` values in `config.py`.
 
 ### Scoring display
 - Green: YOLO and geometry agree (high confidence)
