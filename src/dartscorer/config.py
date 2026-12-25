@@ -484,6 +484,7 @@ AUTO_ANSWERS_NAME = "auto_answers.jsonl"
 AUTO_PROPOSE_CONF = 0.2  # low, so that the tip model misses little
 AUTO_SAME_PROPOSAL_PX = 7.0  # two models' proposals this close are one
 AUTO_SAME_SPOT_PX = 3.5  # proposals on a round's pictures this close are one spot
+AUTO_KNOWN_TIP_PX = 6.0  # a clicked tip owns this much: the model was up to 5.5 px off a click
 AUTO_AGREE_PX = 3.0  # a checker's point this close to the model's agrees
 AUTO_SURE_CONF = 0.6  # at or above this a checker's "no" does not settle a spot
 AUTO_COVERED_DIFF = 22.0  # mean difference around a tip that means it is covered

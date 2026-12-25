@@ -172,24 +172,33 @@ def _near(point, others, limit: float) -> bool:
     return any(math.dist(point, o[:2]) <= limit for o in others)
 
 
+def _pairs(points: list, others: list, limit: float) -> dict[int, int]:
+    """{index in `points`: index in `others`} within `limit` px, one to one, nearest first.
+
+    Only x and y count.
+    """
+    found = sorted((math.dist(p[:2], o[:2]), i, j)
+                   for i, p in enumerate(points) for j, o in enumerate(others))
+    out: dict[int, int] = {}
+    for distance, i, j in found:
+        if distance <= limit and i not in out and j not in out.values():
+            out[i] = j
+    return out
+
+
 def merge_proposals(per_model: list[list[tuple]]) -> list[tuple]:
     """One list of (x, y, conf) from several models' lists.
 
     A proposal near one an earlier model made is that one: it keeps the earlier
-    point and the higher confidence. A model's own proposals stay apart.
+    point and the higher confidence. An earlier point takes one proposal of each
+    later model, the nearest; a model's own proposals stay apart.
     """
     out: list[tuple] = []
     for proposals in per_model:
-        added = []
-        for x, y, conf in proposals:
-            near = [i for i, o in enumerate(out)
-                    if math.dist((x, y), o[:2]) <= config.AUTO_SAME_PROPOSAL_PX]
-            if not near:
-                added.append((x, y, conf))
-                continue
-            i = min(near, key=lambda i: math.dist((x, y), out[i][:2]))
-            out[i] = (*out[i][:2], max(out[i][2], conf))
-        out += added
+        same = _pairs(proposals, out, config.AUTO_SAME_PROPOSAL_PX)
+        for i, j in same.items():
+            out[j] = (*out[j][:2], max(out[j][2], proposals[i][2]))
+        out += [p for i, p in enumerate(proposals) if i not in same]
     return out
 
 
@@ -208,20 +217,22 @@ def cluster(order: list[int], proposals: dict[int, list[tuple]],
             known: dict[int, list[tuple]]) -> list[Spot]:
     """The spots to ask about. `order` is the round's pictures, earliest first.
 
-    A proposal on a tip a person clicked (`known_tips`) is settled already.
+    A proposal on a tip a person clicked (`known_tips`) is settled already: each
+    such tip takes the nearest proposal of its picture, and a second one beside
+    it is still asked about.
     """
     spots: list[Spot] = []
     for picture in order:
-        for x, y, conf in proposals.get(picture, ()):
-            if _near((x, y), known.get(picture, ()), config.AUTO_SAME_SPOT_PX):
-                continue
-            # two proposals on one picture are two darts, not one spot
-            near = [s for s in spots if picture not in s.at
-                    and math.dist((x, y), (s.x, s.y)) <= config.AUTO_SAME_SPOT_PX]
-            if not near:
+        here = proposals.get(picture, [])
+        clicked = _pairs(here, known.get(picture, []), config.AUTO_KNOWN_TIP_PX)
+        here = [p for i, p in enumerate(here) if i not in clicked]
+        # one to one: two proposals on one picture are two darts, not one spot
+        same = _pairs(here, [(s.x, s.y) for s in spots], config.AUTO_SAME_SPOT_PX)
+        for i, (x, y, conf) in enumerate(here):
+            if i not in same:
                 spots.append(Spot(picture, x, y, conf, {picture: (x, y)}))
                 continue
-            spot = min(near, key=lambda s: math.dist((x, y), (s.x, s.y)))
+            spot = spots[same[i]]
             spot.at[picture] = (x, y)
             spot.conf = max(spot.conf, conf)
     return spots
@@ -297,7 +308,9 @@ def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, 
     `verdicts` holds (`judge` result, "haiku" or "sonnet") for each spot.
     `covered(point, from_picture, to_picture)` says whether the picture has
     changed around `point`; it is asked about later pictures only.
-    A settled tip stays in every later picture of the round.
+    A settled tip stays in every later picture of the round, and an unsettled spot
+    keeps those pictures open. A clicked tip stands for one settled tip near it
+    that the picture did not propose beside the click.
     """
     place = {picture: i for i, picture in enumerate(order)}
     out: dict[int, dict] = {}
@@ -306,18 +319,22 @@ def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, 
         tips = [_tip(x, y, not seen or (source != picture
                                         and covered((x, y), source, picture)), "click")
                 for x, y, seen, source in clicked]
-        undecided = []
+        undecided, carried = [], []
         for spot, (result, by) in zip(spots, verdicts):
-            if result == "settled" and place[spot.picture] <= place[picture]:
-                point = (spot.x, spot.y)
-                hidden = picture != spot.picture and covered(point, spot.picture, picture)
-                if not hidden:
-                    point = spot.at.get(picture, point)
-                # clicked only on a later picture, so `cluster` did not see it as known
-                if not _near(point, clicked, config.AUTO_SAME_SPOT_PX):
-                    tips.append(_tip(*point, hidden, by))
-            elif result not in ("settled", "not_tip") and picture in spot.at:
-                undecided.append((spot.at[picture], result))
+            if result == "not_tip" or place[spot.picture] > place[picture]:
+                continue
+            point = (spot.x, spot.y)
+            if result != "settled":
+                undecided.append((spot.at.get(picture, point), result))
+                continue
+            hidden = picture != spot.picture and covered(point, spot.picture, picture)
+            if not hidden:
+                point = spot.at.get(picture, point)
+            # proposed here and not taken by a click in `cluster`: another dart
+            (tips if picture in spot.at else carried).append(_tip(*point, hidden, by))
+        # clicked only on a later picture, so `cluster` did not see it as known
+        twice = _pairs([(t["x"], t["y"]) for t in carried], clicked, config.AUTO_KNOWN_TIP_PX)
+        tips += [t for i, t in enumerate(carried) if i not in twice]
         # near a covered tip, an unsettled spot is that dart guessed again
         under = [(t["x"], t["y"]) for t in tips if t["covered"]]
         reasons = {result for point, result in undecided

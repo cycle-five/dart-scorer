@@ -269,6 +269,11 @@ def test_one_models_own_proposals_are_never_merged():
     assert al.merge_proposals([]) == []
 
 
+def test_an_earlier_point_takes_one_proposal_of_a_later_model_nearest_first():
+    first, second = [(50, 50, .5)], [(56, 50, .9), (50, 50, .7)]
+    assert al.merge_proposals([first, second]) == [(50, 50, .7), (56, 50, .9)]
+
+
 def test_one_spot_over_three_pictures_is_asked_once():
     spots = al.cluster([1, 2, 3], {1: [(50, 50, .4)], 2: [(52, 50, .9)], 3: [(50, 53, .5)]}, {})
     assert len(spots) == 1 and spots[0].picture == 1 and set(spots[0].at) == {1, 2, 3}
@@ -283,6 +288,28 @@ def test_the_order_of_the_pictures_says_which_is_earliest():
 
 def test_two_darts_close_together_stay_two():
     assert len(al.cluster([1], {1: [(50, 50, .9), (55, 50, .9)]}, {})) == 2
+
+
+def test_the_nearest_proposal_takes_the_spot_whatever_its_order():
+    spots = al.cluster([1, 2], {1: [(50, 50, .5)], 2: [(53, 50, .9), (50, 50, .5)]}, {})
+    assert [(s.picture, s.at) for s in spots] == [
+        (1, {1: (50, 50), 2: (50, 50)}), (2, {2: (53, 50)})]
+
+
+def test_a_clicked_tip_owns_6_px():
+    known = {1: [(50, 50, True, 1)]}
+    assert al.cluster([1], {1: [(55.5, 50, .9)]}, known) == []
+    assert len(al.cluster([1], {1: [(56.5, 50, .9)]}, known)) == 1
+
+
+def test_a_clicked_tip_absorbs_one_proposal_the_nearest():
+    known = {1: [(50, 50, True, 1)]}
+    proposals = {1: [(55, 50, .9), (51, 50, .9)]}
+    spots = al.cluster([1], proposals, known)
+    assert [(s.x, s.y) for s in spots] == [(55, 50)]
+    # and the second dart beside the click is listed once it is settled
+    out = al.picture_tips([1], spots, [SETTLED], known, _never)
+    assert [(t["x"], t["by"]) for t in out[1]["tips"]] == [(50, "click"), (55, "haiku")]
 
 
 def test_a_proposal_on_a_clicked_tip_makes_no_spot_on_that_picture_only():
@@ -327,6 +354,7 @@ def test_judge():
     assert al.judge(hi, "off", "yes") == "settled"
     assert al.judge(hi, "off", "none") == "unanswered" and al.judge(hi, "none", "none") == "unanswered"
     assert al.judge(spot(conf=config.AUTO_SURE_CONF), "no", "no") == "unsure"
+    assert al.judge(lo, "hidden", "no") == "not_tip"
 
 
 def test_second_look_only_where_the_first_did_not_settle():
@@ -389,12 +417,29 @@ def test_a_tip_clicked_on_a_later_picture_is_not_listed_twice_there():
     assert [t["by"] for t in out[2]["tips"]] == ["click"]
 
 
-def test_an_unsettled_spot_opens_the_pictures_it_was_proposed_on():
-    s = spot(at={1: (50, 50), 2: (50, 50)})
+def test_a_click_takes_the_place_of_one_settled_tip_within_6_px_the_nearest():
+    spots = [spot(x=55.0), spot(x=52.0), spot(x=90.0)]
+    out = al.picture_tips([1, 2], spots, [SETTLED] * 3, {2: [(50, 50, True, 2)]}, _never)
+    assert [t["x"] for t in out[2]["tips"]] == [50, 55, 90]
+    out = al.picture_tips([1, 2], [spot(x=55.0)], [SETTLED], {2: [(50, 50, True, 2)]}, _never)
+    assert [t["x"] for t in out[2]["tips"]] == [50]
+    out = al.picture_tips([1, 2], [spot(x=56.5)], [SETTLED], {2: [(50, 50, True, 2)]}, _never)
+    assert [t["x"] for t in out[2]["tips"]] == [50, 56.5]
+
+
+def test_an_unsettled_spot_opens_its_picture_and_every_later_one():
+    s = spot(picture=2)        # not proposed again on 3 or 4
     for result in ("hidden", "unsure", "unanswered"):
-        out = al.picture_tips([1, 2, 3], [s], [(result, "sonnet")], {}, _never)
-        assert [out[p]["open"] for p in (1, 2, 3)] == [[result], [result], []]
-        assert all(out[p]["tips"] == [] for p in (1, 2, 3))
+        out = al.picture_tips([1, 2, 3, 4], [s], [(result, "sonnet")], {}, _never)
+        assert [out[p]["open"] for p in (1, 2, 3, 4)] == [[], [result], [result], [result]]
+        assert all(out[p]["tips"] == [] for p in (1, 2, 3, 4))
+
+
+def test_the_drop_uses_the_later_pictures_own_point_where_there_is_one():
+    s = spot(x=80.0, at={1: (80, 50), 2: (68, 50)})
+    out = al.picture_tips([1, 2, 3], [s], [UNSURE], {1: [(50, 50, False, 1)],
+                          2: [(50, 50, False, 1)], 3: [(50, 50, False, 1)]}, _never)
+    assert [out[p]["open"] for p in (1, 2, 3)] == [["unsure"], [], ["unsure"]]
 
 
 def test_a_spot_that_is_not_a_tip_leaves_nothing():
