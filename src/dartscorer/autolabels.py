@@ -362,10 +362,12 @@ def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, 
                 undecided.append((point, result))
             else:
                 tips.append(tip)
-        # near a covered tip, an unsettled spot is that dart guessed again
+        # near a covered tip, an unsettled spot is that dart guessed again; one
+        # without an answer is kept, for no label may rest on a missing answer
         under = [(t["x"], t["y"]) for t in tips if t["covered"]]
         reasons = {result for point, result in undecided
-                   if not _near(point, under, config.AUTO_COVERED_DROP_PX)}
+                   if result == "unanswered"
+                   or not _near(point, under, config.AUTO_COVERED_DROP_PX)}
         out[picture] = {"tips": tips, "open": [r for r in REASONS if r in reasons]}
     return out
 

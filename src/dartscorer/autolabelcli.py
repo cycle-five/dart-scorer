@@ -10,6 +10,7 @@ how often it was right (`autolabeltest` chooses the pictures and compares).
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import math
 import os
@@ -57,11 +58,19 @@ def _propose(paths: list[Path], weights: list[Path], out: Callable[[str], None] 
         said = 0
         for start in range(0, len(paths), _BATCH):
             batch = paths[start:start + _BATCH]
-            results = model.predict([str(p) for p in batch], conf=config.AUTO_PROPOSE_CONF,
-                                    iou=config.TIP_NMS_IOU, verbose=False)
-            for i, result in enumerate(results):
-                found[start + i].append([tip[:3] for tip in tips_from_result(result)])
+            # read by OpenCV, as everywhere else: ultralytics would open a path
+            # with PIL, which refuses a half-written JPEG
+            read = [(start + i, cv2.imread(str(p), cv2.IMREAD_COLOR)) for i, p in enumerate(batch)]
+            read = [(i, image) for i, image in read if image is not None]
+            tips = {}
+            if read:
+                results = model.predict([image for _, image in read], conf=config.AUTO_PROPOSE_CONF,
+                                        iou=config.TIP_NMS_IOU, verbose=False)
+                tips = {i: [tip[:3] for tip in tips_from_result(result)]
+                        for (i, _), result in zip(read, results)}
             done = start + len(batch)
+            for i in range(start, done):
+                found[i].append(tips.get(i, []))
             if done - said >= _PROGRESS_EVERY or done == len(paths):
                 said = done
                 out(f"looking for tips, model {number} of {len(weights)}: "
@@ -156,7 +165,8 @@ def _judged(work: _Round, answers: autocheck.Answers) -> tuple[int, dict[int, di
             second = _look(work, spot, config.AUTO_SECOND_MODEL, answers)
             waiting = second == "none"
         missing += waiting
-        result = autolabels.judge(spot, first, second)
+        # "hidden" from one look alone is not settled either: the second may say yes
+        result = "unanswered" if waiting else autolabels.judge(spot, first, second)
         by = "sonnet" if result == "settled" and first != "yes" else "haiku"
         verdicts.append((result, by))
     return missing, autolabels.picture_tips(work.order, work.spots, verdicts, work.known,
@@ -274,7 +284,10 @@ def _tile(image: np.ndarray, line: dict, name: str) -> np.ndarray:
 
 
 def _write_sheet(path: Path, lines: list[dict], rounds: list[dict], db_dir: Path) -> int:
-    """Random examples of `lines` on one picture; how many are on it (0: no file)."""
+    """Random examples of `lines` on one picture; how many are on it (0: no file).
+
+    Raises OSError when the file cannot be written.
+    """
     numbers = {r["id"]: r["number"] for r in rounds}
     tiles = []
     for line in random.sample(lines, min(len(lines), config.AUTO_SAMPLE_COUNT)):
@@ -287,13 +300,15 @@ def _write_sheet(path: Path, lines: list[dict], rounds: list[dict], db_dir: Path
     blank = np.zeros_like(tiles[0])
     cells = tiles + [blank] * (-len(tiles) % _ACROSS)
     sheet = np.vstack([np.hstack(cells[i:i + _ACROSS]) for i in range(0, len(cells), _ACROSS)])
-    return len(tiles) if cv2.imwrite(str(path), sheet) else 0
+    if not cv2.imwrite(str(path), sheet):
+        raise OSError(f"Could not write the sample sheet {path}.")
+    return len(tiles)
 
 
 # -- measuring itself ---------------------------------------------------------
 
 def _report_test(lines: list[dict], rounds: list[dict], truth: dict, tally: Counter,
-                 spent: float, out) -> None:
+                 asker: autocheck.Asker, out) -> None:
     result = autolabeltest.score(lines, truth, {r["id"]: r["number"] for r in rounds})
     out(f"{_n(len(truth), 'picture')} from {_n(len(rounds), 'round')} you have labelled, "
         "as if nobody had")
@@ -318,6 +333,8 @@ def _report_test(lines: list[dict], rounds: list[dict], truth: dict, tally: Coun
                         (tally["unanswered"], "got no answer")):
         if count:
             out(f"{_n(count, 'picture')} {what} and {'is' if count == 1 else 'are'} not counted")
+    if tally["unanswered"] and not asker.stopped:
+        out(_why(asker))
     by_picture = {line["picture"]: line for line in lines}
     order = {r["id"]: [p["picture"] for p in dartlabels.pictures(r)] for r in rounds}
     for session, number, picture in result["wrong"]:
@@ -327,7 +344,7 @@ def _report_test(lines: list[dict], rounds: list[dict], truth: dict, tally: Coun
             f"picture {pictures.index(picture) + 1} of {len(pictures)}, "
             f"/?label={line['round_id']}: "
             f"{autolabeltest.differences(line, truth[picture])}")
-    out(f"{_money(spent)} spent")
+    out(f"{_money(asker.spent)} spent")
 
 
 # -- the command --------------------------------------------------------------
@@ -341,9 +358,11 @@ def _scorer_running(port: int) -> bool:
     except urllib.error.HTTPError as e:
         try:
             return not (e.code == 503 and json.loads(e.read())["error"] == "overlay not running")
+        except http.client.HTTPException:
+            return False
         except (OSError, ValueError, KeyError, TypeError):
             return True
-    except OSError:  # nothing answers
+    except (OSError, http.client.HTTPException):  # nothing, or something else, answers
         return False
 
 
@@ -404,6 +423,10 @@ def _n(count: int, word: str) -> str:
     return f"{count} {word}{'' if count == 1 else 's'}"
 
 
+class _NoOneToAsk(Exception):
+    """The question had no terminal to be answered on."""
+
+
 def _confirm(args, out, ask, n_spots: int, n_pictures: int, usd: float) -> bool:
     if not n_spots and not n_pictures:
         if args.dry_run:
@@ -417,8 +440,13 @@ def _confirm(args, out, ask, n_spots: int, n_pictures: int, usd: float) -> bool:
         return not args.dry_run
     try:
         return ask(f"{money} Go ahead? [y/N] ").strip().lower() in ("y", "yes")
-    except EOFError:
-        return False
+    except EOFError as e:
+        raise _NoOneToAsk from e
+
+
+def _why(asker: autocheck.Asker) -> str:
+    """Why pictures were left undone when nothing stopped the run."""
+    return f"Why: {asker.last_error or 'Claude gave no usable answer.'}"
 
 
 def _report(lines: list[dict], rounds: list[dict], db_dir: Path, tally: Counter,
@@ -437,8 +465,13 @@ def _report(lines: list[dict], rounds: list[dict], db_dir: Path, tally: Counter,
     if tally["unanswered"] and not asker.stopped:
         n = tally["unanswered"]
         out(f"{_n(n, 'picture')} {'is' if n == 1 else 'are'} not done yet; run it again to go on.")
+        out(_why(asker))
     sheet = db_dir / config.AUTO_SAMPLE_NAME
-    shown = _write_sheet(sheet, labelled, rounds, db_dir)
+    try:
+        shown = _write_sheet(sheet, labelled, rounds, db_dir)
+    except (OSError, cv2.error):
+        out(f"Could not write the sample sheet {sheet}.")
+        return
     if shown:
         out(f"{_n(shown, 'random example')}: {sheet}")
 
@@ -493,6 +526,7 @@ def main(argv: Sequence[str] | None = None, *, client=None, propose=None,
         asker = autocheck.Asker(client or _Client(),
                                 autocheck.Answers(autolabels.answers_path_for(db)), args.limit)
         tally: Counter = Counter()
+        out("Reading the pictures...")
         lines = run_rounds(rounds, person, auto, db.parent, asker,
                            propose or partial(_propose, out=out), weights,
                            partial(_confirm, args, out, ask), tally=tally)
@@ -502,13 +536,16 @@ def main(argv: Sequence[str] | None = None, *, client=None, propose=None,
             autolabels.append(labels_path, lines, auto)
             _report(lines, rounds, db.parent, tally, asker, out)
         else:
-            _report_test(lines, rounds, truth, tally, asker.spent, out)
+            _report_test(lines, rounds, truth, tally, asker, out)
         if asker.stopped:
             out(asker.stopped)
             return 1
-        return 0
+        return 1 if tally["unanswered"] else 0
     except KeyboardInterrupt:
         out(_STOPPED)
+        return 1
+    except _NoOneToAsk:
+        out("Nothing was asked: there is no one to say yes. Use --yes.")
         return 1
     except (OSError, WeightsError) as e:
         out(str(e))

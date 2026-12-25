@@ -425,6 +425,7 @@ class Asker:
         self.spent = 0.0
         self.stopped: str | None = None
         self.unreadable = 0  # jobs whose picture could not be loaded
+        self.last_error: str | None = None  # why the latest failed question did
         self._lock = threading.Lock()
         self._reserved = 0.0  # the worst case of the questions in flight
         self._failures = 0  # in a row
@@ -518,6 +519,7 @@ class Asker:
     def _failed(self, e: AskError) -> None:
         with self._lock:
             self._failures += 1
+            self.last_error = str(e)
             if self.stopped is not None:
                 return
             if e.fatal:

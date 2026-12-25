@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import socket
 import sys
 import threading
 import types
@@ -12,6 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
+import PIL.Image  # noqa: E402
 import pytest  # noqa: E402
 
 from dartscorer import autocheck, autolabelcli as cli, autolabels, autolabeltest, config  # noqa: E402
@@ -381,9 +383,55 @@ def test_an_unanswered_picture_gets_no_line_and_is_counted(run):
             raise autocheck.AskError("Claude did not answer: overloaded")
 
     run.client.fail = fail
-    assert run() == 0
+    assert run() == 1
     assert len(run.lines()) == 2 and set(run.lines()) < set(ids)
     assert "1 picture is not done yet" in run.said
+    assert "Why: Claude did not answer: overloaded" in run.said
+
+
+def test_one_failed_round_says_why_and_exits_1(run):
+    run.round(tips=TIPS[:1])
+
+    def fail(kind, number):
+        raise autocheck.AskError("Could not reach Claude: check the network.")
+
+    run.client.fail = fail
+    assert run() == 1
+    assert "Why: Could not reach Claude: check the network." in run.said
+
+
+def test_an_answer_that_is_no_use_is_said_so(run):
+    run.round(tips=TIPS[:1])
+    ask = run.client.ask
+    run.client.ask = lambda *a: ask(*a)._replace(text=None, stop="refusal")
+    assert run() == 1 and run.lines() == {}
+    assert "Why: Claude gave no usable answer." in run.said
+
+
+@pytest.mark.parametrize("model, colour", [
+    (config.AUTO_FIRST_MODEL, GREEN),  # the first look at the stray spot never answers
+    (config.AUTO_SECOND_MODEL, BLUE),  # it says hidden, and the second look never answers
+])
+def test_no_label_rests_on_a_missing_answer_under_a_covered_tip(run, model, colour):
+    ids = run.round()
+    name = run.names()[2]
+    stray = (TIPS[0][0] + 14, TIPS[0][1])
+    run.draw(name, [(TIPS[1], RED), (TIPS[2], RED), (stray, colour)], over=[TIPS[0]])
+    run.proposals[name] = [(*TIPS[1], 0.9), (*TIPS[2], 0.9), (*stray, 0.9)]
+    ask, refused = run.client.ask, []
+
+    def refuse(asked, max_tokens, schema, content):
+        first = _decode([c for c in content if c["type"] == "image"][0])
+        middle = first[first.shape[0] // 2, first.shape[1] // 2]  # the spot asked about
+        if asked == model and np.abs(middle.astype(int) - colour).max() < 100:
+            refused.append(asked)
+            raise autocheck.AskError("Claude did not answer: overloaded")
+        return ask(asked, max_tokens, schema, content)
+
+    run.client.ask = refuse
+    assert run() == 1, run.said
+    assert refused == [model]
+    assert ids[2] not in run.lines() and "1 picture is not done yet" in run.said
 
 
 def test_an_older_line_stays_while_a_picture_is_unanswered(run):
@@ -396,8 +444,40 @@ def test_an_older_line_stays_while_a_picture_is_unanswered(run):
         raise autocheck.AskError("Claude did not answer: overloaded")
 
     run.client.fail = fail
-    assert run() == 0
-    assert (run.dir / "auto_labels.jsonl").read_bytes() == before and ids
+    assert run() == 1 and "1 picture is not done yet" in run.said
+    assert (run.dir / "auto_labels.jsonl").read_bytes() == before
+    assert run.lines()[ids[0]]["state"] == "open"
+
+
+# -- what is said -------------------------------------------------------------
+
+def test_a_line_is_printed_before_the_pictures_are_loaded(run, monkeypatch):
+    run.round()
+    said = []
+    real = cv2.imread
+    monkeypatch.setattr(cli.cv2, "imread",
+                        lambda *a: said.append(list(run.text)) or real(*a))
+    assert run("--dry-run") == 0
+    assert any("Reading the pictures" in line for line in said[0])
+
+
+def test_no_one_to_say_yes(run):
+    run.round()
+
+    def nobody(question):
+        raise EOFError
+
+    assert run(ask=nobody) == 1
+    assert "Nothing was asked: there is no one to say yes. Use --yes." in run.said
+    assert not run.client.calls and run.lines() == {}
+
+
+def test_a_sample_sheet_that_cannot_be_written_is_said(run):
+    run.round()
+    (run.dir / "auto_sample.jpg").mkdir()
+    assert run() == 0 and len(run.lines()) == 3
+    assert f"Could not write the sample sheet {run.dir / 'auto_sample.jpg'}." in run.said
+    assert "random example" not in run.said
 
 
 # -- refusals -----------------------------------------------------------------
@@ -547,12 +627,14 @@ def test_the_default_proposals_go_one_model_at_a_time_in_batches(tmp_path, monke
             self.path = path
 
         def predict(self, sources, **kw):
+            assert all(isinstance(s, np.ndarray) for s in sources)
             seen.append((self.path, len(sources), kw["conf"], kw["iou"]))
             box = types.SimpleNamespace(xyxy=np.array([[10, 20, 30, 40]]),
                                         conf=np.array([0.5]))
             return [types.SimpleNamespace(boxes=[box], keypoints=None) for _ in sources]
 
     monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=YOLO))
+    monkeypatch.setattr(cli.cv2, "imread", lambda *a: np.zeros((4, 4, 3), np.uint8))
     paths = [tmp_path / f"{i}.jpg" for i in range(1100)]
     said = []
     found = cli._propose(paths, [tmp_path / "a.pt", tmp_path / "b.pt"], said.append)
@@ -562,6 +644,61 @@ def test_the_default_proposals_go_one_model_at_a_time_in_batches(tmp_path, monke
     models = [p for p, *_ in seen]
     assert models == sorted(models)  # all pictures with one model, then the next
     assert len(said) >= 2 and all("1100" in s for s in said)
+
+
+def _truncate(path):
+    """Cut a JPEG in half: OpenCV still reads it, PIL does not."""
+    data = path.read_bytes()
+    path.write_bytes(data[:len(data) // 2])
+    with pytest.raises(OSError), PIL.Image.open(path) as image:
+        image.load()
+    assert cv2.imread(str(path)) is not None
+
+
+def test_a_truncated_or_unreadable_picture_does_not_stop_the_proposals(tmp_path, monkeypatch):
+    class YOLO:
+        def __init__(self, path):
+            pass
+
+        def predict(self, sources, **kw):
+            out = []
+            for source in sources:
+                if not isinstance(source, np.ndarray):  # ultralytics opens a path with PIL
+                    with PIL.Image.open(source) as image:
+                        image.load()
+                    source = cv2.imread(source)
+                box = types.SimpleNamespace(
+                    xyxy=np.array([[source.shape[1], 0, source.shape[1], 0]]),
+                    conf=np.array([0.5]))
+                out.append(types.SimpleNamespace(boxes=[box], keypoints=None))
+            return out
+
+    monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=YOLO))
+    noise = np.random.default_rng(1).integers(0, 255, (120, 160, 3), np.uint8)
+    paths = [tmp_path / f"{i}.jpg" for i in range(4)]
+    for i, path in enumerate(paths):
+        assert cv2.imwrite(str(path), noise[:, :100 + 10 * i])
+    _truncate(paths[1])
+    paths[2].write_bytes(b"not a picture")
+    found = cli._propose(paths, [tmp_path / "a.pt"], lambda text: None)
+    assert [[[p[0] for p in model] for model in picture] for picture in found] == [
+        [[100.0]], [[110.0]], [[]], [[130.0]]]
+
+
+def test_something_else_on_the_port_is_not_a_scorer():
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def answer():
+        connection, _ = listener.accept()
+        with connection:
+            connection.recv(1000)
+            connection.sendall(b"hello, this is not HTTP\r\n")
+
+    thread = threading.Thread(target=answer, daemon=True)
+    thread.start()
+    with listener:
+        assert cli._scorer_running(listener.getsockname()[1]) is False
+        thread.join(5)
 
 
 @pytest.mark.parametrize("status, body, running", [

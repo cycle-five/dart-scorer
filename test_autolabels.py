@@ -494,10 +494,19 @@ def _settled_and_stray(covered, stray_x=64.0, stray=UNSURE):
 
 
 def test_an_unsettled_spot_14_px_from_a_covered_tip_is_dropped():
-    for result in ("hidden", "unsure", "unanswered"):
+    for result in ("hidden", "unsure"):
         out = _settled_and_stray(_always, stray=(result, "sonnet"))
         assert out[2]["open"] == [] and len(out[2]["tips"]) == 1
     assert _settled_and_stray(_always, stray_x=71.0)[2]["open"] == ["unsure"]
+
+
+def test_an_unanswered_spot_is_never_dropped():
+    # no label may rest on a missing answer
+    out = _settled_and_stray(_always, stray=("unanswered", "sonnet"))
+    assert out[2]["open"] == ["unanswered"]
+    out = al.picture_tips([1], [spot(x=64.0)], [("unanswered", "haiku")],
+                          {1: [(50, 50, False, 1)]}, _never)
+    assert out[1]["open"] == ["unanswered"]
 
 
 def test_the_same_spot_near_an_uncovered_tip_stays_open():
