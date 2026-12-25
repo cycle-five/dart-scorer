@@ -1,0 +1,129 @@
+# Whole darts in the scorer: design
+
+Date: 2026-12-25. Version 0.20.0. Waits for the owner's approval.
+
+## Why
+
+The tip model looks at a small square around the tip. A dart whose tip is
+covered by another dart's flight is missed, and the front edge of a flight can
+look like a tip. A second model now looks at whole darts, tip to tail. It knows
+better which darts are there; the tip model knows better where a tip is.
+
+**Goal:** fewer darts for the owner to add or remove, with the beds at least as
+good as today.
+
+**Not in this part:** a command to build and train the whole-dart model,
+automatic tails as a feature, publishing it, a new label file, a smaller model.
+They follow only if this proves itself in play.
+
+**It has failed if** the owner corrects more than with the tip model alone.
+
+## What was measured
+
+Sessions 66 to 69: 338 pictures, 670 tips, each judged by a whole-dart model that
+never saw its round. Session 71: 81 pictures, 161 tips, flights new to every
+model. Two tip models with two whole-dart models each on 66 to 69; the tip model
+now in play with four whole-dart models on 71. False / missed:
+
+| Rule | 66 to 69 | Session 71 |
+|---|---|---|
+| Tip model alone (today) | 16 to 19 / 16 to 18 | 3 / 4 |
+| Only tips on a whole dart | 2 to 4 / 22 to 24 | 0 / 6 to 8 |
+| Whole darts, point from the tip model | 14 to 15 / 9 to 12 | 6 to 7 / 4 to 7 |
+| **The same, plus sure lone tips (0.6)** | 15 to 17 / 6 to 10 | 6 to 7 / 1 to 4 |
+
+- "False" here means a point more than 12 px from a dart. The 14 pictures of one
+  pairing that were still wrong were looked at: a real dart with its covered tip
+  guessed too far off, or one dart counted twice. No dart was invented.
+- The answers for session 71 are mostly the tip model's own points, which favours
+  it. One of the "false" ones there is the dart it missed in round 9.
+- Of 96 darts found without a tip, 92 were within 30 px of a real one, 70 within
+  12 px and 24 within 5 px. **Such a dart is real; its bed is a guess.**
+- Distance to the owner's clicks, median: 2 px for the whole-dart model's own
+  point, 1.4 px with the tip model's.
+- Both models take about 14 ms a picture on the graphics card (7 ms today); the
+  camera leaves 33 ms.
+
+These are single pictures. The scorer waits for a dart to hold still, which no
+saved picture can test. The rule was also chosen on these same pictures.
+
+## Approaches
+
+1. **The whole-dart model decides, the tip model points** (chosen by the owner).
+   Finds covered darts. Needs both models, and a way to say "this bed is a guess".
+2. The tip model decides, the whole-dart model can only object. Hardly a false
+   tip left, but it misses more, and a missed dart is as much work to fix.
+3. The whole-dart model alone. Simplest, but its point is less exact, which costs
+   beds near a wire.
+
+## What the owner sees
+
+- `uv run scorer --darts PATH` uses the second model. Without `--darts` nothing
+  changes. `--weights` still names the tip model.
+- A dart with a covered tip is scored after about a second, from the best guess,
+  and always shows as unsure: amber on the live page, "needs review" in History.
+  One look, then right or corrected as today.
+- All else (`SPACE`, `x`, `p`, `y`/`n`, History, labels) works as it does now.
+
+## How it works
+
+1. **Two looks at each picture.** Whole darts from 0.25 up; tips as today.
+2. **One dart once.** Of whole darts whose tails lie within 12 px of each other,
+   the surest stays.
+3. **Pairing.** A tip belongs to the whole dart whose tip end is nearest, within
+   15 px, one to one.
+4. **Three kinds of dart:**
+   - whole dart with a tip: the point is the tip model's;
+   - whole dart without one: the point is the whole-dart model's, `hidden`;
+   - a tip with no whole dart, at 0.6 or surer and more than 12 px from every
+     dart above: counts as today. A weaker one is dropped.
+5. **Holding still.** 6 pictures, as today. A `hidden` dart needs 30 in a row, so
+   that a tip lost for a moment, or a dart just landing, is not guessed at. If its
+   tip turns up while waiting, it goes on as an ordinary dart.
+6. **The same dart again.** A scored dart is known by its tail as well as its tip:
+   either within the match radius (12 px) is that dart. Otherwise a covered dart
+   whose tip is guessed a little differently would be scored twice. The same goes
+   for the place of a dart removed with `x`.
+7. **The record.** No new column. A `hidden` dart is stored with
+   `geo_confidence` 0, which already means "unsure" everywhere. The session's
+   `model` names both files. The tail is not stored.
+8. **Round end** as today: a picture is empty when neither model reports a dart.
+
+`SPACE` first takes a whole dart that is not scored yet, then does what it does now.
+
+If the second model cannot be loaded, the scorer says so and does not start: the
+owner asked for it by name. If it fails while running, one line is printed and the
+scorer goes on with the tip model alone. Nothing here may raise into the camera loop.
+
+## Where it goes
+
+- `wholedarts.py` (new): reading the model's answer, one dart once, pairing. Pure
+  functions, tested without a model.
+- `yolo_detector.py`: the detector takes an optional second model; `DartTracker`
+  learns tails and the longer wait.
+- `scorer.py`: `--darts`, the debug drawing (a line from tip to tail).
+- `config.py`: the numbers above.
+
+With no second model the tracker must behave exactly as before; today's tests stay
+unchanged and hold that.
+
+## Before it is played with
+
+- The camera loop with a fake camera and both models faked: a covered dart, a tip
+  that comes and goes, two darts in line, a dart nudged by the next one, `x` on a
+  hidden dart, the second model failing half way.
+- The real models over the saved pictures: the numbers above must come out again.
+- **Empty boards and hands.** The whole-dart model has not been tried on either.
+  Pictures of both are run through it first; if it sees darts there, that is
+  solved before anything else.
+- One whole-dart model is trained on all usable pictures but session 71 (about
+  20 minutes, scorer closed), and goes beside `auto-trial` in `runs/tip/`.
+
+Then the owner plays. To compare with: `auto-trial` in session 71 needed 3
+corrections in 81 darts (one missed, two beds). If it is no better after two or
+three sessions, `--darts` stays off and the next step is thought over again.
+
+## Left to the builder
+
+The names of functions and constants, the drawing's colours, the wording of the
+printed lines.
