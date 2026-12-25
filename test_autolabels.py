@@ -458,6 +458,24 @@ def test_a_click_answers_one_carried_spot_and_none_the_picture_proposed():
     assert out[2]["open"] == ["unsure"]
 
 
+@pytest.mark.parametrize("result", ["settled", "unsure"])
+def test_a_click_does_not_take_a_spot_it_was_beside_from_the_start(result):
+    known = {p: [(50, 50, True, 1)] for p in (1, 2)}
+    spots = al.cluster([1, 2], {1: [(50, 50, .9), (55, 50, .9)], 2: [(50, 50, .9)]}, known)
+    assert [(s.x, set(s.at)) for s in spots] == [(55, {1})]
+    out = al.picture_tips([1, 2], spots, [(result, "haiku")], known, _never)
+    if result == "settled":
+        assert [t["x"] for t in out[2]["tips"]] == [50, 55]
+    else:
+        assert out[2]["open"] == [result]
+
+
+def test_a_click_takes_a_settled_spot_before_a_nearer_unsettled_one():
+    spots = [spot(x=51.0), spot(x=55.0)]
+    out = al.picture_tips([1, 2], spots, [UNSURE, SETTLED], {2: [(50, 50, True, 2)]}, _never)
+    assert [t["x"] for t in out[2]["tips"]] == [50] and out[2]["open"] == ["unsure"]
+
+
 def test_a_spot_that_is_not_a_tip_leaves_nothing():
     out = al.picture_tips([1], [spot()], [("not_tip", "haiku")], {}, _never)
     assert out == {1: {"tips": [], "open": []}}

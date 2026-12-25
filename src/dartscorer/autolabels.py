@@ -172,16 +172,17 @@ def _near(point, others, limit: float) -> bool:
     return any(math.dist(point, o[:2]) <= limit for o in others)
 
 
-def _pairs(points: list, others: list, limit: float) -> dict[int, int]:
+def _pairs(points: list, others: list, limit: float,
+           allowed=lambda i, j: True) -> dict[int, int]:
     """{index in `points`: index in `others`} within `limit` px, one to one, nearest first.
 
-    Only x and y count.
+    Only x and y count. `allowed(i, j)` can rule a pair out.
     """
     found = sorted((math.dist(p[:2], o[:2]), i, j)
                    for i, p in enumerate(points) for j, o in enumerate(others))
     out: dict[int, int] = {}
     for distance, i, j in found:
-        if distance <= limit and i not in out and j not in out.values():
+        if distance <= limit and i not in out and j not in out.values() and allowed(i, j):
             out[i] = j
     return out
 
@@ -301,6 +302,24 @@ def _tip(x, y, covered: bool, by: str) -> dict:
     return {"x": x, "y": y, "covered": covered, "by": by}
 
 
+def _answered(carried: list, clicked: list, known: dict) -> set[int]:
+    """The indexes of the carried spots that the clicks of a picture stand for."""
+    out: set[int] = set()
+    free = list(clicked)
+    for settled in (True, False):  # a settled tip left over would be listed twice
+        group = [i for i, c in enumerate(carried) if (c[2] is not None) == settled]
+
+        def new_to_spot(i, j):
+            began = known.get(carried[group[i]][3].picture, ())
+            return free[j][:2] not in [k[:2] for k in began]
+
+        pairs = _pairs([carried[i][0] for i in group], free, config.AUTO_KNOWN_TIP_PX,
+                       new_to_spot)
+        out |= {group[i] for i in pairs}
+        free = [c for j, c in enumerate(free) if j not in pairs.values()]
+    return out
+
+
 def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, str]],
                  known: dict[int, list[tuple]], covered) -> dict[int, dict]:
     """Per picture, its tips and why it is open.
@@ -310,7 +329,8 @@ def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, 
     changed around `point`; it is asked about later pictures only.
     A settled tip stays in every later picture of the round, and an unsettled spot
     keeps those pictures open. A clicked tip stands for one spot near it, settled
-    or not, that the picture did not propose beside the click.
+    or not (a settled one first), that the picture did not propose beside the click
+    and that was not beside the same click where the spot began.
     """
     place = {picture: i for i, picture in enumerate(order)}
     out: dict[int, dict] = {}
@@ -319,7 +339,7 @@ def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, 
         tips = [_tip(x, y, not seen or (source != picture
                                         and covered((x, y), source, picture)), "click")
                 for x, y, seen, source in clicked]
-        here, carried = [], []  # (point, result, tip), by whether this picture proposed it
+        here, carried = [], []  # (point, result, tip, spot), by whether proposed here
         for spot, (result, by) in zip(spots, verdicts):
             if result == "not_tip" or place[spot.picture] > place[picture]:
                 continue
@@ -331,11 +351,13 @@ def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, 
                     point = (spot.x, spot.y)
                 tip = _tip(*point, hidden, by)
             # proposed here and not taken by a click in `cluster`: another dart
-            (here if picture in spot.at else carried).append((point, result, tip))
-        # clicked only on a later picture, so `cluster` did not see it as known
-        answered = _pairs([c[0] for c in carried], clicked, config.AUTO_KNOWN_TIP_PX)
+            (here if picture in spot.at else carried).append((point, result, tip, spot))
+        # clicked only on a later picture, so `cluster` did not see it as known; a
+        # click already there where the spot began was judged another dart by it
+        answered = _answered(carried, clicked, known)
         undecided = []
-        for point, result, tip in here + [c for i, c in enumerate(carried) if i not in answered]:
+        for point, result, tip, _ in here + [c for i, c in enumerate(carried)
+                                             if i not in answered]:
             if tip is None:
                 undecided.append((point, result))
             else:
