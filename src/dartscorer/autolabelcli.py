@@ -1,0 +1,451 @@
+"""``uv run autolabel``: label the play pictures nobody has labelled.
+
+The tip model proposes points, Claude checks them within a spending limit, the
+rules in `autolabels` decide, and the result goes into `auto_labels.jsonl`. The
+dart record and the owner's label files are only read.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections import Counter
+from dataclasses import dataclass, field
+from functools import lru_cache, partial
+from pathlib import Path
+from typing import Callable, Sequence
+
+from . import autocheck  # first: it sets the Qt platform before cv2 is imported
+from . import autolabels, config, dartlabels, playlabels, record
+from .weights import WeightsError, file_sha256
+
+import cv2
+import numpy as np
+
+TILE = (390, 360)  # one example on the sample sheet: width, height
+_ACROSS = 5
+_RING = 8
+_PLAIN = (0, 255, 0)
+_COVERED = (0, 165, 255)
+_WHITE = (255, 255, 255)
+_BATCH = 16  # pictures the tip model sees at once
+_PROGRESS_EVERY = 500  # pictures
+_STOPPED = "Stopped; run it again to go on."
+
+
+# -- the proposals ------------------------------------------------------------
+
+def _propose(paths: list[Path], weights: list[Path], out: Callable[[str], None] = print) -> list:
+    """[picture][model] lists of (x, y, confidence). One model is loaded at a time."""
+    from ultralytics import YOLO
+
+    from .yolo_detector import tips_from_result
+
+    found: list[list] = [[] for _ in paths]
+    for number, path in enumerate(weights, 1):
+        model = YOLO(str(path))
+        said = 0
+        for start in range(0, len(paths), _BATCH):
+            batch = paths[start:start + _BATCH]
+            results = model.predict([str(p) for p in batch], conf=config.AUTO_PROPOSE_CONF,
+                                    iou=config.TIP_NMS_IOU, verbose=False)
+            for i, result in enumerate(results):
+                found[start + i].append([tip[:3] for tip in tips_from_result(result)])
+            done = start + len(batch)
+            if done - said >= _PROGRESS_EVERY or done == len(paths):
+                said = done
+                out(f"looking for tips, model {number} of {len(weights)}: "
+                    f"{done} of {len(paths)} pictures")
+    return found
+
+
+# -- the run ------------------------------------------------------------------
+
+@dataclass
+class _Round:
+    """One round with pictures left to label."""
+
+    round_: dict
+    order: list[int]  # its readable pictures, earliest first
+    frames: dict[int, str]
+    paths: dict[int, Path]
+    sizes: dict[int, tuple[int, int]]  # width, height
+    unspoken: list[int]  # proposed on
+    todo: set[int]  # get a line
+    known: dict[int, list[tuple]]
+    spots: list[autolabels.Spot] = field(default_factory=list)
+    covered: dict = field(default_factory=dict)  # (point, from, to): has it changed there
+
+
+def _open_round(round_: dict, new: dict, old: dict, auto: dict, db_dir: Path,
+                tally: Counter) -> _Round | None:
+    pictures = dartlabels.pictures(round_)
+    spoken = autolabels.spoken_for(round_, new, old)
+    settled = {picture for picture, line in autolabels.current(round_, auto).items()
+               if line["state"] != "open"}
+    wanted = {p["picture"] for p in pictures} - spoken - settled
+    if not wanted:
+        return None
+    frames = {p["picture"]: p["frame"] for p in pictures}
+    paths, sizes = {}, {}
+    for picture, frame in frames.items():
+        image = cv2.imread(str(db_dir / frame), cv2.IMREAD_COLOR)
+        if image is None:
+            tally["unreadable"] += picture in wanted
+            continue
+        paths[picture] = db_dir / frame
+        sizes[picture] = (image.shape[1], image.shape[0])
+    order = [p["picture"] for p in pictures if p["picture"] in paths]
+    if not wanted & paths.keys():
+        return None
+    return _Round(round_, order, frames, paths, sizes,
+                  [p for p in order if p not in spoken], wanted & paths.keys(),
+                  autolabels.known_tips(round_, new, old))
+
+
+def _covered(work: _Round):
+    """The `covered` of `autolabels.picture_tips`.
+
+    What it finds is kept on the round, so that the pictures, which are not, are
+    loaded again only for a question that has not come up.
+    """
+    @lru_cache(maxsize=None)
+    def load(picture):
+        if picture not in work.paths:
+            return None
+        return cv2.imread(str(work.paths[picture]), cv2.IMREAD_COLOR)
+
+    def covered(point, from_picture, to_picture) -> bool:
+        key = point, from_picture, to_picture
+        if key not in work.covered:
+            earlier, later = load(from_picture), load(to_picture)
+            # what cannot be seen is not vouched for
+            work.covered[key] = (earlier is None or later is None
+                                 or autocheck.is_covered(earlier, later, *point))
+        return work.covered[key]
+
+    return covered
+
+
+def _look(work: _Round, spot: autolabels.Spot, model: str,
+          answers: autocheck.Answers) -> str:
+    """What the stored answer of `model` says about the spot."""
+    entry = answers.tip(work.frames[spot.picture], spot.x, spot.y, model)
+    if entry is None:
+        return "none"
+    return autolabels.read_answer(entry["answer"], entry["origin"], spot)
+
+
+def _judged(work: _Round, answers: autocheck.Answers) -> tuple[int, dict[int, dict]]:
+    """From the stored answers: how many spots still lack a look, and the pictures."""
+    verdicts, missing = [], 0
+    for spot in work.spots:
+        first = _look(work, spot, config.AUTO_FIRST_MODEL, answers)
+        second, waiting = "none", first == "none"
+        if autolabels.needs_second_look(spot, first):
+            second = _look(work, spot, config.AUTO_SECOND_MODEL, answers)
+            waiting = second == "none"
+        missing += waiting
+        result = autolabels.judge(spot, first, second)
+        by = "sonnet" if result == "settled" and first != "yes" else "haiku"
+        verdicts.append((result, by))
+    return missing, autolabels.picture_tips(work.order, work.spots, verdicts, work.known,
+                                            _covered(work))
+
+
+def _tip_points(tips: list[dict]) -> tuple:
+    return tuple((t["x"], t["y"]) for t in tips)
+
+
+def _stored_count(work: _Round, picture: int, tips: list[dict],
+                  answers: autocheck.Answers) -> dict | None:
+    entry = answers.count(work.frames[picture], _tip_points(tips), config.AUTO_FIRST_MODEL)
+    return None if entry is None else entry["answer"]
+
+
+def _still_to_ask(work: list[_Round], answers: autocheck.Answers) -> tuple[int, int]:
+    """(spots, pictures) that something is still to be asked about."""
+    spots = pictures = 0
+    for w in work:
+        missing, judged = _judged(w, answers)
+        spots += missing
+        for picture in w.todo:
+            open_, tips = judged[picture]["open"], judged[picture]["tips"]
+            pictures += ("unanswered" in open_
+                         or not open_ and _stored_count(w, picture, tips, answers) is None)
+    return spots, pictures
+
+
+def _ask(work: list[_Round], asker: autocheck.Asker) -> None:
+    """First looks, second looks, then counts; `asker` skips what is stored."""
+    def job(w, spot):
+        return autocheck.TipJob(w.frames[spot.picture], w.paths[spot.picture], spot.x, spot.y)
+
+    asker.tips([job(w, s) for w in work for s in w.spots], config.AUTO_FIRST_MODEL)
+    asker.tips([job(w, s) for w in work for s in w.spots
+                if autolabels.needs_second_look(
+                    s, _look(w, s, config.AUTO_FIRST_MODEL, asker.answers))],
+               config.AUTO_SECOND_MODEL)
+    counts = []
+    for w in work:
+        judged = _judged(w, asker.answers)[1]
+        counts += [autocheck.CountJob(w.frames[p], w.paths[p], _tip_points(judged[p]["tips"]))
+                   for p in w.order if p in w.todo and not judged[p]["open"]]
+    asker.counts(counts)
+
+
+def run_rounds(rounds: list[dict], person: tuple[dict, dict], auto: dict[int, dict], db_dir: Path,
+               asker: autocheck.Asker, propose, weights: list[Path], confirm,
+               now: Callable[[], float] = time.time,
+               tally: Counter | None = None) -> list[dict] | None:
+    """The new lines for the pictures of `rounds` that are still to be labelled.
+
+    `person` is (`dartlabels.read`, `playlabels.read_labels`) output, `auto` is
+    `autolabels.read` output, and pictures are under `db_dir`. `confirm(spots,
+    pictures, usd)` is asked before anything is; when it says no, the result is
+    None. A stop (`asker.stopped` says why, Ctrl+C included) leaves the lines
+    that the answers at hand decide. `tally` counts the pictures that were
+    "unreadable" or are still "unanswered"; neither gets a line.
+    """
+    new, old = person
+    tally = Counter() if tally is None else tally
+    hashes = [file_sha256(w) for w in weights]
+    work = []
+    for round_ in sorted(rounds, key=lambda r: r["id"], reverse=True):
+        opened = _open_round(round_, new, old, auto, Path(db_dir), tally)
+        if opened:
+            work.append(opened)
+
+    paths = [w.paths[p] for w in work for p in w.unspoken]
+    found = iter(propose(paths, weights) if paths else [])
+    for w in work:
+        proposals = {p: autolabels.merge_proposals(next(found)) for p in w.unspoken}
+        w.spots = autolabels.cluster(w.order, proposals, w.known)
+
+    n_spots, n_pictures = _still_to_ask(work, asker.answers)
+    if not confirm(n_spots, n_pictures, autocheck.estimate(n_spots, n_pictures)):
+        return None
+    try:
+        _ask(work, asker)
+    except KeyboardInterrupt:
+        asker.stopped = _STOPPED
+
+    lines = []
+    for w in work:
+        judged = _judged(w, asker.answers)[1]
+        for picture in w.order:
+            if picture not in w.todo:
+                continue
+            tips, open_ = judged[picture]["tips"], judged[picture]["open"]
+            count = None if open_ else _stored_count(w, picture, tips, asker.answers)
+            state, reasons = autolabels.verdict(tips, open_, count)
+            if "unanswered" in reasons:  # not done yet; an older line stays
+                tally["unanswered"] += 1
+                continue
+            lines.append(autolabels.make_line(w.round_, picture, w.sizes[picture], state, tips,
+                                              reasons, hashes, now()))
+    return lines
+
+
+# -- the sample sheet ---------------------------------------------------------
+
+def _tile(image: np.ndarray, line: dict, name: str) -> np.ndarray:
+    """The picture, shrunk to fit a tile, with a ring on every tip and its name."""
+    scale = min(1.0, TILE[0] / image.shape[1], TILE[1] / image.shape[0])
+    if scale < 1:
+        image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    tile = np.zeros((TILE[1], TILE[0], 3), np.uint8)
+    tile[:image.shape[0], :image.shape[1]] = image[:TILE[1], :TILE[0]]
+    for tip in line["tips"]:
+        centre = (round(tip["x"] * scale), round(tip["y"] * scale))
+        cv2.circle(tile, centre, _RING, _COVERED if tip["covered"] else _PLAIN, 1)
+    cv2.putText(tile, name, (6, TILE[1] - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.6, _WHITE, 1, cv2.LINE_AA)
+    return tile
+
+
+def _write_sheet(path: Path, lines: list[dict], rounds: list[dict], db_dir: Path) -> int:
+    """Random examples of `lines` on one picture; how many are on it (0: no file)."""
+    numbers = {r["id"]: r["number"] for r in rounds}
+    tiles = []
+    for line in random.sample(lines, min(len(lines), config.AUTO_SAMPLE_COUNT)):
+        image = cv2.imread(str(db_dir / line["frame"]), cv2.IMREAD_COLOR)
+        if image is not None:
+            name = f"s{line['session_id']} r{numbers[line['round_id']]}"
+            tiles.append(_tile(image, line, name))
+    if not tiles:
+        return 0
+    blank = np.zeros_like(tiles[0])
+    cells = tiles + [blank] * (-len(tiles) % _ACROSS)
+    sheet = np.vstack([np.hstack(cells[i:i + _ACROSS]) for i in range(0, len(cells), _ACROSS)])
+    return len(tiles) if cv2.imwrite(str(path), sheet) else 0
+
+
+# -- the command --------------------------------------------------------------
+
+def _scorer_running(port: int) -> bool:
+    """Whether a scorer is serving on `port`; the history page alone does not count."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://127.0.0.1:{port}/api/overlay/geometry", timeout=1):
+            return True
+    except urllib.error.HTTPError as e:
+        try:
+            return not (e.code == 503 and json.loads(e.read())["error"] == "overlay not running")
+        except (OSError, ValueError, KeyError, TypeError):
+            return True
+    except OSError:  # nothing answers
+        return False
+
+
+class _Client:
+    """A `ClaudeClient` made at the first question, so that nothing needs it before."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._client = None
+
+    def ask(self, *question):
+        with self._lock:
+            if self._client is None:
+                self._client = autocheck.ClaudeClient()
+        return self._client.ask(*question)
+
+
+def _limit(text: str) -> float:
+    value = float(text)
+    if not (math.isfinite(value) and value > 0):
+        raise argparse.ArgumentTypeError("must be more than 0")
+    return value
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="autolabel",
+        description="Label the play pictures nobody has labelled: the tip model proposes, "
+                    "Claude checks. It asks before spending.")
+    p.add_argument("--db", metavar="PATH", help="the dart record (default: the real one)")
+    p.add_argument("--weights", action="append", metavar="PATH",
+                   help="tip model weights; give it again to use several (default: the current ones)")
+    p.add_argument("--limit", type=_limit, default=config.AUTO_LIMIT_USD, metavar="USD",
+                   help="stop when this much is spent (default %(default)s)")
+    p.add_argument("--yes", action="store_true", help="do not ask before spending")
+    p.add_argument("--dry-run", action="store_true", help="only estimate; write nothing")
+    p.add_argument("--session", type=int, metavar="ID", help="only this session")
+    return p
+
+
+def _money(usd: float) -> str:
+    if usd > 0 and f"{usd:.2f}" == "0.00":
+        return "less than $0.01"
+    return f"${usd:.2f}"
+
+
+def _n(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def _confirm(args, out, ask, n_spots: int, n_pictures: int, usd: float) -> bool:
+    if not n_spots and not n_pictures:
+        if args.dry_run:
+            out("Nothing new to ask about.")
+        return not args.dry_run
+    out(f"{_n(n_pictures, 'new picture')}, about {_n(n_spots, 'spot')} to check")
+    cost = _money(usd) if _money(usd).startswith("less") else f"about {_money(usd)}"
+    money = f"{cost}, limit {_money(args.limit)}."
+    if args.dry_run or args.yes:
+        out(money)
+        return not args.dry_run
+    try:
+        return ask(f"{money} Go ahead? [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def _report(lines: list[dict], rounds: list[dict], db_dir: Path, tally: Counter,
+            asker: autocheck.Asker, out) -> None:
+    labelled = [line for line in lines if line["state"] == "labelled"]
+    waiting = len({line["round_id"] for line in lines if line["state"] == "open"})
+    if lines or asker.stopped or tally["unanswered"]:
+        out(f"{_n(len(labelled), 'picture')} labelled automatically, "
+            f"{_n(waiting, 'round')} need{'s' if waiting == 1 else ''} you, "
+            f"{_money(asker.spent)} spent")
+    else:
+        out("Nothing new to label.")
+    if tally["unreadable"]:
+        n = tally["unreadable"]
+        out(f"{_n(n, 'picture')} could not be read and {'was' if n == 1 else 'were'} skipped")
+    if tally["unanswered"] and not asker.stopped:
+        n = tally["unanswered"]
+        out(f"{_n(n, 'picture')} {'is' if n == 1 else 'are'} not done yet; run it again to go on.")
+    sheet = db_dir / config.AUTO_SAMPLE_NAME
+    shown = _write_sheet(sheet, labelled, rounds, db_dir)
+    if shown:
+        out(f"{_n(shown, 'random example')}: {sheet}")
+
+
+def main(argv: Sequence[str] | None = None, *, client=None, propose=None,
+         out: Callable[[str], None] = print, ask: Callable[[str], str] = input,
+         scorer_running: Callable[[int], bool] | None = None) -> int:
+    try:
+        args = _parser().parse_args(argv)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 2
+    db = Path(args.db or config.RECORD_DB_PATH)
+    weights = [Path(w) for w in args.weights or [config.TIP_WEIGHTS_PATH]]
+    for path in weights:
+        if not path.is_file():
+            out(f"No weights at {path}: train the tip model, or name one with --weights.")
+            return 2
+    try:
+        if (scorer_running or _scorer_running)(config.WEB_PORT):
+            out("The scorer is running: close the scorer, then try again "
+                "(the history page alone may stay open).")
+            return 1
+        try:
+            rounds = record.read_label_rounds(db)
+        except FileNotFoundError:
+            out(f"No dart record at {db}.")
+            return 1
+        except sqlite3.Error as e:
+            out(f"Cannot read the dart record ({e}). Stop the scorer, or try again in a moment.")
+            return 1
+        if args.session is not None:
+            rounds = [r for r in rounds if r["session_id"] == args.session]
+            if not rounds:
+                out(f"No session {args.session} with rounds in the record.")
+                return 2
+        person = (dartlabels.read(dartlabels.labels_path_for(db)),
+                  playlabels.read_labels(playlabels.labels_path_for(db)))
+        labels_path = autolabels.labels_path_for(db)
+        auto = autolabels.read(labels_path)
+        asker = autocheck.Asker(client or _Client(),
+                                autocheck.Answers(autolabels.answers_path_for(db)), args.limit)
+        tally: Counter = Counter()
+        lines = run_rounds(rounds, person, auto, db.parent, asker,
+                           propose or partial(_propose, out=out), weights,
+                           partial(_confirm, args, out, ask), tally=tally)
+        if lines is None:
+            return 0
+        autolabels.append(labels_path, lines, auto)
+        _report(lines, rounds, db.parent, tally, asker, out)
+        if asker.stopped:
+            out(asker.stopped)
+            return 1
+        return 0
+    except KeyboardInterrupt:
+        out(_STOPPED)
+        return 1
+    except (OSError, WeightsError) as e:
+        out(str(e))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

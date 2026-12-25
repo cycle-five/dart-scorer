@@ -492,6 +492,8 @@ AUTO_COVERED_HALF_PX = 7  # half the side of the patch compared
 AUTO_COVERED_DROP_PX = 20.0  # an unsettled spot this near a covered tip is dropped
 AUTO_LIST_MAX = 30  # rounds the Label page lists as needing the owner
 AUTO_LIMIT_USD = 5.0  # a run's spending limit unless one is given
+AUTO_SAMPLE_NAME = "auto_sample.jpg"  # random results of a run, beside the record
+AUTO_SAMPLE_COUNT = 20  # pictures on it at most
 AUTO_FIRST_MODEL = "claude-haiku-5-5"  # looks at every spot, and counts
 AUTO_SECOND_MODEL = "claude-sonnet-5-6"  # looks again at what the first left open
 # $ per million tokens in / out, checked 2026-12-24

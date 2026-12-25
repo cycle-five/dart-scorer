@@ -207,6 +207,10 @@ Labels are written to `data/dart_labels.jsonl`, beside the record (beside the da
 
 `scripts/eval_tip.py --json PATH` also writes the result as JSON; publishing a version needs that file (see [docs/weights.md](docs/weights.md)).
 
+`uv run autolabel` labels the play pictures nobody has labelled: the tip model proposes each tip and Claude checks it.
+It needs a Claude account (sign in with `ant auth login`), and it asks before spending, with a limit of $5 a run.
+The dart record and your own labels are not changed; see `uv run autolabel --help`.
+
 ## Live Scoring
 
 ```bash
