@@ -128,15 +128,71 @@ def test_a_dart_reported_ends_the_stillness(clock):
     assert empty.picture is None
 
 
-def test_replaced_only_once_in_a_clear_spell(clock):
+def lit(level):
+    picture = board()
+    picture[:] = level
+    return picture
+
+
+def taken(clock, picture):
     empty = EmptyBoard(clock)
-    feed(empty, clock, board())
-    assert feed(empty, clock, board(), seconds=1.5) is True
-    other = board()
-    other[:] = 90
-    assert feed(empty, clock, other, seconds=0.1) is False
-    assert feed(empty, clock, other, seconds=2.0) is False
+    feed(empty, clock, picture)
+    assert feed(empty, clock, picture, seconds=1.5) is True
+    return empty
+
+
+def test_not_replaced_again_while_nothing_changes(clock):
+    empty = taken(clock, board())
+    for _ in range(6):
+        assert feed(empty, clock, board(), seconds=0.7) is False
+
+
+def test_replaced_again_when_the_board_looks_different_and_is_still(clock):
+    empty = taken(clock, board())
+    assert feed(empty, clock, lit(90), seconds=5.0) is False    # only just changed
+    assert feed(empty, clock, lit(90), seconds=0.9) is False
+    assert feed(empty, clock, lit(90), seconds=0.2) is True
+    assert np.array_equal(empty.picture, lit(90))
+    assert feed(empty, clock, lit(90), seconds=3.0) is False
+
+
+def test_a_change_that_does_not_stay_replaces_nothing(clock):
+    empty = taken(clock, board())
+    feed(empty, clock, lit(90), seconds=0.1)
+    assert feed(empty, clock, board(), seconds=0.5) is False
+    assert feed(empty, clock, board(), seconds=2.0) is False
     assert np.array_equal(empty.picture, board())
+
+
+def test_after_a_replacement_stillness_is_measured_from_the_kept_picture(clock):
+    # Each patch alone is too small a change to count; the two together are one.
+    def patched(*corners):
+        picture = board()
+        for x, y in corners:
+            cv2.rectangle(picture, (x, y), (x + 8, y + 8), (10, 200, 10), -1)
+        return picture
+
+    here, there = (30, 40), (120, 200)
+    empty = EmptyBoard(clock)
+    feed(empty, clock, patched())
+    assert feed(empty, clock, patched(here), seconds=1.5) is True
+    assert np.array_equal(empty.picture, patched(here))
+    assert feed(empty, clock, patched(there), seconds=0.6) is False
+    assert feed(empty, clock, patched(there), seconds=0.6) is False
+    assert feed(empty, clock, patched(there), seconds=0.6) is True
+
+
+def test_a_slow_change_is_taken_once_it_differs_from_the_kept_picture(clock):
+    def creeping(columns):
+        picture = board()
+        cv2.rectangle(picture, (20, 40), (60 + columns, 79), (10, 200, 10), -1)
+        return picture
+
+    empty = taken(clock, creeping(0))
+    replaced = [step for step in range(1, 25)
+                if feed(empty, clock, creeping(2 * step), seconds=0.6)]
+    assert replaced == []                        # never still long enough
+    assert feed(empty, clock, creeping(48), seconds=1.1) is True
 
 
 def test_a_new_one_after_darts(clock):
@@ -312,6 +368,88 @@ def test_pictures_of_different_size_raise():
         cut(board(), board(300, 260), [], lean)
 
 
+# -- the light of the whole picture --------------------------------------------
+
+def shaded_board():
+    """Four greys, the brightest of which a gain of 1.3 pushes past white."""
+    picture = np.full((320, 360, 3), 20, np.uint8)
+    picture[:, 90:] = 70
+    picture[:, 180:] = 190
+    picture[160:, 270:] = 230
+    picture[:160, 270:] = 120
+    return picture
+
+
+def relit(picture, gain, offset, seed):
+    noise = np.random.default_rng(seed).normal(0, 2.0, picture.shape)
+    return np.clip(np.rint(picture * np.array(gain) + offset + noise), 0, 255).astype(np.uint8)
+
+
+def drawn(frame, empty):
+    """Where something was drawn on the empty board, a little generously."""
+    changed = (cv2.absdiff(frame, empty).max(axis=2) > 0).astype(np.uint8)
+    return cv2.dilate(changed, np.ones((7, 7), np.uint8)) > 0
+
+
+def assert_only_the_darts(frame, empty, seen_in):
+    """The cut of `seen_in` (frame in some light) shows the dart and nothing else."""
+    out, _ = cut(seen_in, empty, [dart(1, TIP, TAIL)], lean)
+    alpha = out[:, :, 3]
+    assert not alpha[~drawn(frame, empty)].any()
+    solid = cv2.erode((cv2.absdiff(frame, empty).max(axis=2) > 40).astype(np.uint8),
+                      np.ones((5, 5), np.uint8)) > 0
+    assert solid.sum() > 200 and (alpha[solid] > 128).mean() > 0.98
+
+
+@pytest.mark.parametrize("gain,offset", [
+    (1.0, 0), (0.8, 0), (1.2, 0), (1.3, 0), (1.3, -20), (0.8, 25),
+    ((1.25, 1.1, 0.85), (4, -6, 10))])
+def test_another_light_changes_nothing_outside_the_darts(gain, offset):
+    frame = add_dart(shaded_board(), TIP, TAIL)
+    assert_only_the_darts(frame, shaded_board(), relit(frame, gain, offset, 1))
+
+
+@pytest.mark.parametrize("width", [180, 195, 200, 205, 220])
+@pytest.mark.parametrize("shaft", [(60, 90, 100), (130, 120, 110)])
+def test_shades_that_share_the_picture_unevenly_do_not_fool_the_fit(width, shaft):
+    # A dart moves a percentile from one shade to the next when they meet there.
+    empty = shaded_board()
+    empty[:, width:] = 200
+    frame = add_dart(empty.copy(), TIP, TAIL, shaft=shaft)
+    assert_only_the_darts(frame, empty, frame)
+
+
+def test_a_much_brighter_picture_of_a_two_tone_board():
+    # An offset alone would fit one shade and not the other.
+    empty = np.full((320, 360, 3), 40, np.uint8)
+    empty[:, 180:] = 150
+    frame = add_dart(empty.copy(), TIP, TAIL, shaft=(200, 100, 60))
+    assert_only_the_darts(frame, empty, relit(frame, 1.5, 0, 1))
+
+
+def test_a_hand_in_the_picture_does_not_bend_the_light():
+    frame = add_dart(shaded_board(), TIP, TAIL)
+    held = frame.copy()
+    held[190:, :170] = 150                    # over the darkest of the board
+    assert_only_the_darts(frame, shaded_board(), relit(held, 1.2, 0, 2))
+
+
+def test_clipped_white_says_nothing_about_the_light():
+    # Well over a quarter of the picture is pushed to 255.
+    empty = shaded_board()
+    empty[:, 200:] = 200
+    frame = add_dart(empty.copy(), TIP, TAIL, shaft=(60, 90, 100))
+    assert_only_the_darts(frame, empty, relit(frame, 1.6, 0, 3))
+
+
+def test_a_flat_picture_has_no_gain_to_find():
+    empty = np.full((320, 360, 3), 90, np.uint8)
+    frame = add_dart(np.full((320, 360, 3), 120, np.uint8), TIP, TAIL)
+    out, _ = cut(frame, empty, [dart(1, TIP, TAIL)], lean)
+    assert alpha_at(out, (135, 118)) == 255
+    assert alpha_at(out, (30, 90)) == 0 and alpha_at(out, (60, 90)) == 0
+
+
 # -- the tail -----------------------------------------------------------------
 
 def test_the_given_tail_is_used():
@@ -406,6 +544,58 @@ def test_another_tip_well_off_the_line_does_not_matter():
     frame = add_dart(board(), TIP, TAIL)
     _, looks = cut(frame, board(), [dart(1, TIP), dart(2, (60.0, 200.0))], lean)
     assert math.dist(looks[1].tail, TAIL) < 14
+
+
+STEEPER = (105.0, 160.0)       # a tail that is not the usual lean
+
+
+@pytest.mark.parametrize("along,off", [(0.0, 8), (-0.1, 0), (0.1, 6)])
+def test_a_tip_beside_or_behind_this_one_does_not_matter(along, off):
+    frame = add_dart(board(), TIP, STEEPER)
+    other = beside(TIP, STEEPER, along, off)
+    _, looks = cut(frame, board(), [dart(1, TIP), dart(2, other)], lean)
+    assert math.dist(looks[1].tail, STEEPER) < 14
+
+
+def test_a_tip_a_little_way_along_the_line_counts():
+    frame = add_dart(board(), TIP, STEEPER)
+    other = beside(TIP, STEEPER, 0.25, 6)
+    _, looks = cut(frame, board(), [dart(1, TIP), dart(2, other)], lean)
+    assert looks[1].tail == lean(TIP)
+
+
+# -- what comes out, and the edge of the picture -------------------------------
+
+def plain_floats(pair):
+    return type(pair) is tuple and len(pair) == 2 and all(type(v) is float for v in pair)
+
+
+def test_the_tail_is_a_pair_of_python_floats_whatever_goes_in():
+    def numpy_lean(tip):
+        return np.array([tip[0] + 90, tip[1] + 60], np.float32)
+
+    frame = add_dart(board(), TIP, TAIL)
+    given = (np.float32(150), np.int64(130))
+    _, looks = cut(frame, board(), [dart(1, TIP, given), dart(2, (250.0, 40.0)),
+                                    dart(3, (np.float32(60), np.float32(60)))], numpy_lean)
+    for look in looks.values():
+        assert plain_floats(look.tail)
+
+
+def test_a_dart_with_its_tip_at_the_edge_is_still_cut_out():
+    frame = add_dart(board(), (3.0, 3.0), (93.0, 63.0))
+    out, looks = cut(frame, board(), [dart(1, (3.0, 3.0))], lean)
+    assert alpha_at(out, (48, 33)) == 255
+    assert math.dist(looks[1].tail, (93.0, 63.0)) < 14
+
+
+@pytest.mark.parametrize("tip", [(0.0, 0.0), (359.0, 319.0), (-30.0, 50.0), (400.0, 350.0)])
+@pytest.mark.parametrize("tail", [None, (0.0, 319.0), (-50.0, -50.0), (500.0, 100.0)])
+def test_a_tip_or_tail_on_the_edge_or_outside_the_picture(tip, tail):
+    frame = add_dart(board(), TIP, TAIL)
+    out, looks = cut(frame, board(), [dart(1, tip, tail)], lean)
+    assert out.shape == (320, 360, 4)
+    assert plain_floats(looks[1].tail) and len(looks[1].colours) == 2
 
 
 # -- the colours --------------------------------------------------------------

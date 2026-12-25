@@ -24,6 +24,13 @@ TAIL_FAR_SHARE = 0.85     # the pixels this far out, of the farthest, give the t
 WIRE_PX = 5               # changes thinner than this are not a dart
 GAP_PX = 12               # a break this wide (a thin shaft over black) is still one patch
 OTHER_TIP_PX = 12         # another tip this near the line: the patch ran into that dart
+OTHER_TIP_FROM = 0.15     # but not one this little way along it, or behind the tip
+
+LIGHT_STEP = 6            # every sixth pixel each way is plenty to find the light
+CLIPPED = 4               # this near 0 or 255 a value is clipped
+LIGHT_FEWEST = 100        # fewer unclipped points than this: use them all
+LIGHT_SPREAD = 10         # shades closer together than this give no gain
+LIGHT_CLOSE = 6           # a point this near the fit always counts towards it
 
 HUE_APART_DEG = 36
 HUE_WINDOW_DEG = 15       # pixels this near a peak make up its hue
@@ -51,18 +58,25 @@ class Look(NamedTuple):
 
 
 class EmptyBoard:
-    """Keeps the picture of the board with nothing in it."""
+    """Keeps the picture of the board with nothing in it.
+
+    Replaced once in each clear spell, and again in the same spell when the
+    board comes to look different from the kept picture and holds still (a lamp
+    switched on while nobody throws, a hand that had held still). While nothing
+    changes it is left alone.
+    """
 
     def __init__(self, clock=time.monotonic):
         self._clock = clock
         self.picture = None
         self._shape = None
+        self._kept = None             # `picture` as it is compared
         self._start_over()
 
     def _start_over(self):
         self._still = None        # (shape, small picture) the stillness began with
         self._still_since = 0.0
-        self._taken = False       # already replaced in this clear spell
+        self._taken = False       # replaced in this clear spell
 
     def frame(self, frame, clear: bool) -> bool:
         """One camera picture; True when `picture` has just been replaced.
@@ -76,8 +90,6 @@ class EmptyBoard:
         if not clear:
             self._start_over()
             return False
-        if self._taken:
-            return False
         now = self._clock()
         current = (frame.shape, small(frame))
         # Against where the stillness began: slow movement would pass a frame at a time.
@@ -86,8 +98,12 @@ class EmptyBoard:
             return False
         if now - self._still_since < config.EMPTY_BOARD_STILL_SECONDS:
             return False
+        if self._taken and not differs(self._kept, current):
+            return False
         self.picture = frame.copy()
         self._taken = True
+        # A later change is timed from itself, measured against what is kept.
+        self._kept = self._still = current
         return True
 
 
@@ -104,7 +120,8 @@ def cut(frame, empty, darts: list[Seen], lean: Callable[[tuple], tuple]) -> tupl
         return out, {}
     changed = _changed(frame, empty)
     patches = _patches(changed)
-    tails = {d.id: d.tail if d.tail is not None else _tail(patches, d, darts, lean) for d in darts}
+    tails = {d.id: _floats(d.tail if d.tail is not None else _tail(patches, d, darts, lean))
+             for d in darts}
     flights = {d.id: _along(d.tip, tails[d.id], config.CUT_FLIGHT_AT) for d in darts}
 
     # The whole patch, not a shape round the direction: a guessed one cuts flights off.
@@ -131,18 +148,58 @@ def cut(frame, empty, darts: list[Seen], lean: Callable[[tuple], tuple]) -> tupl
 
 def _changed(frame, empty):
     """255 where the pictures differ, the light and exposure of the whole taken out."""
-    difference = cv2.GaussianBlur(frame, (3, 3), 0).astype(np.int16)
-    difference -= cv2.GaussianBlur(empty, (3, 3), 0)
-    # Every second pixel is plenty for the median of the whole picture.
-    shift = np.median(difference[::2, ::2].reshape(-1, 3), axis=0)
-    difference -= np.rint(shift).astype(np.int16)
-    mask = (np.abs(difference).max(axis=2) > config.CUT_LEVEL).astype(np.uint8) * 255
+    now = cv2.GaussianBlur(frame, (3, 3), 0)
+    then = cv2.GaussianBlur(empty, (3, 3), 0)
+    # What the empty board would look like in this light.
+    steps = np.arange(256.0)
+    table = np.stack([np.clip(np.rint(gain * steps + offset), 0, 255)
+                      for gain, offset in _light(now, then)], axis=1).astype(np.uint8)
+    difference = cv2.absdiff(now, cv2.LUT(then, table[:, None, :]))
+    mask = (difference.max(axis=2) > config.CUT_LEVEL).astype(np.uint8) * 255
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
     # A pixel of camera movement leaves wires and ring edges as thin lines, and a
     # patch runs along them across the board: keep what is near something thicker.
     core = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (WIRE_PX,) * 2))
     return mask & cv2.dilate(core, np.ones((3, 3), np.uint8))
+
+
+def _light(now, then):
+    """(gain, offset) for each channel, with now close to gain * then + offset.
+
+    Fitted on a grid over the whole picture, leaving out what fits badly: darts
+    and hands are a small part of it.
+    """
+    now = now[::LIGHT_STEP, ::LIGHT_STEP].reshape(-1, 3).astype(np.float64)
+    then = then[::LIGHT_STEP, ::LIGHT_STEP].reshape(-1, 3).astype(np.float64)
+    return [_fit(then[:, channel], now[:, channel]) for channel in range(3)]
+
+
+def _fit(x, y):
+    # A pixel clipped to black or white no longer says what the light did.
+    unclipped = (x > CLIPPED) & (x < 255 - CLIPPED) & (y > CLIPPED) & (y < 255 - CLIPPED)
+    if unclipped.sum() >= LIGHT_FEWEST:
+        x, y = x[unclipped], y[unclipped]
+    low, high = np.percentile(x, (25, 75))
+    if high - low < LIGHT_SPREAD:
+        return 1.0, float(np.median(y - x))     # one shade: no gain to be found
+    # Brighter or darker keeps the order of the shades, so the percentiles pair up.
+    bottom, top = np.percentile(y, (25, 75))
+    gain = (top - bottom) / (high - low)
+    # But a dart can move one across to another shade: then "only an offset" fits
+    # better. Start from whichever leaves half the points closest.
+    starts = [(g, float(np.median(y - g * x))) for g in (gain, 1.0)]
+    gain, offset = min(starts, key=lambda s: float(np.median(np.abs(y - s[0] * x - s[1]))))
+    for _ in range(2):
+        off = np.abs(y - gain * x - offset)
+        good = off <= max(LIGHT_CLOSE, 2 * float(np.median(off)))
+        across = x[good] - x[good].mean()
+        spread = float(across @ across)
+        if not spread:
+            break
+        gain = float(across @ y[good]) / spread
+        offset = float(y[good].mean() - gain * x[good].mean())
+    return float(gain), offset
 
 
 def _patches(changed):
@@ -178,10 +235,18 @@ def _tail(patches, dart, darts, lean):
     usual = lean(dart.tip)
     found = _far_end(patches, dart.tip, usual)
     if (found is not None and math.dist(dart.tip, found) >= TAIL_SHORTEST_PX
-            and not any(_from_line(other.tip, dart.tip, found) <= OTHER_TIP_PX
+            and not any(_run_into(other.tip, dart.tip, found)
                         for other in darts if other.id != dart.id)):
         return found
     return usual
+
+
+def _run_into(other, tip, tail):
+    """True when another dart's tip is on the way from this tip to the found tail."""
+    dx, dy = tail[0] - tip[0], tail[1] - tip[1]
+    place = ((other[0] - tip[0]) * dx + (other[1] - tip[1]) * dy) / (dx * dx + dy * dy)
+    # One beside or behind this tip is a neighbour, not something the patch ran into.
+    return place > OTHER_TIP_FROM and _from_line(other, tip, tail) <= OTHER_TIP_PX
 
 
 def _far_end(patches, tip, usual):
@@ -260,6 +325,10 @@ def _from_line(point, start, end):
     length = dx * dx + dy * dy
     share = 0.0 if not length else ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / length
     return math.dist(point, _along(start, end, min(1.0, max(0.0, share))))
+
+
+def _floats(point):
+    return float(point[0]), float(point[1])
 
 
 def _pixel(point):
