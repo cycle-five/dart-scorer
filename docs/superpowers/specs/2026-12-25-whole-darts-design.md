@@ -1,6 +1,6 @@
 # Whole darts in the scorer: design
 
-Date: 2026-12-25. Version 0.20.0. Waits for the owner's approval.
+Date: 2026-12-25. Version 0.20.0. Approved by the owner on 2026-12-25.
 
 ## Why
 
@@ -69,7 +69,8 @@ saved picture can test. The rule was also chosen on these same pictures.
 
 1. **Two looks at each picture.** Whole darts from 0.25 up; tips as today.
 2. **One dart once.** Of whole darts whose tails lie within 12 px of each other,
-   the surest stays.
+   the surest stays. The same when their tips lie within 8 px and their tails
+   within 25 px.
 3. **Pairing.** A tip belongs to the whole dart whose tip end is nearest, within
    15 px, one to one.
 4. **Three kinds of dart:**
@@ -77,13 +78,17 @@ saved picture can test. The rule was also chosen on these same pictures.
    - whole dart without one: the point is the whole-dart model's, `hidden`;
    - a tip with no whole dart, at 0.6 or surer and more than 12 px from every
      dart above: counts as today. A weaker one is dropped.
+
+   A `hidden` dart whose box is cut off by the picture's edge and whose tip lies
+   beyond the board's rim is dropped, as for tips today.
 5. **Holding still.** 6 pictures, as today. A `hidden` dart needs 30 in a row, so
    that a tip lost for a moment, or a dart just landing, is not guessed at. If its
    tip turns up while waiting, it goes on as an ordinary dart.
 6. **The same dart again.** A scored dart is known by its tail as well as its tip:
    either within the match radius (12 px) is that dart. Otherwise a covered dart
    whose tip is guessed a little differently would be scored twice. The same goes
-   for the place of a dart removed with `x`.
+   for the place of a dart removed with `x`. Where a guessed tip meets a dart with
+   no known tail, 30 px counts as the same dart, because a guess can be that far off.
 7. **The record.** No new column. A `hidden` dart is stored with
    `geo_confidence` 0, which already means "unsure" everywhere. The session's
    `model` names both files. The tail is not stored.
@@ -113,9 +118,12 @@ unchanged and hold that.
   that comes and goes, two darts in line, a dart nudged by the next one, `x` on a
   hidden dart, the second model failing half way.
 - The real models over the saved pictures: the numbers above must come out again.
-- **Empty boards and hands.** The whole-dart model has not been tried on either.
-  Pictures of both are run through it first; if it sees darts there, that is
-  solved before anything else.
+- **Empty boards and hands** (done 2026-12-25). Nine pictures of an empty board in
+  today's view: no dart. Twenty pictures with arms, hands and cables in them: one
+  fingertip taken for a dart (by the tip model as well) and a few shapes in a
+  picture that was nearly black. In the wider view of the old collector pictures it
+  saw darts at the right edge, on something colourful on the wall; the rule for cut
+  off boxes covers those.
 - One whole-dart model is trained on all usable pictures but session 71 (about
   20 minutes, scorer closed), and goes beside `auto-trial` in `runs/tip/`.
 
