@@ -11,6 +11,9 @@ Two kinds of model are supported, told apart by their class list:
   geometry is only a confidence check.
 
 MISS is always decided by geometry (tip outside the double ring).
+
+The tip model can have a second model beside it that finds whole darts, tip to
+tail (see wholedarts.py): it also finds a dart whose tip is covered.
 """
 
 import math
@@ -19,7 +22,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from dartscorer import config
+from dartscorer import config, wholedarts
 from dartscorer.board import classify_dart, apply_homography, image_from_board
 from dartscorer.classes_v2 import ID_TO_CLASS, parse_class_name, NUM_CLASSES
 
@@ -563,9 +566,13 @@ class DartTracker:
 
 
 class YOLODartDetector:
+    # The whole-dart model: None when not asked for, or after it failed.
+    whole_model = None
+    whole_weights = None
+
     def __init__(self, weights=None, conf=config.YOLO_DEFAULT_CONF,
                  iou=config.YOLO_DEFAULT_IOU, device=None,
-                 homography=None, crop_offset=(0, 0)):
+                 homography=None, crop_offset=(0, 0), whole_weights=None):
         """
         Args:
             weights: Path to YOLO weights file (tip or segment model).
@@ -575,6 +582,12 @@ class YOLODartDetector:
             device: Inference device ('cpu', '0', etc).
             homography: 3x3 numpy array for board homography.
             crop_offset: (x, y) offset from crop ROI to full frame.
+            whole_weights: Path to a whole-dart model to run beside the tip
+                model, or None.
+
+        Raises:
+            FileNotFoundError: a weights file is not there.
+            ValueError: whole_weights was given and cannot be used.
         """
         from ultralytics import YOLO
 
@@ -584,6 +597,8 @@ class YOLODartDetector:
                 f"YOLO weights not found at {weights}.\n"
                 "Run 'uv run train --tip' (tip model) or 'uv run train' (segment model)."
             )
+        if whole_weights is not None and not Path(whole_weights).exists():
+            raise FileNotFoundError(f"Whole-dart weights not found at {whole_weights}.")
 
         self.model = YOLO(str(weights))
         self.weights = Path(weights)
@@ -593,6 +608,8 @@ class YOLODartDetector:
         self.device = device
         self.homography = homography
         self.crop_offset = crop_offset
+        if whole_weights is not None:
+            self._load_whole(YOLO, Path(whole_weights))
 
         # Board center in crop-pixel space (for tip estimation)
         self.board_center = None
@@ -607,53 +624,116 @@ class YOLODartDetector:
         # Tracks which detections are darts scored in the current round
         self.tracker = DartTracker(score_fn=self._score_settled if self.tip_model else None)
 
-    def _tip_detections(self, frame, conf):
-        """Tip-model detection dicts at confidence `conf`, edge phantoms dropped."""
+    def _load_whole(self, load, path):
+        """Take the whole-dart model in `path`, or say why not (ValueError)."""
+        if not self.tip_model:
+            raise ValueError(
+                f"Whole darts need the tip model, and {self.weights} is not one.")
+        try:
+            model = load(str(path))
+        except Exception as e:
+            raise ValueError(f"{path} could not be loaded as a whole-dart model.") from e
+        if not wholedarts.is_whole_dart_model(model):
+            raise ValueError(f"{path} is not a whole-dart model.")
+        self.whole_model = model
+        self.whole_weights = path
+
+    def _tips(self, frame, conf):
+        """The tip model's (x, y, conf, bbox) at confidence `conf`."""
         results = self.model.predict(
             frame, conf=conf, iou=self.iou, device=self.device, verbose=False,
         )
-        detections = []
         if not results or results[0].boxes is None or len(results[0].boxes) == 0:
-            return detections
-        for tx, ty, yolo_conf, (x1, y1, x2, y2) in tips_from_result(results[0]):
-            tip = (int(round(tx)), int(round(ty)))
-            try:
-                scored = score_tip((tx, ty), self.homography, self.crop_offset)
-            except Exception:
-                scored = score_tip((tx, ty), None)
-            if is_edge_artifact((x1, y1, x2, y2), frame.shape, scored["classification"]):
+            return []
+        return tips_from_result(results[0])
+
+    def _detection(self, shape, x, y, conf, bbox):
+        """The detection dict for a tip at (x, y), or None for an edge phantom."""
+        scored = self._score_settled((x, y))
+        if is_edge_artifact(bbox, shape, scored["classification"]):
+            return None
+        return {
+            "tip": (int(round(x)), int(round(y))),
+            "tip_f": (x, y),
+            "bbox": tuple(int(v) for v in bbox),
+            "yolo_confidence": conf,
+            "yolo_class": "dart",
+            "classification": scored["classification"],
+            "segment": scored["segment"],
+            "score": scored["score"],
+            "label": scored["label"],
+            "confidence": scored["confidence"],
+            "geo_agrees": True,
+        }
+
+    def _tip_detections(self, frame, conf, lone_conf=config.WHOLE_LONE_TIP_CONF):
+        """Detection dicts at tip confidence `conf`, edge phantoms dropped.
+
+        With the whole-dart model they also carry "tail" and "hidden", and
+        `lone_conf` is how sure a tip with no whole dart must be.
+        """
+        tips = [(tip, det) for tip in self._tips(frame, conf)
+                if (det := self._detection(frame.shape, *tip)) is not None]
+        found = self._with_whole(frame, [tip for tip, _ in tips], lone_conf)
+        if found is None:
+            return [det for _, det in tips]
+
+        detections = []
+        for dart in found:
+            det = self._detection(frame.shape, *dart.tip, dart.conf, dart.bbox)
+            if det is None:
                 continue
-            detections.append({
-                "tip": tip,
-                "tip_f": (tx, ty),
-                "bbox": (int(x1), int(y1), int(x2), int(y2)),
-                "yolo_confidence": yolo_conf,
-                "yolo_class": "dart",
-                "classification": scored["classification"],
-                "segment": scored["segment"],
-                "score": scored["score"],
-                "label": scored["label"],
-                "confidence": scored["confidence"],
-                "geo_agrees": True,
-            })
+            det["tail"] = dart.tail
+            det["hidden"] = dart.hidden
+            if dart.hidden:
+                det["confidence"] = 0.0
+            detections.append(det)
         return detections
+
+    def _with_whole(self, frame, tips, lone_conf):
+        """The darts of both models, or None without the whole-dart model.
+
+        Never raises: a failure drops that model for good.
+        """
+        if self.whole_model is None:
+            return None
+        try:
+            results = self.whole_model.predict(
+                frame, conf=config.WHOLE_CONF, iou=config.WHOLE_NMS_IOU,
+                device=self.device, verbose=False,
+            )
+            darts = wholedarts.one_each(wholedarts.read(results[0])) if results else []
+            return wholedarts.combine(tips, darts, lone_conf=lone_conf)
+        except Exception as e:
+            self.whole_model = None
+            why = " ".join(str(e).split())
+            print(f"whole darts: disabled ({why}); the tip model goes on alone")
+            return None
 
     def force_dart(self, frame):
         """Record the dart the scorer missed: look again at a very low
         confidence, take the strongest box that is not a scored or removed
-        dart.
+        dart. A dart seen whole goes before a tip on its own.
 
         Tip model only. Never raises; returns the confirmed dart or None.
         """
         if not self.tip_model:
             return None
         try:
-            dets = self._tip_detections(frame, config.FORCE_DART_CONF)
+            if self.whole_model is None:
+                dets = self._tip_detections(frame, config.FORCE_DART_CONF)
+            else:
+                dets = self._tip_detections(frame, config.FORCE_DART_CONF,
+                                            lone_conf=config.FORCE_DART_CONF)
             # One tip box wide: a ghost box on a scored dart's barrel must not
             # be scored again, and a typed prompt is the cheap outcome.
             radius = max(self.tracker.match_radius, config.TIP_BOX_FRAC * frame.shape[1])
             taken = [*self.tracker.confirmed.values(), *self.tracker.removed]
-            det = pick_forced(dets, taken, radius)
+            dets = [d for d in dets if self.tracker.confirmed_for(d) is None
+                    and not self.tracker.ignores(d)]
+            whole = [d for d in dets if d.get("tail") is not None]
+            det = (pick_forced(whole, taken, radius)
+                   or pick_forced(dets, taken, radius))
             if det is None:
                 return None
             return self.tracker.force(det)
@@ -796,7 +876,8 @@ class YOLODartDetector:
         (position, segment, confidence), so nothing moves or changes between
         frames. Detections that are not scored darts are shown in grey, and
         only while the round still has room for another dart; those on a
-        removed dart's place are not shown.
+        removed dart's place are not shown. A dart with a tail has a line from
+        tip to tail; a scored dart whose tip was not seen has the unsure colour.
         """
         half = max(6, int(round(config.TIP_BOX_FRAC * out.shape[1] / 2)))
         for ordinal, dart in self.tracker.confirmed.items():
@@ -804,7 +885,9 @@ class YOLODartDetector:
                 continue
             tx, ty = dart["tip"]
             geo_conf = dart["confidence"]
-            color = (0, 255, 0) if geo_conf > config.GEO_CONF_MODERATE else (0, 255, 255)
+            sure = geo_conf > config.GEO_CONF_MODERATE and not dart.get("hidden")
+            color = (0, 255, 0) if sure else (0, 255, 255)
+            self._draw_tail(out, dart, color)
             cv2.rectangle(out, (tx - half, ty - half), (tx + half, ty + half), color, 2)
             cv2.circle(out, (tx, ty), 3, color, -1)
             cv2.putText(out, f"{ordinal}: {dart['segment']}", (tx - half, ty - half - 8),
@@ -817,10 +900,18 @@ class YOLODartDetector:
                 if self.tracker.confirmed_for(det) is not None or self.tracker.ignores(det):
                     continue
                 tx, ty = det["tip"]
+                self._draw_tail(out, det, (160, 160, 160))
                 cv2.rectangle(out, (tx - half, ty - half), (tx + half, ty + half), (160, 160, 160), 1)
                 cv2.putText(out, "settling...", (tx - half, ty - half - 8),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.45, (160, 160, 160), 1)
         return out
+
+    @staticmethod
+    def _draw_tail(out, dart, color):
+        tail = dart.get("tail")
+        if tail is not None:
+            end = (int(round(tail[0])), int(round(tail[1])))
+            cv2.line(out, dart["tip"], end, color, 1)
 
     def get_debug_frame(self, frame, detections):
         """Annotate frame with detection boxes, tips, and classifications."""
