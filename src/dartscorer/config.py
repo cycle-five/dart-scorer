@@ -392,6 +392,7 @@ CUT_FLIGHT_AT = 0.84  # where the flight is, from tip (0) to tail (1)
 CUT_SAME_TAIL_PX = 3  # a tail that moved no more than this is not cut again
 CUT_USUAL_LEAN_MM = (95.0, 70.0)  # tip to tail of a dart nothing is known of: x right, y down
 EMPTY_BOARD_STILL_SECONDS = 1.0  # no dart and unchanged this long: the empty board
+EMPTY_BOARD_NEW_SHARE = 0.25  # in one clear spell, renewed only when more of the picture changed
 
 # ---------------------------------------------------------------------------
 # Video trigger

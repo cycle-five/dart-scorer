@@ -164,35 +164,32 @@ def test_a_change_that_does_not_stay_replaces_nothing(clock):
     assert np.array_equal(empty.picture, board())
 
 
-def test_after_a_replacement_stillness_is_measured_from_the_kept_picture(clock):
-    # Each patch alone is too small a change to count; the two together are one.
-    def patched(*corners):
-        picture = board()
-        for x, y in corners:
-            cv2.rectangle(picture, (x, y), (x + 8, y + 8), (10, 200, 10), -1)
-        return picture
-
-    here, there = (30, 40), (120, 200)
-    empty = EmptyBoard(clock)
-    feed(empty, clock, patched())
-    assert feed(empty, clock, patched(here), seconds=1.5) is True
-    assert np.array_equal(empty.picture, patched(here))
-    assert feed(empty, clock, patched(there), seconds=0.6) is False
-    assert feed(empty, clock, patched(there), seconds=0.6) is False
-    assert feed(empty, clock, patched(there), seconds=0.6) is True
+def stays(clock, empty, picture):
+    """The picture, held long past a second; True when it was taken."""
+    return any([feed(empty, clock, picture, seconds=0.6) for _ in range(5)])
 
 
-def test_a_slow_change_is_taken_once_it_differs_from_the_kept_picture(clock):
-    def creeping(columns):
-        picture = board()
-        cv2.rectangle(picture, (20, 40), (60 + columns, 79), (10, 200, 10), -1)
-        return picture
+def test_a_dart_no_model_sees_does_not_renew_the_empty_board(clock):
+    empty = taken(clock, board())
+    assert not stays(clock, empty, add_dart(board(), (60.0, 60.0), (150.0, 130.0)))
+    assert np.array_equal(empty.picture, board())
 
-    empty = taken(clock, creeping(0))
-    replaced = [step for step in range(1, 25)
-                if feed(empty, clock, creeping(2 * step), seconds=0.6)]
-    assert replaced == []                        # never still long enough
-    assert feed(empty, clock, creeping(48), seconds=1.1) is True
+
+def test_a_hand_over_a_fifth_of_the_picture_does_not_renew_it(clock):
+    empty = taken(clock, board())
+    held = board()
+    held[:, :72] = (90, 120, 200)                 # 72 of 360 columns
+    assert not stays(clock, empty, held)
+
+
+@pytest.mark.parametrize("columns", [108, 360])   # three tenths of the picture, all of it
+def test_a_lamp_renews_it(clock, columns):
+    empty = taken(clock, board())
+    lamp = board()
+    lamp[:, :columns] += 40
+    assert stays(clock, empty, lamp)
+    assert np.array_equal(empty.picture, lamp)
+    assert not stays(clock, empty, lamp)
 
 
 def test_a_new_one_after_darts(clock):

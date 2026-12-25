@@ -60,10 +60,10 @@ class Look(NamedTuple):
 class EmptyBoard:
     """Keeps the picture of the board with nothing in it.
 
-    Replaced once in each clear spell, and again in the same spell when the
-    board comes to look different from the kept picture and holds still (a lamp
-    switched on while nobody throws, a hand that had held still). While nothing
-    changes it is left alone.
+    Replaced once in each clear spell. In the same spell it is replaced again
+    only when more than a quarter of the picture has come to differ from the
+    kept one and holds still (a lamp switched on while nobody throws). Less is
+    left alone: a dart that no model sees must not become part of the board.
     """
 
     def __init__(self, clock=time.monotonic):
@@ -98,13 +98,18 @@ class EmptyBoard:
             return False
         if now - self._still_since < config.EMPTY_BOARD_STILL_SECONDS:
             return False
-        if self._taken and not differs(self._kept, current):
+        if self._taken and not _broadly_differs(self._kept, current):
             return False
         self.picture = frame.copy()
         self._taken = True
-        # A later change is timed from itself, measured against what is kept.
-        self._kept = self._still = current
+        self._kept = current
         return True
+
+
+def _broadly_differs(a, b):
+    """True when much of two small pictures of one size has changed, as under a lamp."""
+    changed = cv2.absdiff(a[1], b[1]) > config.ROUND_PICTURE_LEVEL
+    return np.count_nonzero(changed) > config.EMPTY_BOARD_NEW_SHARE * changed.size
 
 
 def cut(frame, empty, darts: list[Seen], lean: Callable[[tuple], tuple]) -> tuple[np.ndarray, dict[int, Look]]:
