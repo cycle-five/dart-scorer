@@ -179,14 +179,16 @@ def for_the_owner(line: dict) -> bool:
 def _owner_reason(round_: dict, line: dict) -> str | None:
     """Why a current line is worth the owner's time now: "record", "hidden" or None.
 
-    The record is asked again, as it may have been edited since the run.
+    The record is asked again, as it may have been edited since the run. Only its
+    "record" doubt counts: "unsure" alone leaves nothing for the owner to fix.
     """
     if line["state"] == "open":
         if not for_the_owner(line):
             return None
         if "hidden" in line["reasons"]:
             return "hidden"
-    return "record" if record_doubts(round_, line["picture"], line["tips"]) else None
+    doubts = record_doubts(round_, line["picture"], line["tips"])
+    return "record" if "record" in doubts else None
 
 
 def needs_you(rounds: list[dict], label_store, auto: dict[int, dict]) -> dict:

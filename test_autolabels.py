@@ -821,6 +821,19 @@ def test_unsure_and_unmarked_pictures_are_never_listed(played):
     assert played.listed() == []
 
 
+def test_a_dart_added_by_hand_next_to_another_takes_the_round_off(played):
+    # the added dart has no point, so the record cannot back both tips: that is
+    # "unsure" alone, and nothing is left for the owner to fix
+    rid, ids = played.round(1)
+    played.line(rid, ids[0], reasons=["record"])
+    x, y = _place(0)
+    played.auto[ids[0]]["tips"] = [{"x": x + dx, "y": y, "covered": False, "by": "haiku"}
+                                   for dx in (0, 5)]
+    assert played.listed() == [(rid, "record")]
+    played.rec.add_missed_dart(rid, "S20", position=1, frame_path=None)
+    assert played.listed() == []
+
+
 def test_order_is_reason_then_newest(played):
     made = []
     for reason in ("hidden", "record", "hidden", "record"):
