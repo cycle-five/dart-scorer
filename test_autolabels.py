@@ -442,6 +442,22 @@ def test_the_drop_uses_the_later_pictures_own_point_where_there_is_one():
     assert [out[p]["open"] for p in (1, 2, 3)] == [["unsure"], [], ["unsure"]]
 
 
+def test_an_unsettled_spot_clicked_later_opens_nothing_there():
+    known = {p: [(52, 50, True, 2)] for p in (2, 3)}
+    out = al.picture_tips([1, 2, 3], [spot()], [UNSURE], known, _never)
+    assert [out[p]["open"] for p in (1, 2, 3)] == [["unsure"], [], []]
+
+
+def test_a_click_answers_one_carried_spot_and_none_the_picture_proposed():
+    clicked = {2: [(50, 50, True, 2)]}
+    two = [spot(x=52.0), spot(x=55.0)]            # neither proposed on picture 2
+    out = al.picture_tips([1, 2], two, [UNSURE, ("hidden", "sonnet")], clicked, _never)
+    assert out[2]["open"] == ["hidden"]
+    proposed = spot(x=55.0, at={1: (55, 50), 2: (55, 50)})
+    out = al.picture_tips([1, 2], [proposed], [UNSURE], clicked, _never)
+    assert out[2]["open"] == ["unsure"]
+
+
 def test_a_spot_that_is_not_a_tip_leaves_nothing():
     out = al.picture_tips([1], [spot()], [("not_tip", "haiku")], {}, _never)
     assert out == {1: {"tips": [], "open": []}}

@@ -309,8 +309,8 @@ def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, 
     `covered(point, from_picture, to_picture)` says whether the picture has
     changed around `point`; it is asked about later pictures only.
     A settled tip stays in every later picture of the round, and an unsettled spot
-    keeps those pictures open. A clicked tip stands for one settled tip near it
-    that the picture did not propose beside the click.
+    keeps those pictures open. A clicked tip stands for one spot near it, settled
+    or not, that the picture did not propose beside the click.
     """
     place = {picture: i for i, picture in enumerate(order)}
     out: dict[int, dict] = {}
@@ -319,22 +319,27 @@ def picture_tips(order: list[int], spots: list[Spot], verdicts: list[tuple[str, 
         tips = [_tip(x, y, not seen or (source != picture
                                         and covered((x, y), source, picture)), "click")
                 for x, y, seen, source in clicked]
-        undecided, carried = [], []
+        here, carried = [], []  # (point, result, tip), by whether this picture proposed it
         for spot, (result, by) in zip(spots, verdicts):
             if result == "not_tip" or place[spot.picture] > place[picture]:
                 continue
-            point = (spot.x, spot.y)
-            if result != "settled":
-                undecided.append((spot.at.get(picture, point), result))
-                continue
-            hidden = picture != spot.picture and covered(point, spot.picture, picture)
-            if not hidden:
-                point = spot.at.get(picture, point)
+            point, tip = spot.at.get(picture, (spot.x, spot.y)), None
+            if result == "settled":
+                hidden = picture != spot.picture and covered(
+                    (spot.x, spot.y), spot.picture, picture)
+                if hidden:
+                    point = (spot.x, spot.y)
+                tip = _tip(*point, hidden, by)
             # proposed here and not taken by a click in `cluster`: another dart
-            (tips if picture in spot.at else carried).append(_tip(*point, hidden, by))
+            (here if picture in spot.at else carried).append((point, result, tip))
         # clicked only on a later picture, so `cluster` did not see it as known
-        twice = _pairs([(t["x"], t["y"]) for t in carried], clicked, config.AUTO_KNOWN_TIP_PX)
-        tips += [t for i, t in enumerate(carried) if i not in twice]
+        answered = _pairs([c[0] for c in carried], clicked, config.AUTO_KNOWN_TIP_PX)
+        undecided = []
+        for point, result, tip in here + [c for i, c in enumerate(carried) if i not in answered]:
+            if tip is None:
+                undecided.append((point, result))
+            else:
+                tips.append(tip)
         # near a covered tip, an unsettled spot is that dart guessed again
         under = [(t["x"], t["y"]) for t in tips if t["covered"]]
         reasons = {result for point, result in undecided
