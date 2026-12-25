@@ -226,8 +226,9 @@ class DartTracker:
     reported again, even when another dart lands a few pixels away.
 
     A detection may carry the dart's "tail" and "hidden" (the tip is covered
-    and "tip" is a guess). A dart is known by its tail as well as its tip, and
-    a hidden one waits config.WHOLE_HIDDEN_FRAMES pictures to be scored.
+    and "tip" is a guess). A dart is known by its tail as well as its tip. A
+    hidden one waits config.WHOLE_HIDDEN_FRAMES pictures to be scored, and one
+    with a tail may miss a few pictures while it waits.
 
     A scored dart can be removed (it was not a dart); its place is then
     ignored until the round ends.
@@ -244,7 +245,8 @@ class DartTracker:
         # held still, instead of from whichever single frame confirmed it.
         self.score_fn = score_fn
         self.confirmed = {}    # ordinal (1..) -> detection dict
-        # [{"tip", "tail", "hits", "seen": [tips], "guessed": [tips], "det"}]
+        # [{"tip", "tail", "hits", "missed",
+        #   "seen": [tips], "guessed": [tips], "det"}]
         self.candidates = []
         self.removed = []      # detection dicts taken out of this round
 
@@ -405,18 +407,41 @@ class DartTracker:
     def _goes_on(self, cand, det):
         """How far a candidate is from a detection, or None when the detection
         is not that candidate's next picture."""
-        d = self._dist(cand["tip"], det["tip"])
+        tip_d = self._dist(cand["tip"], det["tip"])
+        d = tip_d if tip_d <= self.confirm_radius else None
         if cand["tail"] is not None and det.get("tail") is not None:
-            d = min(d, self._dist(cand["tail"], det["tail"]))
-        return d if d <= self.confirm_radius else None
+            tail_d = self._dist(cand["tail"], det["tail"])
+            if tail_d <= config.WHOLE_STILL_TAIL_PX:
+                d = tail_d if d is None else min(d, tail_d)
+        return d
 
     def _claim(self, darts, detections, free):
         """Give each dart the nearest detection that can be it.
 
+        Darts and detections whose tails agree are paired first, nearest
+        first, so that another dart's guess cannot take a dart's own place.
         Takes the indices used out of `free`; returns (dart, detection) pairs.
         """
-        claimed = []
-        for dart in darts:
+        darts = list(darts)
+        tails = []
+        for n, dart in enumerate(darts):
+            if dart["tip"] is None or dart.get("tail") is None:
+                continue
+            for i in free:
+                tail = detections[i].get("tail")
+                if tail is not None:
+                    d = self._dist(dart["tail"], tail)
+                    if d <= self.match_radius:
+                        tails.append((d, n, i))
+        claimed, done = [], set()
+        for _, n, i in sorted(tails):
+            if n not in done and i in free:
+                done.add(n)
+                free.remove(i)
+                claimed.append((darts[n], detections[i]))
+        for n, dart in enumerate(darts):
+            if n in done:
+                continue
             best, best_d = None, math.inf
             for i in free:
                 d = self._apart(dart, detections[i])
@@ -445,12 +470,23 @@ class DartTracker:
         # 1. Detections that are darts we already scored, or places we ignore.
         free = list(range(len(detections)))
         darts = [*self.confirmed.values(), *self.removed]
+        removed = {id(d) for d in self.removed}
         for dart, det in self._claim(darts, detections, free):
             # The tail follows, so a dart nudged a little stays the same dart.
-            if det.get("tail") is not None:
-                dart["tail"] = det["tail"]
+            # A claim by the tip may be another dart's: its tail is not taken.
+            tail = det.get("tail")
+            if tail is None:
+                continue
+            old = dart.get("tail")
+            if old is None:
+                # A removed false tip must not take the dart beside it along.
+                if id(dart) not in removed:
+                    dart["tail"] = tail
+            elif self._dist(old, tail) <= self.match_radius:
+                dart["tail"] = tail
 
-        # 2. Advance candidates that are still there; drop the ones that are not.
+        # 2. Advance candidates that are still there. One without a tail that is
+        #    not there is dropped; one with a tail may miss a few pictures.
         survivors = []
         for cand in self.candidates:
             best, best_d = None, math.inf
@@ -461,6 +497,8 @@ class DartTracker:
             if best is not None:
                 free.remove(best)
                 survivors.append(self._seen_again(cand, detections[best]))
+            elif cand["tail"] is not None and cand["missed"] < config.WHOLE_MISSED_FRAMES:
+                survivors.append({**cand, "missed": cand["missed"] + 1})
         for i in free:
             det = detections[i]
             fresh = {"tip": det["tip"], "tail": det.get("tail"), "hits": 0,
@@ -482,7 +520,7 @@ class DartTracker:
             mean_tip = (sum(xs) / len(xs), sum(ys) / len(ys))
             det["tip_f"] = mean_tip
             det["tip"] = (int(round(mean_tip[0])), int(round(mean_tip[1])))
-            det["tail"] = cand["tail"] if cand["tail"] is not None else det.get("tail")
+            det["tail"] = cand["tail"]
             det["hidden"] = hidden
             if self.score_fn is not None:
                 det.update(self.score_fn(mean_tip))
@@ -496,7 +534,8 @@ class DartTracker:
 
     def _seen_again(self, cand, det):
         """The candidate after one more picture. Its place does not drift,
-        except that the first seen tip replaces a guess."""
+        except that the first seen tip replaces a guess, and the first tail
+        met is kept."""
         tip, seen, guessed = cand["tip"], cand["seen"], cand["guessed"]
         if det.get("hidden"):
             guessed = guessed + [self._exact_tip(det)]
@@ -504,7 +543,8 @@ class DartTracker:
             if not seen:
                 tip = det["tip"]
             seen = seen + [self._exact_tip(det)]
-        return {"tip": tip, "tail": cand["tail"], "hits": cand["hits"] + 1,
+        tail = cand["tail"] if cand["tail"] is not None else det.get("tail")
+        return {"tip": tip, "tail": tail, "hits": cand["hits"] + 1, "missed": 0,
                 "seen": seen, "guessed": guessed, "det": det}
 
 
