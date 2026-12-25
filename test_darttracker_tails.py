@@ -3,6 +3,7 @@
 import pytest
 
 from dartscorer import config
+from dartscorer.wholedarts import WholeDart, combine, one_each
 from dartscorer.yolo_detector import DartTracker
 
 TAIL = (100.0, 40.0)
@@ -293,7 +294,7 @@ def test_guess_reach_needs_a_hidden_one_and_a_missing_tail():
     t = DartTracker()
     dart = seen_dart(t)                                   # tail, not hidden
     assert t.confirmed_for(det((120, 100))) is None       # nobody hidden
-    assert t.confirmed_for(det((120, 100), (300, 40), hidden=True)) is None
+    assert t.confirmed_for(det((121, 100), (300, 40), hidden=True)) is None
     assert t.confirmed_for(det((120, 100), hidden=True)) is dart
     assert t.confirmed_for(det((131, 100), hidden=True)) is None
     assert t.confirmed_for(det((130, 100), hidden=True)) is dart
@@ -547,3 +548,54 @@ def test_a_weak_tip_at_a_removed_dart_is_ignored():
     t.remove(1)
     assert t.ignores(weak((120, 100)))
     assert play(t, weak((120, 100)), times=100) == []
+
+
+# No dart too many: a guess beside a scored dart's tip is that dart.
+
+@pytest.mark.parametrize("off, more", [(20, 0), (21, 1)])
+def test_guess_beside_a_scored_tip_is_that_dart(off, more):
+    t = DartTracker()
+    seen_dart(t)
+    new = play(t, det((100, 100), TAIL), det((100 + off, 100), (300, 300), hidden=True),
+               times=60)
+    assert len(new) == more
+
+
+def test_guess_beside_a_removed_dart_is_that_dart():
+    t = DartTracker()
+    seen_dart(t)
+    t.remove(1)
+    ghost = det((120, 100), (300, 300), hidden=True)
+    assert t.ignores(ghost)
+    assert play(t, det((100, 100), TAIL), ghost, times=60) == []
+
+
+def test_two_guesses_beside_each_other_are_one_dart():
+    t = DartTracker()
+    new = play(t, det((100, 100), TAIL, hidden=True),
+               det((114, 100), (300, 300), hidden=True), times=60)
+    assert len(new) == 1
+
+
+def test_seen_tip_beside_a_scored_tip_is_still_a_dart():
+    t = DartTracker()
+    seen_dart(t)
+    new = play(t, det((100, 100), TAIL), det((114, 100), (300, 300)),
+               times=config.SCORER_CONFIRM_FRAMES)
+    assert len(new) == 1
+
+
+@pytest.mark.parametrize("first", [0, 1])
+def test_ghost_between_two_darts_is_never_a_third(first):
+    """Real picture: the tip of one of them is missed in every second one."""
+    darts = one_each([WholeDart(a, b, 0.8, (0, 0, 1, 1)) for a, b in (
+        ((346, 226), (437, 303)), ((376, 228), (449, 295)),
+        ((385, 239), (475, 310)))])
+    tips = [(346, 226, 0.9, (0, 0, 1, 1)), (376, 228, 0.9, (0, 0, 1, 1))]
+    t = DartTracker()
+    for n in range(60):
+        found = combine(tips if n % 2 == first else tips[:1], darts)
+        t.update([det(f.tip, f.tail, f.hidden) for f in found])
+        if n >= 20:                        # both darts are scored by now
+            assert t.candidates == []        # nothing left to draw as settling
+    assert sorted(d["tip"] for d in t.confirmed.values()) == [(346, 226), (376, 228)]

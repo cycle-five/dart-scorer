@@ -312,6 +312,13 @@ WHOLE_HIDDEN_FRAMES = 30      # pictures in a row before a hidden dart is scored
 WHOLE_GUESS_PX = 30.0         # how far off a guessed tip can be
 WHOLE_MISSED_FRAMES = 2       # pictures a waiting dart with a tail may be missing
 WHOLE_STILL_TAIL_PX = 8.0     # ... and how far its tail may move while waiting
+# A dart's tail as seen from its tip: how far, and in which direction
+# (degrees below level, to the right). A lone tip can find its dart by these.
+WHOLE_LENGTH_PX = (60.0, 195.0)
+WHOLE_USUAL_LENGTH_PX = 118.0
+WHOLE_LEAN_DEG = 36.0
+WHOLE_LEAN_WITHIN_DEG = 40.0
+WHOLE_GHOST_PX = 20.0         # a guess this close to a seen tip is no other dart
 
 # BGR color for each dart ordinal (1st, 2nd, 3rd)
 DART_ORDINAL_COLORS = {

@@ -234,7 +234,8 @@ class DartTracker:
     dart whose tip is not seen well enough is scored as hidden once it has
     been found in config.WHOLE_HIDDEN_FRAMES pictures; with a tail it may be
     missing for up to config.WHOLE_MISSED_FRAMES pictures in a row, without
-    one for none.
+    one for none. A hidden one within config.WHOLE_GHOST_PX of a scored or
+    removed dart's tip is that dart, never a new one.
 
     A detection marked "weak" (a tip too unsure to be a new dart) never
     starts, continues or completes one. It still counts as something seen: at
@@ -291,12 +292,22 @@ class DartTracker:
             d = min(d, self._dist(tail, seen_tail))
         if d <= self.match_radius:
             return d
+        if det.get("hidden") and tip_d <= config.WHOLE_GHOST_PX:
+            return tip_d
         # A guessed tip can be far off, and here there is no tail to go by.
         if ((dart.get("hidden") or det.get("hidden"))
                 and (tail is None or seen_tail is None)
                 and tip_d <= config.WHOLE_GUESS_PX):
             return tip_d
         return None
+
+    def _ghost(self, det):
+        """True for a guess beside a scored or removed dart's tip. It is that
+        dart, even when another detection is that dart too."""
+        return bool(det.get("hidden")) and any(
+            d["tip"] is not None
+            and self._dist(d["tip"], det["tip"]) <= config.WHOLE_GHOST_PX
+            for d in (*self.confirmed.values(), *self.removed))
 
     def _nearest(self, darts, det):
         """(dart, distance) of the nearest of `darts` that det can be."""
@@ -506,6 +517,8 @@ class DartTracker:
             elif self._dist(old, tail) <= self.match_radius:
                 dart["tail"] = tail
 
+        free = [i for i in free if not self._ghost(detections[i])]
+
         # 2. Advance candidates that are still there. One without a tail that is
         #    not there is dropped; one with a tail may miss a few pictures.
         survivors = []
@@ -544,6 +557,9 @@ class DartTracker:
             det["tip"] = (int(round(mean_tip[0])), int(round(mean_tip[1])))
             det["tail"] = cand["tail"]
             det["hidden"] = hidden
+            # Two guesses side by side: the first scored is the only dart.
+            if self._ghost(det):
+                continue
             if self.score_fn is not None:
                 det.update(self.score_fn(mean_tip))
             if hidden:

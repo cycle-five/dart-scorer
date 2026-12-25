@@ -1,5 +1,6 @@
 """Tests for joining the tip model's and the whole-dart model's answers."""
 
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -307,3 +308,134 @@ def test_is_whole_dart_model_reads_the_shape_from_the_yaml():
     m = model()
     m.model = SimpleNamespace(yaml={"kpt_shape": [2, 3]})
     assert is_whole_dart_model(m)
+
+
+# --- a tip found at the other end of its dart, and no dart too many ----------
+
+def covered(tail, guess=(900.0, 900.0), conf=0.8):
+    """A whole dart whose guess is nowhere near any tip in the test."""
+    return dart(guess, tail=tail, conf=conf)
+
+
+def toward(start, length, angle):
+    """The point `length` px from `start`, `angle` degrees below level right."""
+    return (start[0] + length * math.cos(math.radians(angle)),
+            start[1] + length * math.sin(math.radians(angle)))
+
+
+@pytest.mark.parametrize("length, angle, joins", [
+    (60.0, 0.0, True), (59.9, 0.0, False),
+    (195.0, 0.0, True), (195.1, 0.0, False),
+    (118.0, 75.9, True), (118.0, 76.1, False),
+    (118.0, -3.9, True), (118.0, -4.1, False),
+    (118.0, 216.0, False),
+])
+def test_combine_lone_tip_takes_a_dart_by_its_tail(length, angle, joins):
+    start = (200.0, 200.0)
+    d = covered(toward(start, length, angle))
+    t = tip(*start, conf=0.6)
+    got = combine([t], [d])
+    if joins:
+        assert got == [Found(start, d.tail, 0.6, t[3], False)]
+    else:
+        assert [(f.tip, f.hidden) for f in got] == [(d.tip, True), (start, False)]
+
+
+def test_combine_weak_tip_takes_no_dart_by_its_tail():
+    d = covered(toward((200.0, 200.0), 118.0, 36.0))
+    got = combine([tip(200.0, 200.0, conf=0.59)], [d])
+    assert [(f.hidden, f.weak) for f in got] == [(True, False), (False, True)]
+
+
+def test_combine_by_tail_takes_the_usual_length_one_to_one():
+    start = (200.0, 200.0)
+    short = covered(toward(start, 100.0, 36.0))
+    long = covered(toward(start, 130.0, 36.0), guess=(900.0, 500.0))
+    for darts in ([short, long], [long, short]):
+        got = combine([tip(*start)], darts)
+        assert [f.tail for f in got if not f.hidden] == [long.tail]
+        assert [f.tail for f in got if f.hidden] == [short.tail]
+    # Two tips on that line, one dart: the one at the usual length gets it.
+    d = covered(toward(start, 130.0, 36.0))
+    near = toward(start, 14.0, 36.0)
+    for tips in ([tip(*start), tip(*near)], [tip(*near), tip(*start)]):
+        got = combine(tips, [d])
+        assert got[0].tip == near and got[0].tail == d.tail
+        assert [(f.tip, f.tail) for f in got[1:]] == [(start, None)]
+
+
+def test_combine_by_tail_skips_a_second_box_of_a_pinned_dart():
+    pinned = dart((200.0, 200.0))
+    d = covered(toward((200.0, 200.0), 118.0, 36.0))
+    got = combine([tip(200.0, 200.0), tip(212.0, 200.0)], [pinned, d])
+    assert [(f.tip, f.hidden) for f in got] == [
+        ((200.0, 200.0), False), (d.tip, True)]
+
+
+def test_combine_by_tail_comes_after_the_guess_pairing():
+    d = dart((100.0, 200.0), tail=toward((100.0, 200.0), 100.0, 36.0))
+    by_guess = tip(125.0, 200.0)
+    by_tail = tip(*toward(d.tail, 118.0, 186.0))   # far from the guess
+    got = combine([by_tail, by_guess], [d])
+    assert got[0].tip == (125.0, 200.0)
+    assert got[1].tail is None
+
+
+def test_combine_drops_a_guess_beside_a_seen_tip():
+    a = dart((100.0, 200.0))
+    for x, kept in ((120.0, False), (121.0, True)):
+        ghost = dart((x, 200.0), tail=(400.0, 100.0))
+        for darts in ([a, ghost], [ghost, a]):
+            got = combine([tip(100.0, 200.0)], darts)
+            assert [f.tip[0] for f in got if f.hidden] == ([x] if kept else [])
+            assert len(got) == 2 if kept else len(got) == 1
+
+
+def test_combine_keeps_a_guess_beside_a_weak_tip():
+    d = dart((100.0, 200.0))
+    got = combine([tip(117.0, 200.0, conf=0.3)], [d])
+    assert [(f.hidden, f.weak) for f in got] == [(True, False), (False, True)]
+
+
+def test_combine_keeps_guesses_beside_each_other():
+    got = combine([], [dart((100.0, 200.0)), dart((110.0, 200.0), tail=(400.0, 100.0))])
+    assert [f.hidden for f in got] == [True, True]
+
+
+# Real pictures: tips as (x, y, conf), whole darts as (tip, tail).
+
+def real(tips, darts):
+    return combine([tip(*t) for t in tips],
+                   one_each([dart(a, tail=b) for a, b in darts]))
+
+
+def points(found):
+    return sorted((f.tip, f.hidden) for f in found)
+
+
+def test_real_two_darts_one_tip_far_from_its_guess():
+    got = real([(391, 328, 0.9), (374, 333, 0.88)],
+               [((391, 328), (459, 410)), ((410, 345), (477, 426))])
+    assert points(got) == [((374, 333), False), ((391, 328), False)]
+
+
+def test_real_ghost_across_two_darts():
+    got = real([(346, 226), (376, 228)],
+               [((346, 226), (437, 303)), ((376, 228), (449, 295)),
+                ((385, 239), (475, 310))])
+    assert points(got) == [((346, 226), False), ((376, 228), False)]
+
+
+@pytest.mark.parametrize("tips, darts, seen, hidden", [
+    ([(207, 429, 0.9), (152, 266, 0.86)],
+     [((207, 429), (272, 539)), ((152, 266), (211, 375)),
+      ((188, 331), (256, 419))],
+     [(207, 429), (152, 266)], (188, 331)),
+    ([(367, 266), (373, 390)],
+     [((367, 266), (467, 339)), ((373, 390), (440, 499)),
+      ((441, 319), (538, 380))],
+     [(367, 266), (373, 390)], (441, 319)),
+])
+def test_real_covered_dart_stays(tips, darts, seen, hidden):
+    assert points(real(tips, darts)) == sorted(
+        [(p, False) for p in seen] + [(hidden, True)])
