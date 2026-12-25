@@ -721,6 +721,32 @@ def test_a_still_that_comes_back_while_the_stream_loads_stays():
     assert not r[0]["open"] and r[0]["empty"] == _empty_src(4)
 
 
+# away and back again before the stream has loaded: the old still must not stay over the live picture
+AWAY_AND_BACK = STILL_ON + _pics([], empty=None) + _pics([], empty=4)
+STREAM_UP = "el('pic').fire('load'); await run(); "
+
+
+@needs_node
+def test_a_slow_new_still_does_not_leave_the_old_one_over_the_stream():
+    r = _page(AWAY_AND_BACK + STREAM_UP + NOTE + 'await load("empty.jpg?v=4");' + NOTE)
+    assert r[0]["pic"] and not r[0]["empty"]
+    assert r[1]["empty"] == _empty_src(4) and not r[1]["open"]        # the load was not thrown away
+
+
+@needs_node
+def test_a_failing_new_still_does_not_leave_the_old_one_over_the_stream():
+    r = _page(AWAY_AND_BACK + 'await fail("empty.jpg?v=4");' + STREAM_UP + NOTE)
+    assert r[0]["pic"] and not r[0]["empty"]
+
+
+@needs_node
+def test_a_new_empty_board_still_waiting_for_its_cut_is_kept():
+    r = _page(STILL_ON + _pics([], empty=None) + _pics([T20a], empty=4, cut=5, of=[1])
+              + 'await load("empty.jpg?v=4");' + STREAM_UP + NOTE + 'await load("darts.png?v=5");' + NOTE)
+    assert r[0]["pic"] and not r[0]["empty"]
+    assert r[1]["empty"] == _empty_src(4) and r[1]["cut"] == _cut_src(5) and not r[1]["open"]
+
+
 @needs_node
 def test_reconnect_in_the_middle_of_a_round():
     one = STILL_ON + _pics([T20a], cut=2, of=[1]) + 'await load("darts.png?v=2");'

@@ -548,10 +548,16 @@ function goLive() {
   const mine = era;
   let over = false;
   const down = function () {
-    if (over || mine !== era || still || wantStill) return;
+    if (over || mine !== era) return;
     over = true;
-    dropPicture("empty");
-    dropPicture("cut");
+    // a still may be wanted again by now: only the old pictures go, a load under way goes on
+    ["empty", "cut"].forEach(function (kind) {
+      const k = pictures[kind];
+      if (k.shown !== null) return;      // a new one, hidden until the still is whole
+      k.el.removeAttribute("src");
+      k.el.classList.remove("out");
+      k.el.classList.add("off");
+    });
   };
   pic.addEventListener("load", down, {once: true});
   setTimeout(down, 2000);        // should the stream never say it has loaded
