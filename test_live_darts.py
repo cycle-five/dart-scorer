@@ -485,6 +485,19 @@ def test_another_picture_size_drops_both(hub):
     assert state(hub)["round"]["darts"][0]["colours"] is None
 
 
+def test_after_another_picture_size_the_same_round_is_cut_again(hub, cutting):
+    keep_empty(hub)
+    hub.set_round([row(1)], {1: seen_as()})
+    show(hub, board_picture((TIP, TAIL)))
+    size = (500, 660)
+    show(hub, board_picture((TIP, TAIL), size=size))
+    assert state(hub)["pictures"] == NO_PICTURES and len(cutting.calls) == 1
+    keep_empty(hub, size)
+    show(hub, board_picture((TIP, TAIL), size=size))
+    assert state(hub)["pictures"]["of"] == [1] and png(hub).shape == (*size, 4)
+    assert len(cutting.calls) == 2 and state(hub)["round"]["darts"][0]["colours"]
+
+
 def test_a_scorer_started_with_darts_up_has_no_pictures(hub, cutting):
     hub.set_round([row(1)], {1: seen_as()})
     for _ in range(3):
@@ -576,6 +589,15 @@ def test_a_failure_prints_one_line_and_the_state_goes_on(hub, lines, monkeypatch
     hub.round_ended()
     assert state(hub)["ended"]["how"] == "pulled" and hub.enabled and not hub.closed
     assert len(lines) == 1
+
+
+def test_an_error_of_several_lines_is_printed_as_one(hub, lines, monkeypatch):
+    def broken(*args):
+        raise cv2.error("OpenCV(4.0) error:\n    in function 'cut'\n")
+
+    monkeypatch.setattr(dartcut.EmptyBoard, "frame", broken)
+    show(hub, board_picture())
+    assert lines == ["overlay: darts disabled (OpenCV(4.0) error: in function 'cut')"]
 
 
 def test_no_thread_before_the_first_picture_and_none_after_close(lines):

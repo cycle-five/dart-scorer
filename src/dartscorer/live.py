@@ -313,7 +313,7 @@ class LiveHub:
                 self._round = self._base
                 self._publish()
                 self._wake.notify_all()
-            self._out(f"overlay: darts disabled ({error})")
+            self._out(f"overlay: darts disabled ({' '.join(str(error).split())})")
         except Exception as e:  # noqa: BLE001
             self._fail(e)
 
@@ -537,6 +537,7 @@ class LiveHub:
             with self._cond:
                 self._empty_jpeg = self._darts_png = None
                 self._looks = {}
+                self._cut_after = self._given if self._key else None
                 self._pictures = {"empty": None, "darts": None, "of": []}
                 self._round = self._base
                 self._publish()
