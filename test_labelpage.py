@@ -132,10 +132,9 @@ setTimeout(() => {
 """
 
 
-def _run_page(tmp_path, search, rounds=(), needs_you=0, more=None, covered=0, then=""):
+def _run_page(tmp_path, search, rounds=(), needs_you=0, more=None):
     answer = {"filter": "x", "rounds": list(rounds),
-              "counts": {"rounds": len(rounds), "darts": 0, "labelled": 0, "needs_you": needs_you,
-                         "covered": covered}}
+              "counts": {"rounds": len(rounds), "darts": 0, "labelled": 0, "needs_you": needs_you}}
     if more is not None:
         answer["more"] = more
     f = tmp_path / "page.js"
@@ -144,7 +143,7 @@ def _run_page(tmp_path, search, rounds=(), needs_you=0, more=None, covered=0, th
                  + _DOM + KIT_SCRIPT
                  + "\nLabelKit.mount = (box, o) => { mounted.push(o.roundId); "
                    "return {destroy() {}, leave: go => go(), hasUnsaved: () => false}; };\n"
-                 + LABEL_PAGE_JS + "\nsetTimeout(() => {" + then + "}, 10);\n" + _REPORT)
+                 + LABEL_PAGE_JS + _REPORT)
     out = subprocess.run([NODE, str(f)], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
@@ -171,44 +170,19 @@ def _row(number, status="unlabelled", **more):
 
 @needs_node
 def test_page_lists_why_each_round_is_worth_a_look(tmp_path):
-    rows = [_row(13, reason="record"), _row(18, reason="hidden"),
-            _row(20, status="labelled", reason="hidden")]
+    rows = [_row(13, reason="record"), _row(20, status="labelled", reason="record")]
     got = _run_page(tmp_path, "?filter=needs_you", rows, needs_you=9, more=41)
     assert got["chips"][-1] == "Worth a look 9"
     assert got["rows"] == [
         ["round 13", "the scorer and autolabel disagree", "0 / 3"],
-        ["round 18", "a hidden tip", "0 / 3"],
         ["round 20", "labelled", "0 / 3"],
         "and 41 more"]
     assert got["mounted"] == [13]
 
 
 @needs_node
-def test_page_says_what_each_covered_dart_needs(tmp_path):
-    def left(i, position, label, check):
-        return {"id": i, "position": position, "label": label, "check": check}
-    rows = [_row(33, covered=[left(1, 3, True, True)]),
-            _row(29, covered=[left(2, 2, False, True), left(3, 3, True, False)])]
-    got = _run_page(tmp_path, "?filter=covered", rows, covered=35)
-    assert got["on"] == ["Covered tips 35"]
-    assert got["rows"] == [
-        ["round 33", "dart 3: label it, check the score", "0 / 3"],
-        ["round 29", "dart 2: check the score; dart 3: label it", "0 / 3"]]
-
-
-@needs_node
-def test_a_saved_label_leaves_only_the_score_to_check(tmp_path):
-    rows = [_row(33, covered=[{"id": 1, "position": 3, "label": True, "check": True}])]
-    after = """
-onSaved({id: 33, status: {round: "partial", labelled: 1, of: 3, darts: {1: "labelled"}}});
-"""
-    got = _run_page(tmp_path, "?filter=covered", rows, covered=1, then=after)
-    assert got["rows"] == [["round 33", "dart 3: check the score", "1 / 3"]]
-
-
-@needs_node
 def test_page_shows_no_count_and_no_more_when_there_is_neither(tmp_path):
-    got = _run_page(tmp_path, "?filter=needs_you", [_row(1, reason="hidden")], more=0)
+    got = _run_page(tmp_path, "?filter=needs_you", [_row(1, reason="record")], more=0)
     assert got["chips"][-1] == "Worth a look" and len(got["rows"]) == 1
     got = _run_page(tmp_path, "", [_row(1)])
     assert got["rows"] == [["round 1", "not labelled", "0 / 3"]]

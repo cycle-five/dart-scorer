@@ -21,7 +21,7 @@ from .record import NotFound, RecordError
 
 MAX_SIZE = 10000
 # `needs_you` is listed by `autolabels.needs_you`, not by `queue`
-FILTERS = playlabels.FILTERS + ("unlabelled", "covered", "needs_you")
+FILTERS = playlabels.FILTERS + ("unlabelled", "needs_you")
 
 
 class LabelError(RecordError):
@@ -196,6 +196,37 @@ def for_round(round_: dict, labels: dict) -> dict:
         "cleared": {"darts": {k for k in _cleared(labels)["darts"] if k[0] in dart_ids},
                     "pictures": {k for k in _cleared(labels)["pictures"] if k in frames}},
     }
+
+
+# -- guesses -------------------------------------------------------------------
+
+def guess_until(round_: dict, picture: int) -> float:
+    """Until when a hidden tip placed on this picture counts: a few minutes after the throw.
+
+    A picture is taken as its dart is scored. A dart added by hand carries the time it was
+    added, which may be days later, so its picture goes by the darts the scorer found in
+    the round, or by the round's start.
+    """
+    dart = next(d for d in round_["darts"] if d["id"] == picture)
+    thrown = dart["created_at"]
+    if dart.get("model_segment") is None:
+        found = [d["created_at"] for d in round_["darts"] if d.get("model_segment") is not None]
+        thrown = min(thrown, max(found, default=round_["started_at"]))
+    return thrown + config.GUESS_COUNTS_SECONDS
+
+
+def late_guess(round_: dict, line: dict) -> bool:
+    """Whether a label's tip was guessed so long after the throw that nobody could know it."""
+    if line["tip"]["seen"]:
+        return False
+    stamp = line.get("timestamp")
+    return not _is_num(stamp) or stamp > guess_until(round_, line["picture"])
+
+
+def late_guesses(round_: dict, labels: dict) -> set[tuple[int, int]]:
+    """The (dart, picture) keys of this round's labels whose tip is a late guess."""
+    return {k for k, line in for_round(round_, labels)["darts"].items()
+            if line["state"] == "labelled" and late_guess(round_, line)}
 
 
 # -- resolution ---------------------------------------------------------------
@@ -389,6 +420,11 @@ def _tip_segment(round_: dict, mine: dict, dart: dict, entry: dict, line: dict) 
 
 
 def usable_pictures(round_: dict, labels: dict) -> tuple[list[dict], Counter]:
+    """The round's pictures that are training data, and why the others are not.
+
+    A picture that holds a tip guessed long after the throw is not (`late_guess`), nor is
+    a later one that inherits the guess. The labels themselves are kept.
+    """
     mine = for_round(round_, labels)
     resolved = _resolve_clean(round_, mine)
     by_id = {d["id"]: d for d in round_["darts"]}
@@ -421,6 +457,9 @@ def usable_pictures(round_: dict, labels: dict) -> tuple[list[dict], Counter]:
                   or (pline is not None and pline["state"] == "checked"))
         if not looked:
             skipped["not looked at"] += 1
+            continue
+        if any(late_guess(round_, mine["darts"][(e["dart_id"], e["from"])]) for e in row):
+            skipped["hidden tip guessed after the throw"] += 1
             continue
         sizes = set()
         if pline is not None and pline["state"] == "checked":
@@ -623,12 +662,15 @@ def round_view(round_: dict, labels: dict, mapping=None, calibrated_at: float | 
                          and d.get("tip_y") is not None)
             rows.append({
                 **e, "name": d["name"], "own": e["from"] == pid,
+                "late": e["state"] is not None
+                and late_guess(round_, mine["darts"][(e["dart_id"], e["from"])]),
                 "model": [_num(d["tip_x"]), _num(d["tip_y"])] if has_model else None,
                 "check": _check(e["tip"], d, calibrated, used)
                 if has_model and e["tip"] is not None else None,
             })
         pics.append({"picture": pid, "phantom": p["phantom"], "position": p["position"],
                      "state": pline["state"] if pline is not None else None,
+                     "guess_until": guess_until(round_, pid),
                      "old": _old_picture(round_, pid, p["frame"], old_labels, adapted, mine),
                      "darts": rows, "gone": gone[pid]})
     return {"id": round_["id"], "session_id": round_["session_id"], "number": round_["number"],
@@ -731,41 +773,10 @@ class LabelStore:
 
 # -- the queue ---------------------------------------------------------------------------
 
-def _covered(round_: dict) -> list[dict]:
-    """The live darts whose tip was covered, so that their place was guessed (confidence 0)."""
-    return [d for d in round_["darts"] if d["status"] != "deleted"
-            and d.get("geo_confidence") == 0 and d.get("tip_x") is not None]
-
-
-def _covered_left(round_: dict, states: dict) -> list[dict]:
-    """What the covered darts still need, by position: a label, a look at the score, or both.
-
-    ``states`` is ``status(...)["darts"]``. A guessed click never confirms a
-    dart, so a labelled dart stays until its score is reviewed as well.
-    """
-    out = []
-    for d in sorted(_covered(round_), key=lambda x: (_pos(x), x["id"])):
-        state = states.get(d["id"], "no_picture")
-        if state == "no_picture":
-            continue
-        label, check = state not in ("labelled", "excluded"), d["status"] == "unreviewed"
-        if label or check:
-            out.append({"id": d["id"], "position": d["position"], "label": label, "check": check})
-    return out
-
-
-def count_covered(rounds: list[dict], store: LabelStore) -> int:
-    """How many rounds the filter ``covered`` lists."""
-    return sum(1 for r in rounds
-               if _covered(r) and _covered_left(r, store.status_for(r)["darts"]))
-
-
 def queue(rounds: list[dict], store: LabelStore, filter_name: str) -> dict:
     """The rounds with a picture and a dart matching the filter, in the order given.
 
     `unlabelled` lists every round with a picture whose status is not `labelled`.
-    `covered` lists the rounds with a covered dart that still needs a label or a
-    review; each row says which in `covered`.
     `counts.darts` and `counts.labelled` sum `of` and `labelled` over the listed rounds.
     """
     if filter_name not in FILTERS or filter_name == "needs_you":
@@ -774,22 +785,18 @@ def queue(rounds: list[dict], store: LabelStore, filter_name: str) -> dict:
     counts = {"rounds": 0, "darts": 0, "labelled": 0}
     for r in rounds:
         n_pictures = len(pictures(r))
-        if n_pictures == 0 or (filter_name == "covered" and not _covered(r)):
+        if n_pictures == 0:
             continue
         st = store.status_for(r)
-        more = {}
         if filter_name == "unlabelled":
             hit = st["round"] != "labelled"
-        elif filter_name == "covered":
-            hit = _covered_left(r, st["darts"])
-            more = {"covered": hit}
         else:
             hit = any(playlabels.matches(filter_name, d) for d in r["darts"])
         if not hit:
             continue
         out.append({"id": r["id"], "session_id": r["session_id"], "number": r["number"],
                     "pictures": n_pictures, "labelled": st["labelled"], "of": st["of"],
-                    "status": st["round"], **more})
+                    "status": st["round"]})
         counts["rounds"] += 1
         counts["darts"] += st["of"]
         counts["labelled"] += st["labelled"]

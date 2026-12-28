@@ -656,31 +656,6 @@ def test_check_never_raises_even_for_a_bad_tip():
     assert v["pictures"][0]["darts"][0]["check"]["error_px"] is None
 
 
-def test_covered_lists_what_is_left_for_each_covered_dart(tmp_path):
-    def rnd(i, *darts):
-        return {**_round(list(darts)), "id": i, "number": i}
-    def covered(i, pos=1, **kw):
-        return {**_dart(i, pos, tip=(50, 50), **kw), "geo_confidence": 0.0}
-    rounds = [
-        rnd(6, covered(61, status="corrected")),                    # labelled and reviewed: done
-        rnd(5, covered(51, status="unreviewed"), {**_dart(52, 2), "geo_confidence": 0.1}),
-        rnd(4, covered(41, status="deleted"), _dart(42, 1)),        # not a dart
-        rnd(3, covered(31, frame=False)),                           # no picture to label
-        rnd(2, covered(21, status="confirmed")),
-        rnd(1, {**covered(11), "tip_x": None}),                     # typed: no covered tip
-    ]
-    p = _file(tmp_path, {**_line(61, 61, tail="none"), "round_id": 6},
-              {**_line(51, 51, tail="none"), "round_id": 5})
-    store = dl.LabelStore(p, tmp_path / "play_labels.jsonl")
-    got = dl.queue(rounds, store, "covered")
-    assert [(r["id"], r["covered"]) for r in got["rounds"]] == [
-        (5, [{"id": 51, "position": 1, "label": False, "check": True}]),
-        (2, [{"id": 21, "position": 1, "label": True, "check": False}])]
-    assert got["counts"] == {"rounds": 2, "darts": 3, "labelled": 1}
-    assert dl.count_covered(rounds, store) == 2
-    assert all("covered" not in r for r in dl.queue(rounds, store, "all")["rounds"])
-
-
 def test_queue_counts_and_filters(tmp_path):
     r1 = _round([_dart(1, 1), _dart(2, 2)])
     r2 = {**_round([_dart(11, 1, frame=False)]), "id": 2}
@@ -751,6 +726,60 @@ def test_a_deleted_labelled_dart_blocks_its_picture_and_later_ones_until_cleared
     assert [p["picture"] for p in pics] == [1, 2, 3] and not skipped
     pics, skipped = dl.usable_pictures(r, _labels(_line(1, 1), _line(3, 3)))
     assert [p["picture"] for p in pics] == [1, 3] and skipped == {"not looked at": 1}
+
+
+def _guess(dart, picture, after, **kw):
+    """A hidden tip guessed `after` seconds after the picture (taken at 1000 + picture)."""
+    return {**_line(dart, picture, (22, 22, False), **kw), "timestamp": 1000.0 + picture + after}
+
+
+def test_a_guess_made_while_throwing_is_training_data():
+    labels = _labels(_line(1, 1), _guess(2, 2, 300), _line(3, 3))
+    pics, skipped = dl.usable_pictures(_three(), labels)
+    assert [p["picture"] for p in pics] == [1, 2, 3] and not skipped
+
+
+def test_a_guess_made_later_takes_its_pictures_out_of_training():
+    labels = _labels(_line(1, 1), _guess(2, 2, 301), _line(3, 3))
+    pics, skipped = dl.usable_pictures(_three(), labels)
+    assert [p["picture"] for p in pics] == [1]                  # picture 3 inherits the guess
+    assert skipped == {"hidden tip guessed after the throw": 2}
+    # the label stays, and so does the round's status
+    assert dl.status(_three(), labels)["darts"][2] == "tip"
+    # clicked on a later picture where the tip can be seen: that one is good again
+    labels = _labels(_line(1, 1), _guess(2, 2, 301), {**_line(2, 3), "timestamp": 9e9}, _line(3, 3))
+    assert [p["picture"] for p in dl.usable_pictures(_three(), labels)[0]] == [1, 3]
+
+
+def test_a_tip_seen_later_or_a_guessed_tail_does_not_matter():
+    late = {**_line(2, 2, tail=(5, 5, False)), "timestamp": 9e9}
+    assert len(dl.usable_pictures(_three(), _labels(_line(1, 1), late, _line(3, 3)))[0]) == 3
+
+
+def test_a_guess_without_a_time_does_not_count():
+    line = _guess(1, 1, 0)
+    del line["timestamp"]
+    assert dl.late_guess(_three(), line)
+
+
+def test_a_dart_added_days_later_does_not_make_a_guess_live():
+    # dart 2 was added by hand, with a copy of the picture, a day after the round
+    day = 86400.0
+    added = {**_dart(2, 2, status="added"), "model_segment": None, "created_at": 1001.0 + day}
+    r = _round([_dart(1, 1), added])
+    line = {**_guess(2, 2, 0), "timestamp": 1001.0 + day + 60, "taken_at": 1001.0 + day}
+    assert dl.guess_until(r, 2) == 1001.0 + 300
+    assert dl.late_guess(r, line)
+    assert not dl.late_guess(r, {**line, "timestamp": 1001.0 + 290})
+    # nothing the scorer found in the round: its start decides
+    assert dl.guess_until({**r, "started_at": 990.0, "darts": [added]}, 2) == 990.0 + 300
+
+
+def test_round_view_says_which_guesses_are_late():
+    v = dl.round_view(_three(), _labels(_line(1, 1), _guess(2, 2, 301), _guess(3, 3, 10)))
+    assert [[d["late"] for d in p["darts"]] for p in v["pictures"]] == [
+        [False], [False, True], [False, True, False]]
+    assert [p["guess_until"] for p in v["pictures"]] == [1301.0, 1302.0, 1303.0]
 
 
 def test_pictures_before_a_deleted_labelled_dart_stay_usable():

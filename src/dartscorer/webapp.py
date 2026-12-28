@@ -386,13 +386,11 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             sid = None if session == "all" else int(session)
             rounds = rec.label_rounds(sid)
-        # every answer counts the rounds worth a look and those with covered tips:
-        # their chips show it under any filter
+        # every answer counts the rounds worth a look: the chip shows it under any filter
         worth = autolabels.needs_you(rounds, self.server.label_store, self.server.auto_store.lines())
         result = (worth if values["filter"] == "needs_you" else
                   dartlabels.queue(rounds, self.server.label_store, values["filter"]))
         result["counts"]["needs_you"] = len(worth["rounds"])
-        result["counts"]["covered"] = dartlabels.count_covered(rounds, self.server.label_store)
         self._json(200, result)
 
     def _round_labels(self, round_id: int) -> None:

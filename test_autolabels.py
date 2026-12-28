@@ -713,7 +713,7 @@ def test_an_added_dart_that_is_deleted_again_leaves_nothing_short():
 @pytest.mark.parametrize("reasons, listed", [
     (["short"], False),
     (["record", "short"], True),
-    (["hidden", "short"], True),
+    (["hidden", "short"], False),
     (["unsure", "short"], False),
 ])
 def test_short_hides_nothing_from_the_owner(reasons, listed):
@@ -790,9 +790,9 @@ def test_two_spots_ever_proposed_side_by_side_stay_two(distance, first, second):
 
 @pytest.mark.parametrize("reasons, listed", [
     (["record"], True),
-    (["hidden"], True),
-    (["record", "hidden"], True),
-    (["hidden", "unmarked", "unsure"], True),
+    (["hidden"], False),                 # nobody can see it, so long after the throw
+    (["record", "hidden"], False),
+    (["hidden", "unmarked", "unsure"], False),
     (["record", "unsure"], False),       # the tip was not settled
     (["record", "unmarked"], False),
     (["unsure"], False),
@@ -920,15 +920,13 @@ def test_a_dart_added_by_hand_next_to_another_takes_the_round_off(played):
     assert played.listed() == []
 
 
-def test_order_is_newest_round_first_whatever_the_reason(played):
+def test_order_is_newest_round_first_and_a_hidden_tip_is_not_listed(played):
     made = []
-    for reason in ("hidden", "record", "hidden", "record"):
+    for reason in ("record", "hidden", "record"):
         rid, ids = played.round()
         played.line(rid, ids[2], tips=2, reasons=[reason])
         made.append(rid)
-    got = played.list()
-    assert [r["id"] for r in got["rounds"]] == made[::-1]
-    assert [r["reason"] for r in got["rounds"]] == ["record", "hidden", "record", "hidden"]
+    assert played.listed() == [(made[2], "record"), (made[0], "record")]
 
 
 @pytest.mark.parametrize("state", ["open", "labelled"])
@@ -980,7 +978,7 @@ def test_a_hand_added_dart_of_the_picture_needs_a_tip(played):
     assert played.listed() == [(rid, "record")]
 
 
-def test_a_round_with_both_reasons_shows_the_record(played):
+def test_a_round_with_a_hidden_tip_and_a_mismatch_shows_the_mismatch(played):
     rid, ids = played.round()
     played.line(rid, ids[0], reasons=["hidden"])
     played.line(rid, ids[2], tips=2, reasons=["record"])
@@ -989,27 +987,26 @@ def test_a_round_with_both_reasons_shows_the_record(played):
 
 def test_a_round_leaves_when_labelled_or_its_open_pictures_are_skipped(played):
     skipped, ids = played.round()
-    played.line(skipped, ids[0], tips=0, reasons=["hidden"])
-    played.line(skipped, ids[1], tips=1, reasons=["hidden"])
+    played.line(skipped, ids[0], tips=0, reasons=["record"])
+    played.line(skipped, ids[1], tips=1, reasons=["record"])
     labelled, (a, b, gone) = played.round()
-    played.line(labelled, gone, tips=1, reasons=["hidden"])
+    played.line(labelled, gone, tips=1, reasons=["record"])
     played.rec.delete(gone)  # its picture stays, and nobody speaks of it
-    assert played.listed() == [(labelled, "hidden"), (skipped, "hidden")]
+    assert played.listed() == [(labelled, "record"), (skipped, "record")]
 
     played.label(skipped, ids[0], state="excluded")
-    assert played.listed() == [(labelled, "hidden"), (skipped, "hidden")]
+    assert played.listed() == [(labelled, "record"), (skipped, "record")]
     played.label(skipped, ids[1], state="excluded")
-    assert played.listed() == [(labelled, "hidden")]
+    assert played.listed() == [(labelled, "record")]
 
     played.label(labelled, a, a)
-    assert played.listed() == [(labelled, "hidden")]
     played.label(labelled, b, b)
     assert played.listed() == []
 
 
 def test_a_line_for_a_picture_taken_again_is_not_listed(played):
     rid, ids = played.round()
-    played.line(rid, ids[0], reasons=["hidden"])
+    played.line(rid, ids[0], tips=0, reasons=["record"])
     played.auto[ids[0]]["frame"] = "frames/before.jpg"
     assert played.listed() == []
 
@@ -1018,7 +1015,7 @@ def test_the_list_stops_at_30_and_says_how_many_more(played):
     made = []
     for _ in range(33):
         rid, ids = played.round(1)
-        played.line(rid, ids[0], tips=0, reasons=["hidden"])
+        played.line(rid, ids[0], tips=0, reasons=["record"])
         made.append(rid)
     got = played.list()
     assert [r["id"] for r in got["rounds"]] == made[::-1][:30]
@@ -1040,21 +1037,11 @@ def test_a_line_a_persons_word_contradicts_is_not_a_record_case(played, word):
     assert played.listed() == []
 
 
-def test_a_hidden_tip_is_not_listed_where_a_dart_is_said_to_be_gone(played):
-    rid, (a, b, c) = played.round()
-    played.line(rid, c, tips=2, reasons=["hidden"])
-    assert played.listed() == [(rid, "hidden")]
-    dl.save(played.labels, played.rec.label_round(rid), b,
-            {"width": W, "height": H, "picture": None,
-             "darts": [{"dart_id": a, "state": "gone"}]})
-    assert played.listed() == []
-
-
 def test_a_round_whose_only_words_are_an_old_label_is_read_with_them(played):
     rid, (a, b) = played.round(2)
     for picture in (a, b):
-        played.line(rid, picture, tips=0, reasons=["hidden"])
-    assert played.listed() == [(rid, "hidden")]
+        played.line(rid, picture, tips=0, reasons=["record"])
+    assert played.listed() == [(rid, "record")]
     frames = {p["picture"]: p["frame"] for p in dl.pictures(played.rec.label_round(rid))}
     _write(played.labels.with_name("play_labels.jsonl"),
            *[{**_old(p, "excluded"), "round_id": rid, "frame": frames[p]} for p in (a, b)])
@@ -1063,7 +1050,7 @@ def test_a_round_whose_only_words_are_an_old_label_is_read_with_them(played):
 
 def test_a_round_whose_only_word_is_a_cleared_picture_is_read_with_it(played):
     rid, (a,) = played.round(1)
-    played.line(rid, a, tips=0, reasons=["hidden"])
+    played.line(rid, a, tips=0, reasons=["record"])
     played.label(rid, a, state="cleared")
     assert played.listed() == []
 

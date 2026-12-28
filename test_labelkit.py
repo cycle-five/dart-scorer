@@ -536,3 +536,21 @@ def test_another_dart_is_refused_with_a_reason():
 def test_the_kit_offers_another_dart():
     assert '{act: "missed", label: "Another dart here", key: null, edit: true}' in KIT_UI_JS
     assert "missedDart(S.view, p)" in KIT_UI_JS
+
+
+# -- a hidden tip guessed long after the throw ------------------------------------------
+
+@needs_node
+def test_a_late_guess_is_told_that_it_will_not_count():
+    pic = {**_picture(1, []), "guess_until": 1000.0}
+    assert _call(f"lateNotice({json.dumps(pic)}, 1000)") == ""
+    said = _call(f"lateNotice({json.dumps(pic)}, 1000.1)")
+    assert "only be known while you are throwing" in said and "Skip picture" in said
+    assert _call(f"lateNotice({json.dumps(_picture(1, []))}, 5)") == ""
+    late = _picture(1, [{**_pdart(1, 1, _pt(1, 1, False)), "late": True}, _pdart(2)])
+    assert _call(f"draftFor({json.dumps(late)}).map(e => e.late)") == [True, False]
+
+
+def test_the_kit_shows_a_late_guess():
+    assert "lateNotice(picture(), Date.now() / 1000)" in KIT_UI_JS
+    assert 'if (e.late && !e.dirty) row.appendChild(el("div", "lk-dnote", LATE_GUESS));' in KIT_UI_JS

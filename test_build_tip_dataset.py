@@ -374,15 +374,19 @@ def _record_round(tmp_path, n=3):
     return tmp_path / "dartscorer.db", rid
 
 
-def _label(db, picture, tips, seen=True, picture_state=None):
-    """Save one picture's own dart label, as the label page does."""
+def _label(db, picture, tips, seen=True, picture_state=None, after=60):
+    """Save one picture's own dart label, as the label page does, `after` seconds after the throw."""
     from dartscorer import dartlabels, record
 
     round_ = record.read_label_rounds(db)[0]
     body = {"width": 8, "height": 6, "picture": picture_state,
             "darts": [{"dart_id": picture, "state": "labelled",
                        "tip": [tips[0], tips[1], seen], "tail": None}]}
-    dartlabels.save(db.parent / "dart_labels.jsonl", round_, picture, body)
+    path = db.parent / "dart_labels.jsonl"
+    dartlabels.save(path, round_, picture, body)
+    lines = [json.loads(s) for s in path.read_text().splitlines()]
+    lines[-1]["timestamp"] = lines[-1]["taken_at"] + after
+    path.write_text("".join(json.dumps(s) + "\n" for s in lines))
 
 
 def _dart_ids(db):
@@ -431,6 +435,17 @@ def test_no_guessed_drops_only_the_picture_with_the_guessed_tip(tmp_path):
     frames, skipped = _collect(db, guessed=False)
     assert sorted(len(f["darts"]) for f in frames.values()) == [1, 2]
     assert skipped["guessed tip"] == 1
+
+
+def test_a_guess_made_long_after_the_throw_is_left_out(tmp_path):
+    db, _ = _record_round(tmp_path)
+    ids = _dart_ids(db)
+    _label(db, ids[0], (1, 2), after=90000)              # seen: when does not matter
+    _label(db, ids[1], (2, 2))
+    _label(db, ids[2], (4, 2), seen=False, after=301)
+    frames, skipped = _collect(db)
+    assert sorted(len(f["darts"]) for f in frames.values()) == [1, 2]
+    assert skipped["hidden tip guessed after the throw"] == 1
 
 
 def test_an_old_picture_the_new_file_does_not_cover_is_still_used(tmp_path):

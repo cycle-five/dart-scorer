@@ -172,7 +172,6 @@ You can label from three places, and all use the same labelling part:
   | Unsure, was right | flagged unsure, and you confirmed it |
   | Unsure, was wrong | flagged unsure, and you corrected or deleted it |
   | Unlabelled | a round that is not yet fully labelled |
-  | Covered tips | one whose tip was hidden, so the scorer guessed its place, and that still needs a label or a look at its score (the row says which; "Open in History" is where you correct a score) |
   | Worth a look | not by dart: the rounds `autolabel` could not settle and that are worth your time (see below) |
 
   The session picker limits the list to one session. "To do" jumps to the first round in the list that is not fully labelled. "Open in History" opens the round on the history page.
@@ -180,7 +179,7 @@ You can label from three places, and all use the same labelling part:
 To label a round:
 
 1. Click the tip of the first dart: where the steel point enters the board, not the end of the barrel. The lens beside the picture shows the area under the pointer at five times.
-2. Click its tail: the centre of the back end of the flight. If you cannot see the point (a dart hidden behind another dart's flight), Shift+click, or press "Hidden (guess)" first, and place it where it must be; it is stored as guessed. If a tail cannot be placed at all (out of the picture), press "No tail".
+2. Click its tail: the centre of the back end of the flight. If you cannot see the point (a dart hidden behind another dart's flight), Shift+click, or press "Hidden (guess)" first, and place it where it must be; it is stored as guessed. A guess counts for training only within five minutes of the picture, while you still know where the dart went; after that the picture is left out (the label is kept), so press "Skip picture" instead. If a tail cannot be placed at all (out of the picture), press "No tail".
 3. The next dart in the picture becomes the active one; click its row to jump to another. Darts from earlier pictures of the round are drawn in white and carry their labels forward. If a later dart knocked one, press "Moved" on it and click it again on this picture. "Gone" says it is no longer on the board from this picture on, and "Bring back" undoes that. "Redo" takes your points off a dart you just clicked.
 4. "Save and next" (Enter) saves the picture's changes and goes to the next picture, then the next round. After saving, the model's tip is drawn in amber with a line to your click, and a note says how far off it was and warns when your click lands in a different bed than the record says. In this labelling view the model's tip is not shown for a dart until you have saved a label for it (History's own frame drawing still shows the model's tip, as it always has). A picture with no darts of its own (a phantom) saves as "checked" when it is right; an empty picture needs a second deliberate Enter, and then counts as an example of an empty board. "Skip picture" leaves a picture out of training (hand in shot, dart half out).
 5. If the picture shows a dart that is not in the list, the scorer missed it. Press "Another dart here" and type where it is (`miss`, `s20`, `t20`, ...): it is added to the round just before the picture's own dart, and you label it straight away. Without this the picture would count as finished and teach the model that the dart is not there.
@@ -213,7 +212,7 @@ Labels are written to `data/dart_labels.jsonl`, beside the record (beside the da
 `uv run autolabel` labels the play pictures nobody has labelled: the tip model proposes each tip and Claude checks it.
 It needs a Claude account (sign in with `ant auth login`), and it asks before spending, with a limit of $5 a run.
 The dart record and your own labels are not changed.
-Rounds where the scorer and autolabel disagree, or a tip is hidden, are listed on the Label page under "Worth a look".
+Rounds where the scorer and autolabel disagree are listed on the Label page under "Worth a look".
 `build_tip_dataset.py` then adds the automatic pictures to the training set only (`--no-auto` leaves them out). See [docs/autolabel.md](docs/autolabel.md).
 Checking sends pictures of your board (crops and the whole cropped picture, and whoever's hand is in them) to Anthropic; no file name, score or session goes with them.
 

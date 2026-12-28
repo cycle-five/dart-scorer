@@ -178,22 +178,29 @@ def agrees(line: dict, said: dict) -> bool:
     return len(found) == len(tips)
 
 
+def _clicks_count(line: dict, said: dict) -> bool:
+    """Whether every tip the line took from a click is still a person's word there."""
+    clicked = [(t["x"], t["y"]) for t in line["tips"] if t["by"] == "click"]
+    found = _pairs(clicked, said.get(line["picture"]) or [], config.AUTO_SAME_DART_PX)
+    return len(found) == len(clicked)
+
+
 def stands(round_: dict, line: dict, said: dict) -> bool:
     """Whether a current line still decides its picture: not open, not against a
-    person's word, and the record, which may have been edited since, holds nothing
-    against its tips."""
-    return (line["state"] != "open" and agrees(line, said)
+    person's word, not built on a click that no longer counts, and the record, which may
+    have been edited since, holds nothing against its tips."""
+    return (line["state"] != "open" and agrees(line, said) and _clicks_count(line, said)
             and not record_doubts(round_, line["picture"], line["tips"]))
 
 
 def for_the_owner(line: dict) -> bool:
     """Whether an open line is worth the owner's time; the others are dropped silently.
 
-    Yes where the picture is clear and only the record differs, and where a tip was
-    never visible, which only a person can teach.
+    Yes where the picture is clear and only the record differs. Not where a tip was never
+    visible: long after the throw a person can only guess at it too (`dartlabels.late_guess`).
     """
     reasons = [r for r in line["reasons"] if r != "short"]  # which hides nothing
-    return line["state"] == "open" and (reasons == ["record"] or "hidden" in reasons)
+    return line["state"] == "open" and reasons == ["record"]
 
 
 def _right_as_a_round(round_: dict, picture: int, tips: list[dict]) -> bool:
@@ -224,17 +231,14 @@ def _right_as_a_round(round_: dict, picture: int, tips: list[dict]) -> bool:
 
 
 def _owner_reason(round_: dict, line: dict) -> str | None:
-    """Why a current line is worth the owner's time now: "record", "hidden" or None.
+    """Why a current line is worth the owner's time now: "record" or None.
 
     The record is asked again, as it may have been edited since the run. Only its
     "record" doubt counts ("unsure" alone leaves nothing for the owner to fix), and
     not where the round as a whole is right (`_right_as_a_round`).
     """
-    if line["state"] == "open":
-        if not for_the_owner(line):
-            return None
-        if "hidden" in line["reasons"]:
-            return "hidden"
+    if line["state"] == "open" and not for_the_owner(line):
+        return None
     if ("record" not in record_doubts(round_, line["picture"], line["tips"])
             or _right_as_a_round(round_, line["picture"], line["tips"])):
         return None
@@ -367,11 +371,14 @@ def cluster(order: list[int], proposals: dict[int, list[tuple]],
 def known_tips(round_: dict, new: dict, old: dict) -> dict[int, list[tuple]]:
     """Per picture, (x, y, seen, from_picture) of every dart a person's label puts there.
 
-    `from_picture` is the one the click was made on.
+    `from_picture` is the one the click was made on. A hidden tip guessed long after the
+    throw (`dartlabels.late_guess`) says nothing about where the dart is, and is left out.
     """
-    resolved = dartlabels.resolve(round_, dartlabels.labels_for_round(round_, new, old))
+    labels = dartlabels.labels_for_round(round_, new, old)
+    late = dartlabels.late_guesses(round_, labels)
+    resolved = dartlabels.resolve(round_, labels)
     return {picture: [(r["tip"]["x"], r["tip"]["y"], r["tip"]["seen"], r["from"])
-                      for r in rows if r["tip"] is not None]
+                      for r in rows if r["tip"] is not None and (r["dart_id"], r["from"]) not in late]
             for picture, rows in resolved.items()}
 
 

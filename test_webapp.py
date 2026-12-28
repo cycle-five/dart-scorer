@@ -552,7 +552,7 @@ def test_label_rounds_lists_the_round(server):
     status, body = get(_rounds_url(server, "filter=all&session=all"))
     assert status == 200 and len(body["rounds"]) == 1
     assert body["rounds"][0] == one
-    assert body["counts"] == {"rounds": 1, "darts": 1, "labelled": 0, "needs_you": 0, "covered": 0}
+    assert body["counts"] == {"rounds": 1, "darts": 1, "labelled": 0, "needs_you": 0}
     status, body = get(_rounds_url(server, "filter=unsure&session=all"))
     assert status == 200 and len(body["rounds"]) == 1
     status, body = get(_rounds_url(server, "filter=wrong&session=1"))
@@ -576,12 +576,12 @@ def _auto_line(server, reasons, tips=()):
 
 def test_queue_route_needs_you(server):
     before = get(server.base + "/api/version")[1]["version"]
-    _auto_line(server, ["hidden"])
+    _auto_line(server, ["record"])
     assert get(server.base + "/api/version")[1]["version"] != before
     status, body = get(_rounds_url(server, "filter=needs_you&session=all"))
     assert status == 200 and body["filter"] == "needs_you" and body["more"] == 0
-    assert [(r["id"], r["reason"]) for r in body["rounds"]] == [(1, "hidden")]
-    assert body["counts"] == {"rounds": 1, "darts": 1, "labelled": 0, "needs_you": 1, "covered": 0}
+    assert [(r["id"], r["reason"]) for r in body["rounds"]] == [(1, "record")]
+    assert body["counts"] == {"rounds": 1, "darts": 1, "labelled": 0, "needs_you": 1}
     for query in ("filter=all&session=all", "filter=wrong&session=1"):
         assert get(_rounds_url(server, query))[1]["counts"]["needs_you"] == 1
     with closing(Record(server.db)) as rec:
@@ -611,16 +611,6 @@ def test_add_a_dart_from_a_picture_refuses(server, extra):
     status, body = post(server.base + "/api/rounds/1/darts", {"segment": "m", **extra})
     assert status == 400 and body["error"]
     assert get(server.base + "/api/sessions/1")[1]["rounds"] == before["rounds"]
-
-
-def test_queue_route_covered(server):
-    with closing(sqlite3.connect(server.db)) as db, db:
-        db.execute("UPDATE darts SET geo_confidence = 0 WHERE id = 1")
-    status, body = get(_rounds_url(server, "filter=covered&session=all"))
-    assert status == 200 and body["filter"] == "covered"
-    assert [r["covered"] for r in body["rounds"]] == [[{"id": 1, "position": 1, "label": True, "check": True}]]
-    for query in ("filter=all&session=all", "filter=needs_you&session=all"):
-        assert get(_rounds_url(server, query))[1]["counts"]["covered"] == 1
 
 
 @pytest.mark.parametrize("there", [False, True], ids=["no file", "a file that cannot be read"])
