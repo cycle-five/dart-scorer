@@ -13,6 +13,69 @@ from dartscorer import config
 
 LENS_SCALE_PX = 500.0  # radius unit for the lens term, keeps k1 well scaled
 
+# Where wire i sits when the wires are evenly spaced, degrees clockwise from the
+# top: between SECTOR_ORDER[i] and the next number. The last entry closes the circle.
+_EVEN_EDGES = config.SECTOR_SPAN_DEG * np.arange(config.NUM_SECTORS + 1)
+_EVEN_WIRES = config.SECTOR_BOUNDARY_OFFSET + _EVEN_EDGES[:-1]
+
+
+def wire_angles(wires, r):
+    """Angles of the board's real number wires at radii `r` mm.
+
+    `wires` is (20, 2): row (c, a) puts wire i `c + a * r` mm clockwise of its
+    evenly spaced place. Inside the outer bull and beyond the double ring the
+    angle is that of the nearest of those two radii.
+
+    Returns (N, 20) degrees for (N,) radii, not reduced modulo 360.
+    """
+    rr = np.clip(np.asarray(r, dtype=np.float64).reshape(-1, 1),
+                 config.OUTER_BULL_RADIUS, config.DOUBLE_OUTER_RADIUS)
+    return _EVEN_WIRES + np.degrees((wires[:, 0] + wires[:, 1] * rr) / rr)
+
+
+def wires_problem(wires):
+    """Why `wires` cannot be used, or "" when they can."""
+    wires = np.asarray(wires, dtype=np.float64)
+    if wires.shape != (config.NUM_SECTORS, 2):
+        return f"wires must be a ({config.NUM_SECTORS}, 2) array, not {wires.shape}"
+    if not np.all(np.isfinite(wires)):
+        return "wires are not all finite"
+    # A bed's width is linear in 1 / r, so the two ends cover every radius between.
+    real = wire_angles(wires, [config.OUTER_BULL_RADIUS, config.DOUBLE_OUTER_RADIUS])
+    widths = np.diff(np.c_[real, real[:, 0] + 360.0], axis=1)
+    if not np.all(widths > 0):
+        return "two wires cross"
+    return ""
+
+
+def _turn_about_bull(pts, wires, to_even):
+    """Turn (N, 2) board points about the bull, keeping each radius.
+
+    With `to_even`, real wires land on evenly spaced ones; without it, the
+    reverse. Between two wires the angle moves in proportion.
+    """
+    cx, cy = config.CANONICAL_CENTER
+    dx, dy = pts[:, 0] - cx, pts[:, 1] - cy
+    r = np.hypot(dx, dy)
+    theta = np.degrees(np.arctan2(dx, -dy))
+
+    real = wire_angles(wires, r)
+    first = real[:, 0]
+    real_edges = np.c_[real - first[:, None], np.full(len(r), 360.0)]
+    even_edges = np.broadcast_to(_EVEN_EDGES, real_edges.shape)
+    even_first = np.full(len(r), _EVEN_WIRES[0])
+    if to_even:
+        src, src_first, dst, dst_first = real_edges, first, even_edges, even_first
+    else:
+        src, src_first, dst, dst_first = even_edges, even_first, real_edges, first
+
+    rel = (theta - src_first) % 360.0
+    k = np.clip((src <= rel[:, None]).sum(axis=1) - 1, 0, config.NUM_SECTORS - 1)
+    row = np.arange(len(r))
+    part = (rel - src[row, k]) / (src[row, k + 1] - src[row, k])
+    turned = np.radians(dst_first + dst[row, k] + part * (dst[row, k + 1] - dst[row, k]))
+    return np.c_[cx + r * np.sin(turned), cy - r * np.cos(turned)]
+
 
 class BoardMapping:
     """Camera pixel <-> board mapping: one radial lens term, then a homography.
@@ -23,15 +86,32 @@ class BoardMapping:
     one way and the outer double wire ~0.9 mm the other. One radial term
     (k1) about the lens centre removes that.
 
+    A real board's number wires are not quite evenly spaced. Given `wires` (see
+    wire_angles), the mapping also turns each point a little about the bull, so
+    that the real wires land on evenly spaced ones and scoring stays simple.
+    Board coordinates are then places on an ideal board; radii are unchanged.
+
     Anything that takes a "homography" in this package accepts either a 3x3
     array or a BoardMapping.
     """
 
-    def __init__(self, homography, k1=0.0, lens_center=(0.0, 0.0)):
+    def __init__(self, homography, k1=0.0, lens_center=(0.0, 0.0), wires=None):
         self.H = np.asarray(homography, dtype=np.float64)
         self.k1 = float(k1)
         self.lens_center = (float(lens_center[0]), float(lens_center[1]))
         self._H_inv = np.linalg.inv(self.H)
+        if wires is not None:
+            wires = np.array(wires, dtype=np.float64)
+            problem = wires_problem(wires)
+            if problem:
+                raise ValueError(problem)
+        self.wires = wires
+
+    def without_wires(self):
+        """The same mapping with evenly spaced wires."""
+        if self.wires is None:
+            return self
+        return BoardMapping(self.H, self.k1, self.lens_center)
 
     def undistort(self, pts):
         """Remove lens distortion from an (N, 2) array of pixel points."""
@@ -60,11 +140,16 @@ class BoardMapping:
         """Map (N, 2) camera pixels to (N, 2) board coordinates (mm)."""
         u = self.undistort(pts)
         x = np.c_[u, np.ones(len(u))] @ self.H.T
-        return x[:, :2] / x[:, 2:3]
+        board = x[:, :2] / x[:, 2:3]
+        if self.wires is None:
+            return board
+        return _turn_about_bull(board, self.wires, to_even=True)
 
     def to_image_many(self, pts):
         """Map (N, 2) board coordinates (mm) to (N, 2) camera pixels."""
         pts = np.asarray(pts, dtype=np.float64).reshape(-1, 2)
+        if self.wires is not None:
+            pts = _turn_about_bull(pts, self.wires, to_even=False)
         x = np.c_[pts, np.ones(len(pts))] @ self._H_inv.T
         return self.distort(x[:, :2] / x[:, 2:3])
 
@@ -88,7 +173,8 @@ def load_board_mapping(path=None):
     """Load the saved board calibration, or None if there is none.
 
     Files written before the lens term existed load with k1 = 0, i.e. as the
-    plain homography they always were.
+    plain homography they always were. Files with no number wires, or damaged
+    ones, load with evenly spaced wires.
     """
     path = config.BOARD_HOMOGRAPHY_PATH if path is None else path
     if not path.exists():
@@ -96,7 +182,13 @@ def load_board_mapping(path=None):
     data = np.load(str(path), allow_pickle=False)
     k1 = float(data["lens_k1"]) if "lens_k1" in data.files else 0.0
     center = data["lens_center"] if "lens_center" in data.files else (0.0, 0.0)
-    return BoardMapping(data["homography"], k1, center)
+    mapping = BoardMapping(data["homography"], k1, center)
+    if "wire_offsets" not in data.files:
+        return mapping
+    try:
+        return BoardMapping(mapping.H, k1, center, wires=data["wire_offsets"])
+    except (TypeError, ValueError):
+        return mapping
 
 
 def apply_homography(point, homography):
