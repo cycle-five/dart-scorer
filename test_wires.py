@@ -6,8 +6,8 @@ import cv2
 import numpy as np
 import pytest
 
-from dartscorer import board, boardfit, boardfx, config, live
-from test_boardfit import true_mapping
+from dartscorer import board, boardfit, boardfx, calibrate, config, live
+from test_boardfit import click_calibration, render_board, true_mapping
 
 C = np.array(config.CANONICAL_CENTER, dtype=float)
 PROBE_R = (20.0, 60.0, 103.0, 135.0, 166.0)
@@ -152,7 +152,10 @@ def test_files_with_and_without_wires_load(tmp_path):
     base = dict(homography=m.H, lens_k1=m.k1, lens_center=np.array(m.lens_center))
     nan = uneven_wires()
     nan[0, 0] = np.nan
-    cases = {"good": uneven_wires(), "none": None, "shape": np.zeros((3, 2)), "nan": nan}
+    crossed = np.zeros((20, 2))
+    crossed[3, 0], crossed[4, 0] = 3.0, -3.0
+    cases = {"good": uneven_wires(), "none": None, "shape": np.zeros((3, 2)), "nan": nan,
+             "crossed": crossed}
     for name, wires in cases.items():
         path = tmp_path / f"{name}.npz"
         extra = {} if wires is None else {"wire_offsets": wires}
@@ -168,3 +171,183 @@ def test_files_with_and_without_wires_load(tmp_path):
 def test_the_head_on_view_ignores_wires():
     m = wired()
     assert live._flat(m, 1.5) == live._flat(m.without_wires(), 1.5)
+
+
+# --- measuring the wires ----------------------------------------------------
+
+PROBES = np.array(boardfit.WIRE_PROBE_RADII_MM, dtype=float)
+
+
+def painted(wires):
+    """A mapping to paint with. The wires are set unchecked, so a test can paint
+    a board that the mapping itself would refuse (they cross inside the bull)."""
+    m = true_mapping()
+    m.wires = np.asarray(wires, dtype=float)
+    return m
+
+
+def offsets_mm(wires):
+    return wires[:, :1] + wires[:, 1:] * PROBES
+
+
+def wire_name(i):
+    return f"{config.SECTOR_ORDER[i]}/{config.SECTOR_ORDER[(i + 1) % 20]}"
+
+
+def measure(img):
+    return boardfit.measure_wires(img, true_mapping())
+
+
+def paint_where(img, mask_of, grey):
+    """Paint grey the pixels whose true board (radius, angle) pass `mask_of`."""
+    h, w = img.shape[:2]
+    ys, xs = np.mgrid[0:h, 0:w]
+    b = true_mapping().to_board_many(np.c_[xs.ravel(), ys.ravel()].astype(float))
+    theta = np.degrees(np.arctan2(b[:, 0] - C[0], -(b[:, 1] - C[1]))) % 360
+    img[mask_of(radius(b), theta).reshape(h, w)] = grey
+
+
+def test_wires_are_measured():
+    truth = uneven_wires()
+    wires, rep = measure(render_board(wired()))
+    assert rep["ok"] and rep["reason"] == ""
+    error = np.abs(offsets_mm(wires) - offsets_mm(truth))
+    assert error.max() < 0.3
+    assert 0 <= rep["rms_mm"] < 0.3
+    worst = int(np.abs(offsets_mm(truth)).max(axis=1).argmax())
+    assert rep["largest_wire"] == wire_name(worst)
+    largest = offsets_mm(truth)[worst]
+    assert rep["largest_mm"] == pytest.approx(largest[np.abs(largest).argmax()], abs=0.3)
+
+
+def test_an_even_board_measures_even():
+    wires, rep = measure(render_board(true_mapping()))
+    assert rep["ok"], rep["reason"]
+    assert np.abs(offsets_mm(wires)).max() < 0.3
+
+
+def test_measuring_ignores_wires_already_there():
+    img = render_board(wired())
+    plain, _ = boardfit.measure_wires(img, true_mapping())
+    again, _ = boardfit.measure_wires(img, wired())
+    assert np.array_equal(plain, again)
+
+
+def test_a_smudge_does_not_pull_a_wire():
+    truth = uneven_wires()
+    m = wired()
+    img = render_board(m)
+    centre = m.without_wires().to_image(beside_wire(5, 115.0, 1.5))
+    edge = m.without_wires().to_image(beside_wire(5, 115.0, 4.5))
+    cv2.circle(img, tuple(int(round(v)) for v in centre),
+               int(round(math.dist(centre, edge))), (120, 120, 120), -1)
+    wires, rep = measure(img)
+    assert rep["ok"], rep["reason"]
+    assert np.abs(offsets_mm(wires) - offsets_mm(truth))[5].max() < 0.3
+
+
+def one_wire_moved():
+    wires = np.zeros((20, 2))
+    wires[14, 0] = 6.0
+    return render_board(painted(wires)), ""
+
+
+def thin_bed():
+    wires = np.zeros((20, 2))
+    wires[3, 0], wires[4, 0] = 2.6, -2.6
+    return render_board(painted(wires)), "bed 13: "
+
+
+def flat_wedge():
+    img = render_board(true_mapping())
+    paint_where(img, lambda r, t: (r < 170) & (np.abs(t - (9 + 18 * 16)) < 8), (120, 120, 120))
+    return img, "14/9: only "
+
+
+def no_black():
+    img = render_board(true_mapping())
+    img[(img == (40, 40, 40)).all(axis=2)] = (190, 215, 225)
+    return img, "20/1: only "
+
+
+@pytest.mark.parametrize("case", [flat_wedge, no_black, one_wire_moved, thin_bed])
+def test_refused_and_named(case):
+    img, start = case()
+    wires, rep = measure(img)
+    assert wires is None and not rep["ok"]
+    assert rep["reason"] and rep["reason"].startswith(start), rep["reason"]
+
+
+# --- calibration saves them --------------------------------------------------
+
+@pytest.fixture
+def calibration_path(tmp_path, monkeypatch):
+    path = tmp_path / "board_homography.npz"
+    monkeypatch.setattr(config, "BOARD_HOMOGRAPHY_PATH", path)
+    monkeypatch.setattr(calibrate, "load_crop_roi", lambda: None)
+    monkeypatch.setattr(calibrate, "load_crop_rotation", lambda: 0)
+    return path
+
+
+def write_click_calibration(path, **extra):
+    clicks, _, H = click_calibration(true_mapping(), noise_px=2.0)
+    np.savez(path, homography=H, click_points=clicks, scale_factor=1.0, **extra)
+
+
+def auto(path, img, **extra):
+    np.savez(path, homography=np.eye(3), **extra)
+    return calibrate.auto_calibrate_board(img)
+
+
+def refine(path, img, **extra):
+    write_click_calibration(path, **extra)
+    return calibrate.refine_saved_calibration(img)
+
+
+def check_saved_wires(path, out):
+    assert "Number wires: measured, largest offset" in out
+    data = np.load(path)
+    assert data["wire_offsets"].shape == (20, 2) and float(data["wire_rms_mm"]) < 0.3
+    loaded = board.load_board_mapping(path)
+    bare = true_mapping()
+    for i in range(20):
+        true_points = np.array([beside_wire(i, r, 0.0) for r in PROBES])
+        even = np.array([at(r, 9 + 18 * i) for r in PROBES])
+        found = loaded.to_board_many(bare.to_image_many(true_points))
+        assert np.linalg.norm(found - even, axis=1).max() < 0.4, wire_name(i)
+
+
+def test_auto_calibration_saves_the_wires(calibration_path, capsys):
+    assert auto(calibration_path, render_board(wired()))
+    check_saved_wires(calibration_path, capsys.readouterr().out)
+
+
+def test_refine_saves_the_wires(calibration_path, capsys):
+    assert refine(calibration_path, render_board(wired()))
+    check_saved_wires(calibration_path, capsys.readouterr().out)
+
+
+OLD_WIRES = dict(wire_offsets=np.ones((20, 2)), wire_rms_mm=0.1)
+
+
+@pytest.mark.parametrize("calibration", [auto, refine])
+def test_old_wires_are_not_kept(calibration_path, monkeypatch, capsys, calibration):
+    refusal = {"ok": False, "reason": "14/9: only 4 of 10 points"}
+    monkeypatch.setattr(boardfit, "measure_wires", lambda *a: (None, refusal))
+    assert calibration(calibration_path, render_board(wired()), **OLD_WIRES)
+    assert not {"wire_offsets", "wire_rms_mm"} & set(np.load(calibration_path).files)
+    assert ("Number wires: not measured (14/9: only 4 of 10 points). "
+            "Evenly spaced wires are used.\n") in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("calibration", [auto, refine])
+def test_a_crash_while_measuring_does_not_lose_the_calibration(
+        calibration_path, monkeypatch, capsys, calibration):
+    def boom(*args):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(boardfit, "measure_wires", boom)
+    assert calibration(calibration_path, render_board(wired()), **OLD_WIRES)
+    assert not {"wire_offsets", "wire_rms_mm"} & set(np.load(calibration_path).files)
+    assert board.load_board_mapping(calibration_path).wires is None
+    assert ("Number wires: not measured (boom). Evenly spaced wires are used."
+            in capsys.readouterr().out)

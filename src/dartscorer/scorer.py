@@ -212,6 +212,10 @@ def main():
     homography = load_board_mapping()
     if homography is not None:
         print(f"Board calibration loaded (lens k1={homography.k1:+.4f}).")
+        if homography.wires is not None:
+            print("Number wires: as measured on the board.")
+        else:
+            print("Number wires: evenly spaced (uv run calibrate --auto measures them).")
     else:
         print("WARNING: No board calibration found. Scoring will not work.")
         print("Run: uv run calibrate --auto")

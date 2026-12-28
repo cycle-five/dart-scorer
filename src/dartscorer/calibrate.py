@@ -605,6 +605,22 @@ def _baseline_for(image_bgr, mapping):
         return {}
 
 
+def _wire_fields(image_bgr, mapping):
+    """The number wires to store with a calibration; {} if they cannot be measured."""
+    try:
+        from dartscorer import boardfit
+        wires, report = boardfit.measure_wires(image_bgr, mapping)
+        if wires is not None:
+            print(f"Number wires: measured, largest offset {abs(report['largest_mm']):.1f} mm "
+                  f"({report['largest_wire']})")
+            return {"wire_offsets": wires, "wire_rms_mm": report["rms_mm"]}
+        reason = report["reason"]
+    except Exception as e:
+        reason = e
+    print(f"Number wires: not measured ({reason}). Evenly spaced wires are used.")
+    return {}
+
+
 def refine_saved_calibration(image_bgr):
     """Refine the saved board calibration from an image of the EMPTY board.
 
@@ -636,12 +652,13 @@ def refine_saved_calibration(image_bgr):
         return False
 
     baseline = _baseline_for(image_bgr, mapping)    # slow: measure before moving the file aside
+    wires = _wire_fields(image_bgr, mapping)
     backup = _backup_calibration(path)
-    for key in [k for k in data if k.startswith("baseline_")]:
-        del data[key]          # an old baseline never outlives the picture it described
+    for key in [k for k in data if k.startswith(("baseline_", "wire_"))]:
+        del data[key]          # these never outlive the picture they were measured on
     data.update(click_homography=np.asarray(start), homography=mapping.H,
                 lens_k1=mapping.k1, lens_center=np.array(mapping.lens_center),
-                ring_rms_mm=rep["rms_after"], **baseline)
+                ring_rms_mm=rep["rms_after"], **baseline, **wires)
     np.savez(str(path), **data)
     print(f"Ring refinement: {rep['n_points']} edge points. Ring error "
           f"{rep['rms_before']:.2f} mm -> {rep['rms_after']:.2f} mm rms "
@@ -683,6 +700,7 @@ def auto_calibrate_board(image_bgr):
     path = config.BOARD_HOMOGRAPHY_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     baseline = _baseline_for(image_bgr, mapping)    # slow: measure before moving the file aside
+    wires = _wire_fields(image_bgr, mapping)
     backup = _backup_calibration(path) if path.exists() else None
     targets = np.array(_compute_canonical_destinations(1.0))
     outline = mapping.to_image_many(targets)  # where the bull and outer wire are in the picture
@@ -694,7 +712,7 @@ def auto_calibrate_board(image_bgr):
              ellipse_center=outline[0], click_points=outline, scale_factor=1.0,
              board_roi=np.array([lo[0], lo[1], hi[0], hi[1]], dtype=np.int32),
              ring_rms_mm=rep["rms_after"], auto=True,
-             **baseline)
+             **baseline, **wires)
     print(f"Automatic calibration: {rep['n_points']} ring edge points, ring error "
           f"{rep['rms_after']:.2f} mm rms (worst {rep['worst_after']:.1f} mm), "
           f"lens k1={mapping.k1:+.4f}, 20 is {rep['tilt_deg']:+.1f} degrees from straight up")

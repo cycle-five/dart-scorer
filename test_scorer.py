@@ -164,7 +164,7 @@ def stand_in_models(tmp_path, monkeypatch, models, now):
 
 def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
              end=END, refresh=0, pixels=None, check=None, hubs=None, browser=None,
-             models=None):
+             models=None, mapping=None):
     """Drive the real scorer.main() with nothing real behind it.
 
     frames(i) lists the detections in frame i, keys maps a frame number to the
@@ -176,8 +176,9 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
     in for the picture check (None: --no-picture-check). `browser` (a list, with
     `hubs`) lets the scorer open the browser and collects the addresses. With
     `models` (a StandIns) the real YOLODartDetector runs on its two stand-in
-    models and a board mapping, and `frames` is not used. Returns (the record's rounds, oldest first,
-    and the texts drawn on the window).
+    models and a board mapping, and `frames` is not used. `mapping` is the board
+    calibration the scorer loads without `models` (none by default). Returns
+    (the record's rounds, oldest first, and the texts drawn on the window).
     """
     keys = {i: ord(k) if isinstance(k, str) else k for i, k in keys.items()}
     texts, now = [], [-1]
@@ -230,7 +231,7 @@ def run_loop(tmp_path, monkeypatch, frames, keys, extra_args=(), on_frame=None,
                         ("ROUND_PICTURE_STILL_SECONDS", 0.0)):
         monkeypatch.setattr(config, name, value)
     if models is None:
-        monkeypatch.setattr(board, "load_board_mapping", lambda *a: None)
+        monkeypatch.setattr(board, "load_board_mapping", lambda *a: mapping)
         monkeypatch.setattr(scorer, "YOLODartDetector", Detector)
     else:
         stand_in_models(tmp_path, monkeypatch, models, now)
@@ -684,3 +685,13 @@ def test_the_start_up_lines_name_every_overlay_page(tmp_path, monkeypatch, capsy
     lines = capsys.readouterr().out.splitlines()
     assert f"Overlay: {url}overlay   scoreboard: {url}overlay/score" in lines
     assert f"Neon board: {url}overlay/neon" in lines
+
+
+@pytest.mark.parametrize("wires, line", [
+    (np.zeros((20, 2)), "Number wires: as measured on the board."),
+    (None, "Number wires: evenly spaced (uv run calibrate --auto measures them)."),
+])
+def test_start_up_says_which_number_wires_are_used(tmp_path, monkeypatch, capsys, wires, line):
+    mapping = board.BoardMapping(np.eye(3), wires=wires)
+    run_loop(tmp_path, monkeypatch, lambda i: [], {}, end=1, mapping=mapping)
+    assert f"{line}\n" in capsys.readouterr().out
