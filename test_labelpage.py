@@ -132,9 +132,10 @@ setTimeout(() => {
 """
 
 
-def _run_page(tmp_path, search, rounds=(), needs_you=0, more=None):
+def _run_page(tmp_path, search, rounds=(), needs_you=0, more=None, covered=0, then=""):
     answer = {"filter": "x", "rounds": list(rounds),
-              "counts": {"rounds": len(rounds), "darts": 0, "labelled": 0, "needs_you": needs_you}}
+              "counts": {"rounds": len(rounds), "darts": 0, "labelled": 0, "needs_you": needs_you,
+                         "covered": covered}}
     if more is not None:
         answer["more"] = more
     f = tmp_path / "page.js"
@@ -143,7 +144,7 @@ def _run_page(tmp_path, search, rounds=(), needs_you=0, more=None):
                  + _DOM + KIT_SCRIPT
                  + "\nLabelKit.mount = (box, o) => { mounted.push(o.roundId); "
                    "return {destroy() {}, leave: go => go(), hasUnsaved: () => false}; };\n"
-                 + LABEL_PAGE_JS + _REPORT)
+                 + LABEL_PAGE_JS + "\nsetTimeout(() => {" + then + "}, 10);\n" + _REPORT)
     out = subprocess.run([NODE, str(f)], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
@@ -180,6 +181,29 @@ def test_page_lists_why_each_round_is_worth_a_look(tmp_path):
         ["round 20", "labelled", "0 / 3"],
         "and 41 more"]
     assert got["mounted"] == [13]
+
+
+@needs_node
+def test_page_says_what_each_covered_dart_needs(tmp_path):
+    def left(i, position, label, check):
+        return {"id": i, "position": position, "label": label, "check": check}
+    rows = [_row(33, covered=[left(1, 3, True, True)]),
+            _row(29, covered=[left(2, 2, False, True), left(3, 3, True, False)])]
+    got = _run_page(tmp_path, "?filter=covered", rows, covered=35)
+    assert got["on"] == ["Covered tips 35"]
+    assert got["rows"] == [
+        ["round 33", "dart 3: label it, check the score", "0 / 3"],
+        ["round 29", "dart 2: check the score; dart 3: label it", "0 / 3"]]
+
+
+@needs_node
+def test_a_saved_label_leaves_only_the_score_to_check(tmp_path):
+    rows = [_row(33, covered=[{"id": 1, "position": 3, "label": True, "check": True}])]
+    after = """
+onSaved({id: 33, status: {round: "partial", labelled: 1, of: 3, darts: {1: "labelled"}}});
+"""
+    got = _run_page(tmp_path, "?filter=covered", rows, covered=1, then=after)
+    assert got["rows"] == [["round 33", "dart 3: check the score", "1 / 3"]]
 
 
 @needs_node

@@ -172,6 +172,7 @@ You can label from three places, and all use the same labelling part:
   | Unsure, was right | flagged unsure, and you confirmed it |
   | Unsure, was wrong | flagged unsure, and you corrected or deleted it |
   | Unlabelled | a round that is not yet fully labelled |
+  | Covered tips | one whose tip was hidden, so the scorer guessed its place, and that still needs a label or a look at its score (the row says which; "Open in History" is where you correct a score) |
   | Worth a look | not by dart: the rounds `autolabel` could not settle and that are worth your time (see below) |
 
   The session picker limits the list to one session. "To do" jumps to the first round in the list that is not fully labelled. "Open in History" opens the round on the history page.
