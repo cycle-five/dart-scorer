@@ -142,8 +142,11 @@ def _flat(mapping, px_per_mm: float) -> dict | None:
     square `size` pixels wide, centred on the bull, 20 straight up.
 
     Fitted to the whole mapping over the board's face, so it also takes up as
-    much of the lens term as one homography can.
+    much of the lens term as one homography can. Number wires are left out: this
+    straightens a picture and must not lean towards uneven wires.
     """
+    if hasattr(mapping, "without_wires"):
+        mapping = mapping.without_wires()
     half = config.OVERLAY_BOARD_EDGE_MM + config.OVERLAY_EDGE_FEATHER_MM
     size = int(round(2 * half * px_per_mm))
     if size < 2:

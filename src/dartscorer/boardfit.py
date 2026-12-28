@@ -18,7 +18,7 @@ import cv2
 from scipy.optimize import least_squares
 
 from dartscorer import config
-from dartscorer.board import BoardMapping, as_mapping
+from dartscorer.board import BoardMapping, as_mapping, wire_angles
 
 RINGS_MM = (
     (config.TRIPLE_INNER_RADIUS, config.TRIPLE_OUTER_RADIUS),
@@ -366,3 +366,127 @@ def auto_calibrate(image_bgr, lens_center):
         return None, report
     report["ok"] = True
     return mapping, report
+
+
+# ---------------------------------------------------------------------------
+# The number wires
+# ---------------------------------------------------------------------------
+
+WIRE_PROBE_RADII_MM = (30, 45, 60, 75, 90, 115, 125, 135, 145, 155)  # single beds
+WIRE_SEARCH_MM = 9.0       # how far either side of the even place to look,
+WIRE_SEARCH_DEG = 6.5      # but never further than this
+WIRE_SAMPLES = 161
+WIRE_BED_SAMPLES = 35      # samples at each end of an arc that give a bed's grey
+MIN_WIRE_CONTRAST = 35.0   # grey step that counts as black against cream
+MIN_WIRE_POINTS = 6
+WIRE_OUTLIER_MM = 1.0      # a point further than this from its line is dropped
+MAX_WIRE_RMS_MM = 0.5
+MAX_WIRE_OFFSET_MM = 5.0
+MIN_BED_DEG = 9.0
+
+
+def _wire_points(gray, mapping, i):
+    """Where wire i is seen: (radii_mm, offsets_mm clockwise of its even place).
+
+    On an arc at each probe radius, the place nearest the even one where the
+    grey passes the middle between the two beds.
+    """
+    h, w = gray.shape
+    cx, cy = config.CANONICAL_CENTER
+    even = config.SECTOR_BOUNDARY_OFFSET + config.SECTOR_SPAN_DEG * i
+    # SECTOR_ORDER[0] is black and the colours alternate: +1 where grey rises clockwise.
+    rises = 1.0 if i % 2 == 0 else -1.0
+    radii, offsets = [], []
+    for r in WIRE_PROBE_RADII_MM:
+        half = min(WIRE_SEARCH_DEG, np.degrees(WIRE_SEARCH_MM / r))
+        turn = np.linspace(-half, half, WIRE_SAMPLES)
+        th = np.radians(even + turn)
+        img = mapping.to_image_many(np.stack([cx + r * np.sin(th), cy - r * np.cos(th)], 1)).astype(np.float32)
+        if img[:, 0].min() < 0 or img[:, 1].min() < 0 or img[:, 0].max() > w - 1 or img[:, 1].max() > h - 1:
+            continue
+        v = cv2.remap(gray, img[:, 0].reshape(-1, 1), img[:, 1].reshape(-1, 1), cv2.INTER_LINEAR).ravel()
+        before, after = np.median(v[:WIRE_BED_SAMPLES]), np.median(v[-WIRE_BED_SAMPLES:])
+        if rises * (after - before) < MIN_WIRE_CONTRAST:
+            continue
+        s = v - (before + after) / 2
+        k = np.flatnonzero((s[:-1] < 0) != (s[1:] < 0))
+        if not len(k):
+            continue
+        cross = turn[k] + (turn[k + 1] - turn[k]) * s[k] / (s[k] - s[k + 1])
+        radii.append(r)
+        offsets.append(r * np.radians(cross[np.abs(cross).argmin()]))
+    return np.array(radii, dtype=np.float64), np.array(offsets, dtype=np.float64)
+
+
+def _fit_wire(radii, offsets):
+    """A robust line offset = c + a * r through one wire's points.
+
+    Returns (line, residuals in mm of the points kept).
+    """
+    def fit(r, off):
+        return least_squares(lambda x: x[0] + x[1] * r - off, [np.median(off), 0.0],
+                             loss="soft_l1", f_scale=0.3).x
+
+    if len(radii) < MIN_WIRE_POINTS:
+        return None, offsets
+    line = fit(radii, offsets)
+    keep = np.abs(line[0] + line[1] * radii - offsets) <= WIRE_OUTLIER_MM
+    radii, offsets = radii[keep], offsets[keep]
+    if len(radii) < MIN_WIRE_POINTS:
+        return None, offsets
+    line = fit(radii, offsets)
+    return line, line[0] + line[1] * radii - offsets
+
+
+def measure_wires(image_bgr, mapping):
+    """Measure the board's number wires in an image of the empty board.
+
+    Args:
+        image_bgr: image of the board with no darts in it.
+        mapping: ring-fitted BoardMapping; any wires it has are ignored.
+
+    Returns:
+        (wires, report). wires is a (20, 2) array for BoardMapping, or None
+        unless all 20 were measured well. report: ok, reason, and on success
+        rms_mm, largest_mm (signed, over the probe radii), largest_wire and
+        weak (the wires that kept fewer points than there are probe radii).
+    """
+    mapping = as_mapping(mapping).without_wires()
+    gray = cv2.cvtColor(cv2.GaussianBlur(image_bgr, (3, 3), 0), cv2.COLOR_BGR2GRAY).astype(np.float32)
+    order = config.SECTOR_ORDER
+    names = [f"{order[i]}/{order[(i + 1) % config.NUM_SECTORS]}" for i in range(config.NUM_SECTORS)]
+
+    def refused(reason):
+        return None, {"ok": False, "reason": reason}
+
+    wires = np.zeros((config.NUM_SECTORS, 2))
+    residuals, weak = [], []
+    for i, name in enumerate(names):
+        line, left = _fit_wire(*_wire_points(gray, mapping, i))
+        if line is None:
+            return refused(f"{name}: only {len(left)} of {len(WIRE_PROBE_RADII_MM)} points")
+        rms = np.sqrt((left ** 2).mean())
+        if rms > MAX_WIRE_RMS_MM:
+            return refused(f"{name}: points {rms:.1f} mm off a straight line")
+        wires[i] = line
+        residuals.append(left)
+        if len(left) < len(WIRE_PROBE_RADII_MM):
+            weak.append(name)
+
+    ends = np.array([config.OUTER_BULL_RADIUS, config.DOUBLE_OUTER_RADIUS])
+    # An offset is linear in r, so the two ends are its extremes.
+    reach = np.abs(wires[:, :1] + wires[:, 1:] * ends).max(axis=1)
+    if reach.max() > MAX_WIRE_OFFSET_MM:
+        return refused(f"{names[reach.argmax()]}: {reach.max():.1f} mm from its even place")
+    # A bed's width is linear in 1 / r, so the same two radii cover the rest.
+    real = wire_angles(wires, ends)
+    widths = np.diff(np.c_[real, real[:, 0] + 360.0], axis=1).min(axis=0)
+    if widths.min() < MIN_BED_DEG:
+        bed = order[(int(widths.argmin()) + 1) % config.NUM_SECTORS]  # after wire i comes bed i + 1
+        return refused(f"bed {bed}: only {widths.min():.1f} degrees wide")
+
+    offsets = wires[:, :1] + wires[:, 1:] * np.array(WIRE_PROBE_RADII_MM, dtype=np.float64)
+    i, k = np.unravel_index(np.abs(offsets).argmax(), offsets.shape)
+    return wires, {"ok": True, "reason": "",
+                   "rms_mm": float(np.sqrt((np.concatenate(residuals) ** 2).mean())),
+                   "largest_mm": float(offsets[i, k]), "largest_wire": names[i], "weak": weak}
