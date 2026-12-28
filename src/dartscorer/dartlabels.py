@@ -21,7 +21,7 @@ from .record import NotFound, RecordError
 
 MAX_SIZE = 10000
 # `needs_you` is listed by `autolabels.needs_you`, not by `queue`
-FILTERS = playlabels.FILTERS + ("unlabelled", "needs_you")
+FILTERS = playlabels.FILTERS + ("unlabelled", "covered", "needs_you")
 
 
 class LabelError(RecordError):
@@ -731,10 +731,41 @@ class LabelStore:
 
 # -- the queue ---------------------------------------------------------------------------
 
+def _covered(round_: dict) -> list[dict]:
+    """The live darts whose tip was covered, so that their place was guessed (confidence 0)."""
+    return [d for d in round_["darts"] if d["status"] != "deleted"
+            and d.get("geo_confidence") == 0 and d.get("tip_x") is not None]
+
+
+def _covered_left(round_: dict, states: dict) -> list[dict]:
+    """What the covered darts still need, by position: a label, a look at the score, or both.
+
+    ``states`` is ``status(...)["darts"]``. A guessed click never confirms a
+    dart, so a labelled dart stays until its score is reviewed as well.
+    """
+    out = []
+    for d in sorted(_covered(round_), key=lambda x: (_pos(x), x["id"])):
+        state = states.get(d["id"], "no_picture")
+        if state == "no_picture":
+            continue
+        label, check = state not in ("labelled", "excluded"), d["status"] == "unreviewed"
+        if label or check:
+            out.append({"id": d["id"], "position": d["position"], "label": label, "check": check})
+    return out
+
+
+def count_covered(rounds: list[dict], store: LabelStore) -> int:
+    """How many rounds the filter ``covered`` lists."""
+    return sum(1 for r in rounds
+               if _covered(r) and _covered_left(r, store.status_for(r)["darts"]))
+
+
 def queue(rounds: list[dict], store: LabelStore, filter_name: str) -> dict:
     """The rounds with a picture and a dart matching the filter, in the order given.
 
     `unlabelled` lists every round with a picture whose status is not `labelled`.
+    `covered` lists the rounds with a covered dart that still needs a label or a
+    review; each row says which in `covered`.
     `counts.darts` and `counts.labelled` sum `of` and `labelled` over the listed rounds.
     """
     if filter_name not in FILTERS or filter_name == "needs_you":
@@ -743,18 +774,22 @@ def queue(rounds: list[dict], store: LabelStore, filter_name: str) -> dict:
     counts = {"rounds": 0, "darts": 0, "labelled": 0}
     for r in rounds:
         n_pictures = len(pictures(r))
-        if n_pictures == 0:
+        if n_pictures == 0 or (filter_name == "covered" and not _covered(r)):
             continue
         st = store.status_for(r)
+        more = {}
         if filter_name == "unlabelled":
             hit = st["round"] != "labelled"
+        elif filter_name == "covered":
+            hit = _covered_left(r, st["darts"])
+            more = {"covered": hit}
         else:
             hit = any(playlabels.matches(filter_name, d) for d in r["darts"])
         if not hit:
             continue
         out.append({"id": r["id"], "session_id": r["session_id"], "number": r["number"],
                     "pictures": n_pictures, "labelled": st["labelled"], "of": st["of"],
-                    "status": st["round"]})
+                    "status": st["round"], **more})
         counts["rounds"] += 1
         counts["darts"] += st["of"]
         counts["labelled"] += st["labelled"]

@@ -656,6 +656,31 @@ def test_check_never_raises_even_for_a_bad_tip():
     assert v["pictures"][0]["darts"][0]["check"]["error_px"] is None
 
 
+def test_covered_lists_what_is_left_for_each_covered_dart(tmp_path):
+    def rnd(i, *darts):
+        return {**_round(list(darts)), "id": i, "number": i}
+    def covered(i, pos=1, **kw):
+        return {**_dart(i, pos, tip=(50, 50), **kw), "geo_confidence": 0.0}
+    rounds = [
+        rnd(6, covered(61, status="corrected")),                    # labelled and reviewed: done
+        rnd(5, covered(51, status="unreviewed"), {**_dart(52, 2), "geo_confidence": 0.1}),
+        rnd(4, covered(41, status="deleted"), _dart(42, 1)),        # not a dart
+        rnd(3, covered(31, frame=False)),                           # no picture to label
+        rnd(2, covered(21, status="confirmed")),
+        rnd(1, {**covered(11), "tip_x": None}),                     # typed: no covered tip
+    ]
+    p = _file(tmp_path, {**_line(61, 61, tail="none"), "round_id": 6},
+              {**_line(51, 51, tail="none"), "round_id": 5})
+    store = dl.LabelStore(p, tmp_path / "play_labels.jsonl")
+    got = dl.queue(rounds, store, "covered")
+    assert [(r["id"], r["covered"]) for r in got["rounds"]] == [
+        (5, [{"id": 51, "position": 1, "label": False, "check": True}]),
+        (2, [{"id": 21, "position": 1, "label": True, "check": False}])]
+    assert got["counts"] == {"rounds": 2, "darts": 3, "labelled": 1}
+    assert dl.count_covered(rounds, store) == 2
+    assert all("covered" not in r for r in dl.queue(rounds, store, "all")["rounds"])
+
+
 def test_queue_counts_and_filters(tmp_path):
     r1 = _round([_dart(1, 1), _dart(2, 2)])
     r2 = {**_round([_dart(11, 1, frame=False)]), "id": 2}
