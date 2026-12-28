@@ -85,7 +85,7 @@ spaced wire, at `r` millimetres from the bull. Twenty pairs `(c, a)`.
 - With `wires=None` both functions give exactly what they give today.
 - `without_wires()` gives the same mapping with no wires.
 - `load_board_mapping` reads the wires when the file has them. A file with
-  damaged wires (wrong shape, not finite) loads without them.
+  damaged wires (wrong shape, not finite, crossing, unreadable) loads without them.
 
 ### `boardfit.py`
 
@@ -113,6 +113,11 @@ It prints one line:
 
     Number wires: measured, largest offset 1.9 mm (8/11)
     Number wires: not measured (14/9: only 4 of 10 points). Evenly spaced wires are used.
+
+A dart or a hard shadow left on the board can cost a wire some points and bend it
+by up to 2 mm. The wires are still saved, and a second line names them:
+
+    Number wires: not all points found at 6/10, 10/15. Was the board empty? If not, calibrate again.
 
 ### Everything else
 
