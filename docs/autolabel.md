@@ -58,10 +58,11 @@ Running it after the next session labels only what is new or still open.
 
 ## Worth a look
 
-The Label page has one more filter, "Worth a look", with a count. The command prints its address; the scorer or `uv run dartboard` serves it, so one of them must be running for it to open. Two kinds of round are listed:
+The Label page has one more filter, "Worth a look", with a count. The command prints its address; the scorer or `uv run dartboard` serves it, so one of them must be running for it to open. It lists one kind of round:
 
 - **the scorer and autolabel disagree**: this is about what the scorer recorded, not about your labels. Most often a dart that is not there, or one the scorer missed; sometimes the record is right and autolabel could not see a dart. If the record is wrong, press "Another dart here" to add a missed dart, or "Open in History" to delete one that is not there. A picture that only shows darts the scorer scored a moment later is not counted as a mismatch.
-- **a hidden tip**: a dart is there but its tip was never visible. Only you can teach the model these. Label it, and place the hidden tip with Shift+click or "Hidden (guess)".
+
+A round is not listed for a hidden tip: long after the throw you cannot know where it went either. Label those while you are throwing, or not at all.
 
 A round leaves the list when you have labelled it, saved or skipped the pictures in question, or, for a mismatch, fixed the record. At most 30 rounds are shown, newest first, and the end says how many more there are. It is an offer, not a chore: nothing waits for it.
 

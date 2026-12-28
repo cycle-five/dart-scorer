@@ -516,6 +516,7 @@ RECORD_LABELS_PATH = RECORD_DB_PATH.parent / RECORD_LABELS_NAME
 LABEL_MATCH_MAX_FRAC = 0.06  # of the picture width: a click pairs with a model tip this close
 DART_LABELS_NAME = "dart_labels.jsonl"
 LABEL_MAX_DARTS = 12
+GUESS_COUNTS_SECONDS = 300.0  # a tip nobody can see is known only while throwing: later guesses do not train
 
 # Automatic labels (autolabels.py): both files sit beside the record. Distances are
 # picture pixels.

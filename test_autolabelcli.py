@@ -279,9 +279,10 @@ def test_open_pictures_are_tried_again_free_of_charge(run):
     assert run() == 0
     assert [run.lines()[i]["state"] for i in ids] == ["open", "open"]
     assert run.lines()[ids[0]]["reasons"] == ["record", "hidden"]
-    assert "0 pictures labelled automatically, 1 round worth a look, less than" in run.said
-    assert run.text[-1] == "http://127.0.0.1:8766/label?filter=needs_you"
-    run.click(ids[0], ids[0], TIPS[0], seen=False)
+    # nothing for the owner: long after the throw a hidden tip is anybody's guess
+    assert "0 pictures labelled automatically, 2 pictures left out, less than" in run.said
+    assert "needs_you" not in run.said
+    run.click(ids[0], ids[0], TIPS[0], seen=False)       # made while throwing: it counts
     run.client.calls.clear()
     assert run() == 0
     line = run.lines()[ids[1]]
@@ -333,10 +334,35 @@ def test_a_short_round_is_counted_but_not_labelled_until_the_dart_is_added(run):
     assert not run.client.calls
 
 
+def test_a_guess_made_long_after_the_throw_settles_nothing(run):
+    ids = run.round(tips=TIPS[:2], colours=[BLUE, RED])
+    run.click(ids[0], ids[0], TIPS[0], seen=False)
+    path = run.dir / "dart_labels.jsonl"
+    line = json.loads(path.read_text())
+
+    def guessed(seconds_after):
+        path.write_text(json.dumps({**line, "timestamp": line["taken_at"] + seconds_after}) + "\n")
+
+    guessed(60)
+    assert run() == 0
+    made = run.lines()[ids[1]]
+    assert made["state"] == "labelled" and [t["by"] for t in made["tips"]].count("click") == 1
+    guessed(6000)                                        # the line built on it no longer stands
+    round_ = record.read_label_rounds(run.db)[0]
+    said = autolabels.person_says(round_, dartlabels.read(path), {})
+    assert not autolabels.stands(round_, made, said)
+    assert run() == 0
+    assert run.lines()[ids[1]]["state"] == "open"
+
+
 def test_the_address_comes_last_also_without_the_sample_sheet(run):
-    run.round(tips=TIPS[:2], colours=[BLUE, RED])
+    ids = run.round()
+    name = run.names()[2]                                # the record has a third dart, the picture has not
+    run.draw(name, [(TIPS[0], RED), (TIPS[1], RED)])
+    run.proposals[name] = [(*TIPS[0], 0.9), (*TIPS[1], 0.9)]
     (run.dir / "auto_sample.jpg").mkdir()
     assert run() == 0
+    assert run.lines()[ids[2]]["reasons"] == ["record"]
     assert run.text[-1] == "http://127.0.0.1:8766/label?filter=needs_you"
 
 

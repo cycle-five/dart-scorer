@@ -27,6 +27,7 @@ _SEED = 0  # the same N measures the same pictures
 LEFT_OUT = (("dart not labelled", "a picture not labelled"),
              ("excluded by hand", "a picture skipped"),
              ("not looked at", "a picture not looked at"),
+             ("hidden tip guessed after the throw", "a hidden tip guessed later"),
              ("a deleted dart was labelled here", "a deleted dart was labelled"),
              ("sizes differ", "picture sizes differ"))
 

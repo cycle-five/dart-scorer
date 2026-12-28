@@ -34,7 +34,7 @@ function draftFor(picture) {
       dart_id: d.dart_id, name: d.name, own: d.dart_id === picture.picture,
       from: d.from, inherited: d.from !== null && d.from !== undefined && d.from !== picture.picture,
       state: d.state, tip: d.tip, tail: d.tail, legacy: !!d.legacy,
-      model: d.model || null, check: d.check || null, dirty: false, moved: false,
+      model: d.model || null, check: d.check || null, late: !!d.late, dirty: false, moved: false,
     };
   });
 }
@@ -286,6 +286,13 @@ function missedDart(view, picture) {
     note: later.length
       ? "The round already has " + later.map(word).join(" and ") + " after this one. If that is the dart you see, do not add it: press Skip picture."
       : own.position > 1 ? "If an earlier picture of the round shows it too, add it there." : ""};
+}
+
+// What to say when a hidden tip is guessed on a picture (or ""): long after the throw nobody can know it.
+const LATE_GUESS = "Guessed too long after the throw, so this picture is not used for training.";
+function lateNotice(picture, now) {
+  if (!picture.guess_until || now <= picture.guess_until) return "";
+  return "A hidden tip can only be known while you are throwing. " + LATE_GUESS + " Press Skip picture instead.";
 }
 
 // Darts a `gone` line keeps out of this picture, as the server lists them: [{dart_id, name, since}].
@@ -867,9 +874,11 @@ const LabelKit = {mount: function (container, opts) {
       S.notice = "Every dart here is done. Press Enter to go on, or use Redo or Moved on a dart to click it again.";
       renderAll(); return;
     }
-    const seen = !(shift || S.guessNext);
+    const seen = !(shift || S.guessNext), late = !seen && !S.draft[i].tip;
     S.guessNext = false;
     edit(placePoint(S.draft, i, p[0], p[1], seen));
+    const why = late ? lateNotice(picture(), Date.now() / 1000) : "";
+    if (why) { S.notice = why; renderAll(); }
   }
 
   // Shift+click must not select text, and like any click it takes the focus out of a host's field.
@@ -1170,6 +1179,7 @@ const LabelKit = {mount: function (container, opts) {
       row.appendChild(top);
       const note = checkNote(e.check, segOf(e.dart_id), S.view.calibrated);
       if (note && !e.dirty && !e.inherited) row.appendChild(el("div", "lk-dnote", note));
+      if (e.late && !e.dirty) row.appendChild(el("div", "lk-dnote", LATE_GUESS));
       if (editable && !S.saving) {
         const btns = el("div", "lk-dbtns");
         if (e.inherited) btns.appendChild(rowButton("Moved", "This dart was knocked or moved: click it again on this picture", () => { S.pick = i; edit(markMoved(S.draft, i)); S.pick = i; renderAll(); }));
