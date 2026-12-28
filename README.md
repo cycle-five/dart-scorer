@@ -264,6 +264,8 @@ The scorer compares its live picture with what the board calibration was made on
 
 The lighting, colour and focus checks need a calibration made with this version: with the board empty, run `uv run calibrate --auto`. The tolerances are the `PICTURE_*` values in `config.py`.
 
+Calibrating also measures where your board's number wires really are, and scores follow them; it prints a `Number wires:` line. If they cannot be measured, or the calibration was made before 0.22.0, they are taken to be evenly spaced.
+
 ### Scoring display
 - Green: YOLO and geometry agree (high confidence)
 - Yellow: Geometry uncertain (near wire)

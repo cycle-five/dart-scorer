@@ -240,13 +240,23 @@ Superseded by "Dart labels (0.12.0)" below. What still holds from 0.7.0:
 - Test the loop with `run_loop(..., models=StandIns(tips, darts))`: the real detector on two stand-in models.
 - Spec: `docs/superpowers/specs/2026-12-25-whole-darts-design.md`.
 
+## The number wires (0.22.0)
+
+- A real board's 20 number wires are not evenly spaced. `calibrate --auto`, `--board` and `--refine` measure them (`boardfit.measure_wires`) on the picture of the empty board, after the ring fit, and store `wire_offsets` (20, 2) and `wire_rms_mm` in `board_homography.npz`.
+- Row `i` is the wire between `config.SECTOR_ORDER[i]` and the next number clockwise; `(c, a)` puts it `c + a * r` mm clockwise of its evenly spaced place at radius `r` mm.
+- `BoardMapping` turns points about the bull so that the real wires land on even ones: its millimetres are places on an ideal board, and radii never change.
+- The mapping is the only place that knows the wires: never add wire handling to scoring, lights or labels. `without_wires()` is for straightening the picture (`live._flat`) and for measuring.
+- All 20 wires or none. Not measured: evenly spaced as before, and both `calibrate` and the scorer's start-up say so. A new calibration never keeps old wires.
+- A calibration from before 0.22.0 (or with damaged wires) scores as before. Never score old darts again.
+- Spec: `docs/superpowers/specs/2026-12-28-number-wires-design.md`.
+
 ## Project layout
 
 ```
 src/dartscorer/     Core package (installed via uv)
   config.py         All paths, constants, thresholds
   board.py          Board geometry, scoring math, BoardMapping
-  boardfit.py       Calibration refinement from ring colour edges
+  boardfit.py       Calibration refinement from ring colour edges; measures the number wires
   classes_v2.py     62-class definitions (segment-only, no ordinals)
   tipdata.py        Round grouping, leak-free splits, tip label lines
   calibrate.py      Camera lens + board homography calibration
@@ -309,7 +319,7 @@ docs/               Documentation (ARCHITECTURE.md, V2_PLAN.md, prompt.md, store
 old/                Legacy/migration code (v1 classes, converters, classical CV)
 test_board.py       Unit tests (root level)
 test_tipdata.py     Unit tests for splits, tip labels, detector helpers
-test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py, test_playlabels.py, test_dartlabels.py, test_labelkit.py, test_labelpage.py, test_build_tip_dataset.py, test_conditions.py, test_picturecheck.py, test_analyze_conditions.py, test_storebackends.py, test_store.py, test_storecli.py, test_weights.py, test_weightscli.py, test_eval_tip.py, test_scorer.py, test_roundpicture.py, test_livepage.py, test_roundforms.py, test_preview_live.py, test_autolabels.py, test_autocheck.py, test_autolabelcli.py, test_wholedarts.py, test_darttracker_tails.py, test_two_models.py, test_scorer_whole_darts.py, test_flag_defaults.py, test_weights_scrub.py, test_dartcut.py, test_live_darts.py, test_neonpage.py
+test_boardfit.py, test_record.py, test_webapp.py, test_recorder.py, test_seed_record.py, test_stats.py, test_backfill.py, test_boardfx.py, test_preview_fx.py, test_live.py, test_overlaypage.py, test_preview_overlay.py, test_playlabels.py, test_dartlabels.py, test_labelkit.py, test_labelpage.py, test_build_tip_dataset.py, test_conditions.py, test_picturecheck.py, test_analyze_conditions.py, test_storebackends.py, test_store.py, test_storecli.py, test_weights.py, test_weightscli.py, test_eval_tip.py, test_scorer.py, test_roundpicture.py, test_livepage.py, test_roundforms.py, test_preview_live.py, test_autolabels.py, test_autocheck.py, test_autolabelcli.py, test_wholedarts.py, test_darttracker_tails.py, test_two_models.py, test_scorer_whole_darts.py, test_flag_defaults.py, test_weights_scrub.py, test_dartcut.py, test_live_darts.py, test_neonpage.py, test_wires.py
 ```
 
 ## Key commands
@@ -343,7 +353,7 @@ uv run weights publish tip --snapshot NAME [--note N]       # Publish the tip mo
 uv run dartboard [--db PATH] [--port N] [--no-browser]      # Browse/edit the dart record without the scorer
 uv run python scripts/compare_homography.py --browse        # Compare homography vs labels
 uv run python scripts/generate_dataset_yaml.py              # Regenerate dataset.yaml
-uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_dartlabels.py test_labelkit.py test_labelpage.py test_build_tip_dataset.py test_conditions.py test_picturecheck.py test_analyze_conditions.py test_storebackends.py test_store.py test_storecli.py test_weights.py test_weightscli.py test_eval_tip.py test_scorer.py test_roundpicture.py test_livepage.py test_roundforms.py test_preview_live.py test_autolabels.py test_autocheck.py test_autolabelcli.py test_wholedarts.py test_darttracker_tails.py test_two_models.py test_scorer_whole_darts.py test_flag_defaults.py test_weights_scrub.py test_dartcut.py test_live_darts.py test_neonpage.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
+uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_record.py test_webapp.py test_recorder.py test_seed_record.py test_stats.py test_backfill.py test_boardfx.py test_preview_fx.py test_live.py test_overlaypage.py test_preview_overlay.py test_playlabels.py test_dartlabels.py test_labelkit.py test_labelpage.py test_build_tip_dataset.py test_conditions.py test_picturecheck.py test_analyze_conditions.py test_storebackends.py test_store.py test_storecli.py test_weights.py test_weightscli.py test_eval_tip.py test_scorer.py test_roundpicture.py test_livepage.py test_roundforms.py test_preview_live.py test_autolabels.py test_autocheck.py test_autolabelcli.py test_wholedarts.py test_darttracker_tails.py test_two_models.py test_scorer_whole_darts.py test_flag_defaults.py test_weights_scrub.py test_dartcut.py test_live_darts.py test_neonpage.py test_wires.py -v   # Run unit tests (QT_QPA_PLATFORM=offscreen if headless)
 ```
 
 ## Important conventions
@@ -356,8 +366,8 @@ uv run python -m pytest test_board.py test_tipdata.py test_boardfit.py test_reco
 - Cameras are ephemeral: three are usually present (eMeet C950 = dartboard, Logitech C922 = Discord, OBS Virtual Camera) and `/dev/videoN` numbers reshuffle. The dartboard camera is found by name (`config.CAMERA_NAME`); never hard-code a device path. `DARTSCORER_CAMERA=/dev/videoN` overrides for one run
 - All data lives under `data/` which is gitignored
 - Board homography MUST be calibrated with same undistort setting as collection and scorer. Since 0.19.1 all three leave the lens alone unless `--undistort` is given; `--no-undistort` is still accepted
-- Board calibration is a `board.BoardMapping` (homography + one lens term), loaded with `board.load_board_mapping()`. Never load `["homography"]` from the npz directly or invert it by hand; use `apply_homography` / `image_from_board`, which accept either form
-- Preferred calibration is `calibrate --auto`: rings give position/tilt/lens, the black/cream sectors give rotation. No clicks, no checkerboard. It needs an empty board with 20 within ~17° of straight up, and refuses otherwise
+- Board calibration is a `board.BoardMapping` (homography + one lens term + the number wires), loaded with `board.load_board_mapping()`. Never load `["homography"]` from the npz directly or invert it by hand; use `apply_homography` / `image_from_board`, which accept either form
+- Preferred calibration is `calibrate --auto`: rings give position/tilt/lens, the black/cream sectors give rotation, and then the number wires are measured where black meets cream. No clicks, no checkerboard. It needs an empty board with 20 within ~17° of straight up, and refuses otherwise
 - `calibrate --lens` (checkerboard) and `data/lens_params.npz` are legacy: nothing reads the file without `--undistort`, and the board fit estimates the lens term itself
 - In the click fallback, the 21 clicks only seed the calibration. `boardfit.py` then fits it to the red/green ring edges of the empty board (ring error 1.7 mm -> 0.4 mm). `calibrate --board` does this automatically; `--refine` redoes it without clicking
 - The calibration is in CROPPED-frame pixels. Tips never get a crop offset added
