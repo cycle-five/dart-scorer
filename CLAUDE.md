@@ -246,7 +246,7 @@ Superseded by "Dart labels (0.12.0)" below. What still holds from 0.7.0:
 - Row `i` is the wire between `config.SECTOR_ORDER[i]` and the next number clockwise; `(c, a)` puts it `c + a * r` mm clockwise of its evenly spaced place at radius `r` mm.
 - `BoardMapping` turns points about the bull so that the real wires land on even ones: its millimetres are places on an ideal board, and radii never change.
 - The mapping is the only place that knows the wires: never add wire handling to scoring, lights or labels. `without_wires()` is for straightening the picture (`live._flat`) and for measuring.
-- All 20 wires or none. Not measured: evenly spaced as before, and both `calibrate` and the scorer's start-up say so. A new calibration never keeps old wires.
+- All 20 wires or none. Not measured: evenly spaced as before; `calibrate` says so (not when `--board` skips the ring refinement) and the scorer's start-up always does. Wires short of points are named: the board may not have been empty. A new calibration never keeps old wires.
 - A calibration from before 0.22.0 (or with damaged wires) scores as before. Never score old darts again.
 - Spec: `docs/superpowers/specs/2026-12-28-number-wires-design.md`.
 

@@ -2,6 +2,7 @@
 
 import math
 import re
+import zipfile
 
 import cv2
 import numpy as np
@@ -329,6 +330,64 @@ def test_too_many_points_far_off_give_no_line():
     offsets[[1, 3, 5, 7, 9]] += [4.0, -4.0, 6.0, -5.0, 3.5]
     line, left = boardfit._fit_wire(PROBES, offsets)
     assert line is None and len(left) == 5
+
+
+def blotted():
+    """An even board with something dark over wire 6/10 at two of the probe radii."""
+    img = render_board(true_mapping())
+    paint_where(img, lambda r, t: (r > 130) & (r < 150) & (np.abs(t - (9 + 18 * 5)) < 8), (10, 10, 10))
+    return img
+
+
+def test_a_clean_board_has_no_weak_wires(capsys):
+    _, rep = measure(render_board(true_mapping()))
+    assert rep["weak"] == []
+    assert calibrate._wire_fields(render_board(true_mapping()), true_mapping())
+    assert "not all points" not in capsys.readouterr().out
+
+
+def test_wires_short_of_points_are_named(capsys):
+    _, rep = measure(blotted())
+    assert rep["ok"] and rep["weak"] == ["6/10"]
+    fields = calibrate._wire_fields(blotted(), true_mapping())
+    assert fields["wire_offsets"].shape == (20, 2)  # still saved
+    measured, warning = capsys.readouterr().out.splitlines()
+    assert measured.startswith("Number wires: measured, ")
+    assert warning == ("Number wires: not all points found at 6/10. "
+                       "Was the board empty? If not, calibrate again.")
+
+
+def test_beds_of_the_wrong_colour_are_refused():
+    # One bed round: every step runs the other way.
+    wires, rep = boardfit.measure_wires(render_board(true_mapping()),
+                                        boardfit._rotated(true_mapping(), 18.0))
+    assert wires is None and rep["reason"] == "20/1: only 0 of 10 points"
+
+
+def damaged_file(tmp_path, member):
+    """A calibration with one byte of `member`'s data changed."""
+    m = true_mapping()
+    arrays = dict(homography=np.ascontiguousarray(m.H), lens_k1=m.k1,
+                  lens_center=np.array(m.lens_center), wire_offsets=uneven_wires())
+    path = tmp_path / "damaged.npz"
+    np.savez(str(path), **arrays)
+    raw = bytearray(path.read_bytes())
+    start = raw.find(arrays[member].tobytes())
+    assert start > 0
+    raw[start + 3] ^= 0xFF
+    path.write_bytes(bytes(raw))
+    return path
+
+
+def test_a_damaged_wire_byte_loads_without_wires(tmp_path):
+    got = board.load_board_mapping(damaged_file(tmp_path, "wire_offsets"))
+    assert got.wires is None
+    assert np.array_equal(got.H, true_mapping().H)
+
+
+def test_a_damaged_homography_still_raises(tmp_path):
+    with pytest.raises(zipfile.BadZipFile):
+        board.load_board_mapping(damaged_file(tmp_path, "homography"))
 
 
 # --- calibration saves them --------------------------------------------------

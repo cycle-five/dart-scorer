@@ -448,7 +448,8 @@ def measure_wires(image_bgr, mapping):
     Returns:
         (wires, report). wires is a (20, 2) array for BoardMapping, or None
         unless all 20 were measured well. report: ok, reason, and on success
-        rms_mm, largest_mm (signed, over the probe radii) and largest_wire.
+        rms_mm, largest_mm (signed, over the probe radii), largest_wire and
+        weak (the wires that kept fewer points than there are probe radii).
     """
     mapping = as_mapping(mapping).without_wires()
     gray = cv2.cvtColor(cv2.GaussianBlur(image_bgr, (3, 3), 0), cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -459,7 +460,7 @@ def measure_wires(image_bgr, mapping):
         return None, {"ok": False, "reason": reason}
 
     wires = np.zeros((config.NUM_SECTORS, 2))
-    residuals = []
+    residuals, weak = [], []
     for i, name in enumerate(names):
         line, left = _fit_wire(*_wire_points(gray, mapping, i))
         if line is None:
@@ -469,6 +470,8 @@ def measure_wires(image_bgr, mapping):
             return refused(f"{name}: points {rms:.1f} mm off a straight line")
         wires[i] = line
         residuals.append(left)
+        if len(left) < len(WIRE_PROBE_RADII_MM):
+            weak.append(name)
 
     ends = np.array([config.OUTER_BULL_RADIUS, config.DOUBLE_OUTER_RADIUS])
     # An offset is linear in r, so the two ends are its extremes.
@@ -486,4 +489,4 @@ def measure_wires(image_bgr, mapping):
     i, k = np.unravel_index(np.abs(offsets).argmax(), offsets.shape)
     return wires, {"ok": True, "reason": "",
                    "rms_mm": float(np.sqrt((np.concatenate(residuals) ** 2).mean())),
-                   "largest_mm": float(offsets[i, k]), "largest_wire": names[i]}
+                   "largest_mm": float(offsets[i, k]), "largest_wire": names[i], "weak": weak}

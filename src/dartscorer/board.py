@@ -6,6 +6,8 @@ using WDF standard dartboard dimensions.
 """
 
 import math
+import zipfile
+import zlib
 import cv2
 import numpy as np
 from dartscorer import config
@@ -187,7 +189,7 @@ def load_board_mapping(path=None):
         return mapping
     try:
         return BoardMapping(mapping.H, k1, center, wires=data["wire_offsets"])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OSError, EOFError, zipfile.BadZipFile, zlib.error):
         return mapping
 
 

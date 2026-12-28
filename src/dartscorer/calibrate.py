@@ -613,6 +613,9 @@ def _wire_fields(image_bgr, mapping):
         if wires is not None:
             print(f"Number wires: measured, largest offset {abs(report['largest_mm']):.1f} mm "
                   f"({report['largest_wire']})")
+            if report["weak"]:  # a dart or a hard shadow can bend a wire unnoticed
+                print(f"Number wires: not all points found at {', '.join(report['weak'])}. "
+                      "Was the board empty? If not, calibrate again.")
             return {"wire_offsets": wires, "wire_rms_mm": report["rms_mm"]}
         reason = report["reason"]
     except Exception as e:
