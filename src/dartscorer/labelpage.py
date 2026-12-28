@@ -14,7 +14,7 @@ LABEL_PAGE_JS = r"""
 const FILTERS = [["all", "Everything"], ["reviewed", "Reviewed"], ["wrong", "Model was wrong"],
                  ["unsure", "Unsure"], ["unsure_right", "Unsure, was right"], ["unsure_wrong", "Unsure, was wrong"],
                  ["unlabelled", "Unlabelled"], ["covered", "Covered tips"], ["needs_you", "Worth a look"]];
-const WHY = {record: "the record does not match the picture", hidden: "a hidden tip"};
+const WHY = {record: "the scorer and autolabel disagree", hidden: "a hidden tip"};
 
 const S = {
   sessions: [], session: "all", filter: "all",

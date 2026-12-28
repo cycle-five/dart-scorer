@@ -348,6 +348,23 @@ def test_add_missed_dart_default_last_and_at_position(tmp_path):
     assert live(rec, sid) == [("D1", 1), ("S1", 2), ("S2", 3)]
 
 
+def test_add_missed_dart_before_another_dart(tmp_path):
+    rec = Record(tmp_path / "r.db")
+    sid, rid = new_round(rec)
+    scored(rec, rid, "S15")
+    scored(rec, rid, "S1")
+    one = rec.round_darts(rid)[1]["id"]
+    miss = rec.add_missed_dart(rid, "m", before=one)
+    assert miss["position"] == 2 and miss["status"] == "added"
+    assert live(rec, sid) == [("S15", 1), ("MISS", 2), ("S1", 3)]
+    rec.delete(miss["id"])
+    other = rec.start_round(sid)
+    for rnd, dart in ((other, one), (rid, miss["id"]), (rid, 999)):
+        with pytest.raises(RecordError, match="that dart is no longer in the round"):
+            rec.add_missed_dart(rnd, "m", before=dart)
+    assert [(d["segment"], d["position"]) for d in rec.round_darts(rid)] == [("S15", 1), ("S1", 2)]
+
+
 def test_add_refused_when_full_or_bad_position(tmp_path):
     rec = Record(tmp_path / "r.db")
     _, rid = new_round(rec)

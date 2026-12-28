@@ -496,3 +496,43 @@ def test_the_handle_can_be_told_the_round_changed():
 def test_a_refused_save_that_kept_points_says_so():
     msg = _call("saveFailure({status: 400, message: 'dart 2 is not in this picture'}, true)")["message"]
     assert "round changed" in msg and "kept" in msg and "dropped" not in msg
+
+
+# -- another dart here ----------------------------------------------------------------
+
+def _view(*darts):
+    return {"darts": [{"dart_id": i, "position": n, "name": name} for i, n, name in darts]}
+
+
+def _missed(view, pid):
+    return _call(f"missedDart({json.dumps(view)}, {json.dumps(_picture(pid, []))})")
+
+
+@needs_node
+def test_another_dart_goes_before_the_pictures_own_dart():
+    got = _missed(_view((7, 1, "Single 15"), (8, 2, "Single 1")), 8)
+    assert got["why"] is None and got["before"] == 8
+    assert got["text"] == "Another dart is up in this picture. It is added before dart 2 (Single 1)."
+    assert got["note"] == "If an earlier picture of the round shows it too, add it there."
+
+
+@needs_node
+def test_another_dart_warns_when_the_round_has_a_later_one():
+    got = _missed(_view((7, 1, "Single 15"), (8, 2, "Single 1")), 7)
+    assert got["why"] is None and got["before"] == 7
+    assert got["note"] == ("The round already has dart 2 (Single 1) after this one. "
+                           "If that is the dart you see, do not add it: press Skip picture.")
+
+
+@needs_node
+def test_another_dart_is_refused_with_a_reason():
+    full = _view((7, 1, "Single 15"), (8, 2, "Single 1"), (9, 3, "Miss"))
+    assert _missed(full, 8)["why"] == ("This round already has three darts. If one of them is not a dart, "
+                                       "remove it in History first.")
+    assert _missed(_view((7, 1, "Single 15")), 5)["why"] == (
+        "This picture belongs to a dart that was deleted. Add the missed dart on another picture, or in History.")
+
+
+def test_the_kit_offers_another_dart():
+    assert '{act: "missed", label: "Another dart here", key: null, edit: true}' in KIT_UI_JS
+    assert "missedDart(S.view, p)" in KIT_UI_JS

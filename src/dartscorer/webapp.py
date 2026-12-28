@@ -524,6 +524,20 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._send(200, data, "image/jpeg", no_store=True)
 
+    def _add_before(self, round_id: int, segment: str, body: dict) -> None:
+        """The label kit's "Another dart here": a missed dart that the picture of the dart
+        ``before`` shows, so it goes just before that one and is labelled on its picture.
+        The answer carries the round as the kit shows it."""
+        before = body["before"]
+        if type(before) is not int:
+            raise _BadRequest("before must be a dart id")
+        if "position" in body or "picture" in body:
+            raise _BadRequest("give before, or position and picture, not both")
+        with self._record() as rec:
+            dart = rec.add_missed_dart(round_id, segment, before=before)
+            round_ = rec.label_round(round_id)
+        self._json(200, {"dart": dart, "round": self._round_view(round_)})
+
     def _add_with_picture(self, rec: Record, round_id: int, segment: str,
                           position: int | None, seen: str) -> dict:
         """Add a missed dart shown by the round's picture, the one stamped ``seen``.
@@ -641,6 +655,9 @@ class _Handler(BaseHTTPRequestHandler):
             seen = body.get("picture")
             if seen is not None and not isinstance(seen, str):
                 raise _BadRequest("picture must be a string")
+            if "before" in body:
+                self._add_before(int(m[1]), segment, body)
+                return
             with self._record() as rec:
                 if seen is None:
                     dart = rec.add_missed_dart(int(m[1]), segment, position)
