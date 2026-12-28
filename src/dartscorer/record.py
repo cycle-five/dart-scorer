@@ -457,7 +457,8 @@ class Record:
         return self.get_dart(dart_id)
 
     def add_missed_dart(self, round_id: int, text: str, position: int | None = None,
-                        frame_path: str | None = None) -> dict:
+                        frame_path: str | None = None, before: int | None = None) -> dict:
+        """Add a dart the scorer missed: last, at ``position``, or just before the dart ``before``."""
         with self._write() as db:
             if db.execute("SELECT 1 FROM rounds WHERE id = ?", (round_id,)).fetchone() is None:
                 raise NotFound(f"No round {round_id}")
@@ -465,6 +466,12 @@ class Record:
             if live >= MAX_ROUND_DARTS:
                 raise RecordError(_FULL)
             segment = parse_segment(text)
+            if before is not None:
+                row = db.execute("SELECT position FROM darts WHERE id = ? AND round_id = ? "
+                                 "AND status != 'deleted'", (before, round_id)).fetchone()
+                if row is None:
+                    raise RecordError("that dart is no longer in the round")
+                position = row["position"]
             if position is None:
                 position = live + 1
             elif not 1 <= position <= live + 1:

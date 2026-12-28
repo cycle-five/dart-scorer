@@ -273,6 +273,21 @@ function saveFailure(e, kept) {
   return {reload: false, message: "Not saved: " + (e && e.message) + "."};
 }
 
+// "Another dart here": a dart the scorer missed that this picture shows. It was up when the picture's own
+// dart was scored, so it goes just before that one. {why} when it cannot be added here, else {before, text, note}.
+function missedDart(view, picture) {
+  const own = view.darts.filter(function (d) { return d.dart_id === picture.picture; })[0];
+  if (!own) return {why: "This picture belongs to a dart that was deleted. Add the missed dart on another picture, or in History."};
+  if (view.darts.length >= 3) return {why: "This round already has three darts. If one of them is not a dart, remove it in History first."};
+  const word = function (d) { return "dart " + d.position + " (" + d.name + ")"; };
+  const later = view.darts.filter(function (d) { return d.position > own.position; });
+  return {why: null, before: own.dart_id,
+    text: "Another dart is up in this picture. It is added before " + word(own) + ".",
+    note: later.length
+      ? "The round already has " + later.map(word).join(" and ") + " after this one. If that is the dart you see, do not add it: press Skip picture."
+      : own.position > 1 ? "If an earlier picture of the round shows it too, add it there." : ""};
+}
+
 // Darts a `gone` line keeps out of this picture, as the server lists them: [{dart_id, name, since}].
 function goneList(picture) { return picture.gone || []; }
 
@@ -303,6 +318,7 @@ const LK_BUTTONS = [
   {act: "guess", label: "Hidden (guess)", key: "Shift+click", edit: true},
   {act: "exclude", label: "Skip picture", key: "Delete", edit: true},
   {act: "clear", label: "Clear picture", key: null, edit: true},
+  {act: "missed", label: "Another dart here", key: null, edit: true},
 ];
 const LK_NAV = [
   {act: "prev-picture", label: "\u2039 Picture", key: "\u2190"},
@@ -342,6 +358,8 @@ const LabelKit = {mount: function (container, opts) {
     done: false,                      // onDone was called and nothing has changed since
     openedAt: 0,                      // when the picture was opened
     leaving: null,                    // a leave() asked for while a save was in flight
+    adding: null,                     // the "Another dart here" form: {pid, before, input, go, error}
+    added: null, addedAt: 0,          // the dart it added last (asked for first), and when
   };
   let seq = 0;
   let writes = 0;                  // loads and posts begun: a refresh that overlaps one is thrown away
@@ -378,6 +396,7 @@ const LabelKit = {mount: function (container, opts) {
   const root = el("div", "lk-root");
   const head = el("div", "lk-head");
   const confirmBar = el("div", "lk-confirm");
+  const addBar = el("div", "lk-confirm lk-add"); addBar.style.display = "none";
   const body = el("div", "lk-body");
   const stageBox = el("div", "lk-stagebox");
   const stage = el("div", "lk-stage");
@@ -403,7 +422,7 @@ const LabelKit = {mount: function (container, opts) {
   side.appendChild(prompt); side.appendChild(msgs); side.appendChild(lens); side.appendChild(lensInfo);
   side.appendChild(list); side.appendChild(help);
   body.appendChild(stageBox); body.appendChild(side);
-  root.appendChild(head); root.appendChild(confirmBar); root.appendChild(body); root.appendChild(foot);
+  root.appendChild(head); root.appendChild(confirmBar); root.appendChild(addBar); root.appendChild(body); root.appendChild(foot);
   container.appendChild(root);
 
   // ---- state helpers ----
@@ -514,8 +533,9 @@ const LabelKit = {mount: function (container, opts) {
     S.pi = i;
     S.draft = carryDraft(S.draft, draftFor(v.pictures[i]));
     S.history = [];
-    const j = S.draft.map(e => e.dart_id).indexOf(picked);
+    const j = S.draft.map(e => e.dart_id).indexOf(S.added !== null ? S.added : picked);
     S.pick = j < 0 ? null : j;
+    S.added = null;
     if (S.confirmEmpty) { S.confirmEmpty = false; S.notice = null; }
     if (S.confirm && S.confirm.unsaved && !unsaved()) S.confirm = null;   // nothing left to ask about
     renderAll();
@@ -528,6 +548,7 @@ const LabelKit = {mount: function (container, opts) {
     const p = picture();
     S.draft = draftFor(p); S.history = []; S.pick = null; S.guessNext = false;
     S.confirmEmpty = false; S.error = null; S.notice = null; S.confirm = null;
+    closeAdd();
     setImage(imgUrl(p));
     if (ps[S.pi + 1]) new Image().src = imgUrl(ps[S.pi + 1]);
     renderAll();
@@ -682,6 +703,69 @@ const LabelKit = {mount: function (container, opts) {
     if (!S.destroyed) { openPicture(S.pi); settled(); runLeaving(); }
   }
 
+  // ---- another dart here ----
+  // The form is built once and kept, so that a redraw takes neither its text nor its focus.
+  function openAdd() {
+    const p = picture();
+    if (!p || S.adding) { if (S.adding) S.adding.input.focus(); return; }
+    const plan = missedDart(S.view, p);
+    if (plan.why !== null) { S.notice = plan.why; renderAll(); return; }
+    touch();
+    addBar.replaceChildren();
+    addBar.appendChild(el("span", "lk-ctext", plan.text));
+    addBar.appendChild(el("span", null, "Where is it?"));
+    const input = el("input", "lk-in");
+    input.type = "text"; input.placeholder = "miss, s20, t20, d16, sb, db";
+    input.setAttribute("aria-label", "where the missed dart is");
+    input.addEventListener("keydown", ev => {
+      if (ev.key === "Enter") { ev.preventDefault(); ev.stopPropagation(); if (!ev.repeat) sendAdd(); }
+      if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); closeAdd(); renderAll(); }
+    });
+    addBar.appendChild(input);
+    const go = el("button", "lk-btn", "Add it"), no = el("button", "lk-btn", "Cancel");
+    go.type = no.type = "button";
+    go.addEventListener("click", () => { go.blur(); sendAdd(); });
+    no.addEventListener("click", () => { no.blur(); closeAdd(); renderAll(); });
+    addBar.appendChild(go); addBar.appendChild(no);
+    const error = el("span", "lk-banner"); addBar.appendChild(error);
+    if (plan.note) addBar.appendChild(el("div", "lk-addnote", plan.note));
+    S.adding = {before: plan.before, input: input, go: go, error: error};
+    renderAll();
+    input.focus();
+  }
+  function closeAdd() { S.adding = null; addBar.replaceChildren(); }
+
+  async function sendAdd() {
+    const a = S.adding;
+    if (!a || busy()) return;
+    const text = a.input.value.trim();
+    if (!text) { a.error.textContent = "Type where it is, for example miss or s20."; a.input.focus(); return; }
+    S.saving = true; a.error.textContent = ""; writes++; S.waiting = null; renderAll();
+    let r;
+    try { r = await api("POST", "/api/rounds/" + opts.roundId + "/darts", {segment: text, before: a.before}); }
+    catch (e) {
+      if (S.destroyed) return;
+      S.saving = false;
+      if (e.status === 400) a.error.textContent = "Not added: " + e.message;
+      else {                                 // no clear answer: it may be in the record all the same
+        closeAdd();
+        S.error = "No clear answer from the server (" + e.message + "). The dart may have been added: look at the list before you add it again.";
+      }
+      S.stale = true;                        // and the round may have changed: read it again
+      renderAll(); settled(); runLeaving();
+      if (S.adding === a) a.input.focus();
+      return;
+    }
+    if (opts.onSaved) opts.onSaved(r.round);
+    if (S.destroyed) return;
+    S.saving = false; S.added = r.dart.id; S.addedAt = Date.now();
+    closeAdd();
+    takeView(r.round);                       // keeps the unsaved points, and asks for the new dart first
+    S.added = null;
+    S.notice = "Added. Click it now, then save.";
+    renderAll(); settled(); runLeaving();
+  }
+
   // ---- actions: keys and buttons both come through here ----
   function act() {
     const p = picture();
@@ -715,7 +799,8 @@ const LabelKit = {mount: function (container, opts) {
     if (ONCE_ACTIONS.indexOf(action) >= 0 && busy()) return;
     // While a save is in flight nothing may leave the picture (a second bar would open).
     if (S.saving && ["close", "next-round", "prev-round", "next-picture", "prev-picture"].indexOf(action) >= 0) return;
-    const editing = ["act", "notail", "undo", "guess", "exclude", "clear"].indexOf(action) >= 0;
+    if (action === "act" && Date.now() - S.addedAt < 500) return;     // a double tap on the form's Enter
+    const editing = ["act", "notail", "undo", "guess", "exclude", "clear", "missed"].indexOf(action) >= 0;
     if (editing && !editable) { if (action !== "act") return; }
     if (action !== "act") { if (S.confirmEmpty) { S.confirmEmpty = false; S.notice = null; } }
     switch (action) {
@@ -735,6 +820,7 @@ const LabelKit = {mount: function (container, opts) {
         return;
       }
       case "guess": S.guessNext = !S.guessNext; renderAll(); return;
+      case "missed": if (!busy() && S.img === "ok") openAdd(); return;
       case "exclude": {
         const p = picture();
         if (!p || S.img !== "ok") return;
@@ -765,6 +851,7 @@ const LabelKit = {mount: function (container, opts) {
       case "prev-round": prevRound(); return;
       case "close":
         if (S.confirm) { S.confirm = null; renderAll(); return; }
+        if (S.adding) { closeAdd(); renderAll(); return; }
         if (S.confirmEmpty) { S.confirmEmpty = false; S.notice = null; renderAll(); return; }
         if (opts.onClose) leave(() => opts.onClose());
         return;
@@ -1015,6 +1102,11 @@ const LabelKit = {mount: function (container, opts) {
     });
   }
 
+  function renderAdd() {
+    addBar.style.display = S.adding ? "" : "none";
+    if (S.adding) S.adding.go.disabled = S.adding.input.disabled = S.saving;
+  }
+
   function renderPrompt() {
     prompt.replaceChildren();
     prompt.className = "lk-prompt";
@@ -1124,7 +1216,7 @@ const LabelKit = {mount: function (container, opts) {
 
   function renderAll() {
     if (S.destroyed) return;
-    renderHead(); renderConfirm(); renderPrompt(); renderMsgs(); renderList(); renderFoot();
+    renderHead(); renderConfirm(); renderAdd(); renderPrompt(); renderMsgs(); renderList(); renderFoot();
     stageMsg.textContent = S.missing ? S.missing : S.loading ? "loading\u2026" : S.img === "missing" ? "The picture file is missing." : "";
     stageMsg.style.display = stageMsg.textContent ? "" : "none";
     stage.style.visibility = S.view && pictures().length ? "" : "hidden";
@@ -1192,6 +1284,10 @@ KIT_CSS = r"""
 .lk-key { font: inherit; font-size: 0.75em; color: var(--lk-dim); border: 1px solid var(--lk-line); border-radius: 3px; padding: 0 0.5ch; background: #0e1015; }
 .lk-btn:focus-visible, .lk-pic-btn:focus-visible, .lk-mini:focus-visible { outline: 2px solid var(--lk-blue); outline-offset: 1px; }
 .lk-confirm { flex: none; display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; padding: 0.4rem 0.7rem; background: #3a2d10; border-bottom: 1px solid var(--lk-amber); color: #ffe2a8; }
+.lk-confirm.lk-add { background: #14233a; border-bottom-color: var(--lk-blue); color: var(--lk-fg); }
+.lk-in { font: inherit; width: 30ch; color: var(--lk-fg); background: var(--lk-bg); border: 1px solid var(--lk-line); border-radius: 4px; padding: 0.2rem 0.5rem; user-select: text; -webkit-user-select: text; }
+.lk-in:focus { outline: none; border-color: var(--lk-blue); }
+.lk-addnote { flex-basis: 100%; color: var(--lk-amber); font-size: 0.85em; }
 .lk-body { flex: 1; min-height: 0; display: flex; }
 .lk-stagebox { flex: 1; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 6px; position: relative; overflow: hidden; }
 .lk-stage { position: relative; background: #000; line-height: 0; flex: none; }

@@ -176,7 +176,7 @@ def test_page_lists_why_each_round_is_worth_a_look(tmp_path):
     got = _run_page(tmp_path, "?filter=needs_you", rows, needs_you=9, more=41)
     assert got["chips"][-1] == "Worth a look 9"
     assert got["rows"] == [
-        ["round 13", "the record does not match the picture", "0 / 3"],
+        ["round 13", "the scorer and autolabel disagree", "0 / 3"],
         ["round 18", "a hidden tip", "0 / 3"],
         ["round 20", "labelled", "0 / 3"],
         "and 41 more"]

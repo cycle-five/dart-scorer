@@ -590,6 +590,29 @@ def test_queue_route_needs_you(server):
     assert body["rounds"] == [] and body["counts"]["needs_you"] == 0
 
 
+def test_add_a_dart_from_a_picture(server):
+    add = server.base + "/api/rounds/1/darts"
+    assert post(add, {"segment": "m", "before": 1})[0] == 400                  # full
+    assert post(server.base + "/api/darts/3/delete")[0] == 200
+    status, body = post(add, {"segment": "m", "before": 1})
+    assert status == 200 and (body["dart"]["segment"], body["dart"]["position"]) == ("MISS", 1)
+    new = body["dart"]["id"]
+    # the round as the kit shows it comes with it: picture 1 now asks for the missed dart too
+    assert body["round"] == get(server.base + "/api/rounds/1/labels")[1]
+    assert [d["dart_id"] for d in body["round"]["pictures"][0]["darts"]] == [new, 1]
+    assert body["round"]["status"]["of"] == 2
+
+
+@pytest.mark.parametrize("extra", [
+    {"before": "1"}, {"before": True}, {"before": 1, "position": 1}, {"before": 1, "picture": "x"}, {"before": 99}])
+def test_add_a_dart_from_a_picture_refuses(server, extra):
+    assert post(server.base + "/api/darts/3/delete")[0] == 200
+    before = get(server.base + "/api/sessions/1")[1]
+    status, body = post(server.base + "/api/rounds/1/darts", {"segment": "m", **extra})
+    assert status == 400 and body["error"]
+    assert get(server.base + "/api/sessions/1")[1]["rounds"] == before["rounds"]
+
+
 def test_queue_route_covered(server):
     with closing(sqlite3.connect(server.db)) as db, db:
         db.execute("UPDATE darts SET geo_confidence = 0 WHERE id = 1")
