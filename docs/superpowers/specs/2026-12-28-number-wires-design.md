@@ -1,6 +1,6 @@
 # The board's own number wires (0.22.0)
 
-Status: written, waits for the owner's approval. Nothing is built.
+Status: approved by the owner on 2026-12-28.
 
 ## Why
 
@@ -94,7 +94,8 @@ spaced wire, at `r` millimetres from the bull. Twenty pairs `(c, a)`.
 - For each wire, at ten radii between 30 and 155 mm in the single beds, find
   where the picture goes from black to cream within 9 mm (at most 6.5 degrees)
   of the expected place. A step under 35 grey levels does not count.
-- Fit one line per wire, so that a single bad point does not pull it.
+- Fit one line per wire. Points more than 1 mm from it (a smudge, a scratch) are
+  dropped and the line is fitted again to the rest.
 - Accept only if all 20 wires have at least 6 of the 10 points, no line leaves
   more than 0.5 mm rms, no offset exceeds 5 mm between 15.9 and 170 mm, and every
   bed keeps at least half its width everywhere. Otherwise `None` and the reason,
