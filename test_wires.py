@@ -1,6 +1,7 @@
 """The board's own number wires (spec 2026-12-28-number-wires-design.md)."""
 
 import math
+import re
 
 import cv2
 import numpy as np
@@ -249,33 +250,85 @@ def test_a_smudge_does_not_pull_a_wire():
 def one_wire_moved():
     wires = np.zeros((20, 2))
     wires[14, 0] = 6.0
-    return render_board(painted(wires)), ""
+    return render_board(painted(wires)), r"8/11: [\d.]+ mm from its even place"
+
+
+def one_wire_leaning():
+    # 5.8 mm out at the double ring, but the beds beside it change by only 2 degrees.
+    wires = np.zeros((20, 2))
+    wires[14, 1] = 0.034
+    return render_board(painted(wires)), r"8/11: 5\.[6-9] mm from its even place"
 
 
 def thin_bed():
     wires = np.zeros((20, 2))
     wires[3, 0], wires[4, 0] = 2.6, -2.6
-    return render_board(painted(wires)), "bed 13: "
+    return render_board(painted(wires)), r"bed 13: only [\d.]+ degrees wide"
 
 
 def flat_wedge():
     img = render_board(true_mapping())
     paint_where(img, lambda r, t: (r < 170) & (np.abs(t - (9 + 18 * 16)) < 8), (120, 120, 120))
-    return img, "14/9: only "
+    return img, r"14/9: only 0 of 10 points"
+
+
+def faint_wire():
+    # The right way round and in the right place, but too faint to count.
+    img = render_board(true_mapping())
+    for side, grey in ((-1, 110), (1, 130)):
+        paint_where(img, lambda r, t: (r < 170) & (np.abs(t - (297 + 4 * side)) <= 4), (grey,) * 3)
+    return img, r"14/9: only 0 of 10 points"
+
+
+def half_a_wire():
+    img = render_board(true_mapping())
+    paint_where(img, lambda r, t: (r < 102) & (np.abs(t - 297) < 8), (120, 120, 120))
+    return img, r"14/9: only 5 of 10 points"
 
 
 def no_black():
     img = render_board(true_mapping())
     img[(img == (40, 40, 40)).all(axis=2)] = (190, 215, 225)
-    return img, "20/1: only "
+    return img, r"20/1: only 0 of 10 points"
 
 
-@pytest.mark.parametrize("case", [flat_wedge, no_black, one_wire_moved, thin_bed])
+@pytest.mark.parametrize("case", [flat_wedge, faint_wire, half_a_wire, no_black,
+                                  one_wire_moved, one_wire_leaning, thin_bed])
 def test_refused_and_named(case):
-    img, start = case()
+    img, reason = case()
     wires, rep = measure(img)
     assert wires is None and not rep["ok"]
-    assert rep["reason"] and rep["reason"].startswith(start), rep["reason"]
+    assert re.fullmatch(reason, rep["reason"]), rep["reason"]
+
+
+def test_a_wire_that_is_not_straight_is_refused(monkeypatch):
+    real = boardfit._wire_points
+
+    def bent(gray, mapping, i):
+        radii, offsets = real(gray, mapping, i)
+        if i == 14:  # every point 0.6 mm off: too little to be dropped
+            offsets = offsets + 0.6 * (-1.0) ** np.arange(len(offsets))
+        return radii, offsets
+
+    monkeypatch.setattr(boardfit, "_wire_points", bent)
+    wires, rep = measure(render_board(true_mapping()))
+    assert wires is None
+    assert re.fullmatch(r"8/11: points 0\.[67] mm off a straight line", rep["reason"]), rep["reason"]
+
+
+def test_a_point_far_off_is_dropped():
+    offsets = 1.0 + 0.01 * PROBES
+    offsets[4] += 4.0
+    line, left = boardfit._fit_wire(PROBES, offsets)
+    assert line == pytest.approx([1.0, 0.01], abs=1e-3)
+    assert len(left) == 9 and np.abs(left).max() < 0.01
+
+
+def test_too_many_points_far_off_give_no_line():
+    offsets = 1.0 + 0.01 * PROBES
+    offsets[[1, 3, 5, 7, 9]] += [4.0, -4.0, 6.0, -5.0, 3.5]
+    line, left = boardfit._fit_wire(PROBES, offsets)
+    assert line is None and len(left) == 5
 
 
 # --- calibration saves them --------------------------------------------------
